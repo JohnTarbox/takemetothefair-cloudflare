@@ -84,6 +84,8 @@ export const FANOUT_REPLY_RANK: Record<EmailIntent, number> = {
   // OPE-1608 — the reply is John's draft, so this child never speaks for a fan-out.
   promoter_onboarding: 0,
   vendor_inquiry: 60,
+  // OPE-1248 — a question about one event; ranks just above general support.
+  event_question: 35,
   source_suggestion: 50,
   press: 40,
   support: 30,

@@ -207,6 +207,7 @@ const INTENTS = [
   "claim_request",
   "vendor_inquiry",
   "promoter_onboarding",
+  "event_question",
   "spam",
   "unclear",
   "multi",
