@@ -126,6 +126,13 @@ export interface CreateOrLinkVendorInput {
    */
   matchByDomain?: boolean;
   /**
+   * OPE-1724 — refuse (write nothing) when the match lands on a vendor with
+   * role NATIONAL. For unattended writers (booth/card photo auto-write), which
+   * must link the regional affiliate, never the umbrella row. Returns
+   * `{ ok: false, code: "national_row" }`.
+   */
+  refuseNationalMatch?: boolean;
+  /**
    * OPE-1704 — link THIS vendor; skip domain and name matching and never create.
    * For a reviewer who already knows which record a booth photo shows. The id
    * is followed through `redirect_to_vendor_id` to the canonical row, and a
@@ -188,7 +195,7 @@ export interface CreateOrLinkVendorFailure {
   ok: false;
   error: string;
   /** OPE-1694 — set when `matchByDomain` found more than one owner. */
-  code?: "domain_ambiguous";
+  code?: "domain_ambiguous" | "national_row";
   domainCandidates?: Array<{ id: string; businessName: string }>;
 }
 
@@ -935,6 +942,22 @@ export async function createOrLinkVendor(
       } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
+    }
+  }
+
+  // OPE-1724 — an unattended writer never links the NATIONAL umbrella row.
+  if (matched && input.refuseNationalMatch) {
+    const [r] = await db
+      .select({ role: vendors.role })
+      .from(vendors)
+      .where(eq(vendors.id, matched.row.id))
+      .limit(1);
+    if (r?.role === "NATIONAL") {
+      return {
+        ok: false,
+        code: "national_row",
+        error: `Not written: "${matched.row.businessName}" is a NATIONAL umbrella row. Link the regional affiliate for the event's state by hand.`,
+      };
     }
   }
 
