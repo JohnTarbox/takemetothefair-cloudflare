@@ -72,6 +72,41 @@ const nextConfig = {
       ]),
     ),
   },
+  images: {
+    // IMG1 (2026-06-07) — wired Cloudflare URL-based Image Resizing as
+    // a custom Next/Image loader. Drops `unoptimized: true` (which
+    // dormant'd Next's responsive srcSet) and routes every <Image src>
+    // through src/lib/image-loader.ts → cdn-cgi/image/<params>/<src>.
+    // Same-zone proxy, no new binding required (the upload pipeline at
+    // src/lib/image-optim.ts already uses the same cf.image API in prod).
+    //
+    // OPE-1737 — restored. OPE-1403's Next 16 upgrade (#1663, 2026-11-26)
+    // deleted this block along with the webpack() hook it replaced, so every
+    // <Image> fell back to Next's default `/_next/image` optimizer, which has
+    // no allowed hosts on this deploy and answers 400 "url" parameter is not
+    // allowed. Vendor gallery tiles rendered as empty boxes. The guard is
+    // src/lib/__tests__/next-config-image-loader-ope1737.test.ts.
+    //
+    // Pre-IMG1 `hostname: "**"` was a CSRF/SSRF surface — any HTTPS host
+    // could be rendered via Next/Image. Tightened to the four hosts
+    // that actually appear in render-time `<Image src=...>` paths:
+    //   - cdn.meetmeatthefair.com — events/vendors/venues hero + logo
+    //     assets (the only column-backed image source).
+    //   - meetmeatthefair.com — same-zone og-default fallback used by
+    //     generateMetadata when an entity has no own image.
+    //   - lh3.googleusercontent.com — Google OAuth avatar (today rendered
+    //     via bare <img> at header.tsx:121, but allowlisted defensively
+    //     in case a future surface uses <Image>).
+    //   - graph.facebook.com — Facebook OAuth avatar, same rationale.
+    loader: "custom",
+    loaderFile: "./src/lib/image-loader.ts",
+    remotePatterns: [
+      { protocol: "https", hostname: "cdn.meetmeatthefair.com" },
+      { protocol: "https", hostname: "meetmeatthefair.com" },
+      { protocol: "https", hostname: "lh3.googleusercontent.com" },
+      { protocol: "https", hostname: "graph.facebook.com" },
+    ],
+  },
   async redirects() {
     return [
       // Singular `/event/*` is a recurring authoring typo (the canonical
