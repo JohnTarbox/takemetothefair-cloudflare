@@ -178,7 +178,8 @@ describe("OPE-934 — deploy.yml is actually wired to the gate", () => {
     // Landmark: there ARE checkouts to inspect.
     expect((yml.match(/actions\/checkout@/g) ?? []).length).toBeGreaterThanOrEqual(4);
     expect(yml).not.toMatch(/workflow_run\.head_sha \|\| github\.ref/);
-    expect((yml.match(/ref: \$\{\{ needs\.gate\.outputs\.sha \}\}/g) ?? []).length).toBe(3);
+    // d1-migrate, deploy-worker, deploy-mcp-server, and (OPE-1743) record-deploy.
+    expect((yml.match(/ref: \$\{\{ needs\.gate\.outputs\.sha \}\}/g) ?? []).length).toBe(4);
   });
 
   it("keeps the deploy-production concurrency group and the OPE-494 asset carry-forward", () => {
