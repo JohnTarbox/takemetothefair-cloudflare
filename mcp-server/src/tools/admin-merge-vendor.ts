@@ -115,6 +115,142 @@ async function planEventVendorTransfer(db: Db, keeperId: string, duplicateId: st
   return { transferable, colliding, dupLinkCount: dupLinks.length };
 }
 
+/** Who closes a duplicate's pending candidate the keeper already covers. */
+export const VENDOR_MERGE_REVIEWER = "system:vendor-merge";
+
+/**
+ * OPE-1723 — the duplicate's enrichment candidates, split by what a repoint
+ * would do to them.
+ *
+ * `idx_vec_pending_field` (drizzle/0316:64) is UNIQUE (vendor_id, proposed_field)
+ * WHERE decision = 'pending'. The key is the FIELD, not the value: two pending
+ * `social_links` rows collide whether or not they propose the same link. So a
+ * blind `SET vendor_id = keeper` threw the moment both rows held a pending
+ * proposal for one field, which is exactly what the nightly enrichment cron
+ * produces for two rows scraped from the same website (the Smokin Tin Roof
+ * merge, 2026-11-29).
+ *
+ * Same rule as merge_promoter (OPE-1120): the keeper's own pending proposal
+ * wins, and the duplicate's is closed as `rejected` by VENDOR_MERGE_REVIEWER.
+ * Decided rows are history; the index ignores them, so they always repoint.
+ */
+async function planEnrichmentCandidates(db: Db, keeperId: string, duplicateId: string) {
+  const [dupRows, keeperPendingRows] = await Promise.all([
+    db
+      .select({
+        id: vendorEnrichmentCandidates.id,
+        field: vendorEnrichmentCandidates.proposedField,
+        decision: vendorEnrichmentCandidates.decision,
+      })
+      .from(vendorEnrichmentCandidates)
+      .where(eq(vendorEnrichmentCandidates.vendorId, duplicateId)),
+    db
+      .select({ field: vendorEnrichmentCandidates.proposedField })
+      .from(vendorEnrichmentCandidates)
+      .where(
+        and(
+          eq(vendorEnrichmentCandidates.vendorId, keeperId),
+          eq(vendorEnrichmentCandidates.decision, "pending")
+        )
+      ),
+  ]);
+  const keeperPending = new Set(keeperPendingRows.map((r) => r.field));
+  const repoint: number[] = [];
+  const supersede: number[] = [];
+  const supersededFields = new Set<string>();
+  for (const c of dupRows) {
+    if (c.decision !== "pending") {
+      repoint.push(c.id);
+    } else if (keeperPending.has(c.field)) {
+      supersede.push(c.id);
+      supersededFields.add(c.field);
+    } else {
+      repoint.push(c.id);
+      // The index makes a second pending row for this field impossible on the
+      // duplicate too, but record it so the plan never relies on that.
+      keeperPending.add(c.field);
+    }
+  }
+  return { repoint, supersede, supersededFields: [...supersededFields], total: dupRows.length };
+}
+
+/**
+ * OPE-1723 scope 4 — `vendor_self_reported_events` is UNIQUE (vendor_id,
+ * event_id) (drizzle/0170). A duplicate that self-reported an event the keeper
+ * also reported would collide; the keeper's report is kept and the duplicate's
+ * dropped (it says the same thing about the same event).
+ */
+async function planSelfReported(db: Db, keeperId: string, duplicateId: string) {
+  const [dupRows, keeperRows] = await Promise.all([
+    db
+      .select({ id: vendorSelfReportedEvents.id, eventId: vendorSelfReportedEvents.eventId })
+      .from(vendorSelfReportedEvents)
+      .where(eq(vendorSelfReportedEvents.vendorId, duplicateId)),
+    db
+      .select({ eventId: vendorSelfReportedEvents.eventId })
+      .from(vendorSelfReportedEvents)
+      .where(eq(vendorSelfReportedEvents.vendorId, keeperId)),
+  ]);
+  const keeperEvents = new Set(keeperRows.map((r) => r.eventId));
+  const repoint: string[] = [];
+  const drop: string[] = [];
+  for (const r of dupRows) (keeperEvents.has(r.eventId) ? drop : repoint).push(r.id);
+  return { repoint, drop, total: dupRows.length };
+}
+
+/**
+ * OPE-1723 scope 4 — `vendor_claim_evidence` is UNIQUE (vendor_id)
+ * (drizzle/0322): one evidence row per vendor. When BOTH rows carry one, the
+ * repoint can never succeed, so the duplicate's row stays on the tombstone
+ * (soft-deleted, so its ON DELETE CASCADE never fires) and is reported. It is a
+ * claim audit record, so it is kept rather than deleted.
+ */
+async function planClaimEvidence(db: Db, keeperId: string, duplicateId: string) {
+  const [dupRows, keeperRows] = await Promise.all([
+    db
+      .select({ id: vendorClaimEvidence.id })
+      .from(vendorClaimEvidence)
+      .where(eq(vendorClaimEvidence.vendorId, duplicateId)),
+    db
+      .select({ id: vendorClaimEvidence.id })
+      .from(vendorClaimEvidence)
+      .where(eq(vendorClaimEvidence.vendorId, keeperId)),
+  ]);
+  const keeperHas = keeperRows.length > 0;
+  return {
+    repoint: keeperHas ? [] : dupRows.map((r) => r.id),
+    leftOnDuplicate: keeperHas ? dupRows.map((r) => r.id) : [],
+    total: dupRows.length,
+  };
+}
+
+/** Favourites a user holds on BOTH rows would double up on the keeper. */
+async function planFavourites(db: Db, keeperId: string, duplicateId: string) {
+  const [dupRows, keeperRows] = await Promise.all([
+    db
+      .select({ id: userFavorites.id, userId: userFavorites.userId })
+      .from(userFavorites)
+      .where(
+        and(
+          eq(userFavorites.favoritableType, "VENDOR"),
+          eq(userFavorites.favoritableId, duplicateId)
+        )
+      ),
+    db
+      .select({ userId: userFavorites.userId })
+      .from(userFavorites)
+      .where(
+        and(eq(userFavorites.favoritableType, "VENDOR"), eq(userFavorites.favoritableId, keeperId))
+      ),
+  ]);
+  const already = new Set(keeperRows.map((f) => f.userId));
+  return {
+    move: dupRows.filter((f) => !already.has(f.userId)).map((f) => f.id),
+    drop: dupRows.filter((f) => already.has(f.userId)).map((f) => f.id),
+    total: dupRows.length,
+  };
+}
+
 /**
  * OPE-451 — warn when the keeper choice is backwards for SEO.
  *
@@ -141,7 +277,7 @@ export function slugDirectionWarning(keeperSlug: string, dupSlug: string): strin
 export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthContext) {
   server.tool(
     "merge_vendor",
-    "Merge two vendor rows. Transfers event links, photos, claims, content links, favourites and enrichment/outreach history from the duplicate to the keeper; repoints other vendors' brand/operator/alias/redirect pointers; writes a vendor_slug_history row so the old /vendors/<slug> 301-redirects; then tombstones the duplicate (soft-deleted, slug renamed, redirect_to_vendor_id → keeper). Event links that would collide with a link the keeper already has are DROPPED and reported, because event_vendors is uniquely indexed on (event_id, vendor_id). Defaults to preview: true — pass preview: false to actually write. Refuses self-merge and an already-merged duplicate. Admin only.",
+    "Merge two vendor rows. Transfers event links, photos, claims, content links, favourites and enrichment/outreach history from the duplicate to the keeper; repoints other vendors' brand/operator/alias/redirect pointers; writes a vendor_slug_history row so the old /vendors/<slug> 301-redirects; then tombstones the duplicate (soft-deleted, slug renamed, redirect_to_vendor_id → keeper). Rows that would collide with a unique key on the keeper are resolved, not failed, and reported under `collisions` + `warnings`: event links and self-reported events the keeper already has are DROPPED; the duplicate's pending enrichment candidates for a field the keeper already has pending are closed as rejected (system:vendor-merge); a second claim-evidence row stays on the tombstone. The commit is ONE atomic batch: if any write fails, nothing is written. Defaults to preview: true — pass preview: false to actually write. Refuses self-merge and an already-merged duplicate. Admin only.",
     {
       keeper_vendor_id: z.string().min(1).describe("The vendor row to keep."),
       duplicate_vendor_id: z
@@ -233,29 +369,29 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
         return Number(rows[0]?.n ?? 0);
       };
 
-      const [photos, selfReported, claimEvidence, enrichment, outreach, claims, links, favourites] =
-        await Promise.all([
-          countOf(vendorPhotos, eq(vendorPhotos.vendorId, duplicateId)),
-          countOf(vendorSelfReportedEvents, eq(vendorSelfReportedEvents.vendorId, duplicateId)),
-          countOf(vendorClaimEvidence, eq(vendorClaimEvidence.vendorId, duplicateId)),
-          countOf(vendorEnrichmentCandidates, eq(vendorEnrichmentCandidates.vendorId, duplicateId)),
-          countOf(vendorOutreachAttempts, eq(vendorOutreachAttempts.vendorId, duplicateId)),
-          countOf(
-            entityClaims,
-            and(eq(entityClaims.entityType, "VENDOR"), eq(entityClaims.entityId, duplicateId))
-          ),
-          countOf(
-            contentLinks,
-            and(eq(contentLinks.targetType, "VENDOR"), eq(contentLinks.targetId, duplicateId))
-          ),
-          countOf(
-            userFavorites,
-            and(
-              eq(userFavorites.favoritableType, "VENDOR"),
-              eq(userFavorites.favoritableId, duplicateId)
-            )
-          ),
-        ]);
+      const [enrichPlan, selfPlan, evidencePlan, favPlan] = await Promise.all([
+        planEnrichmentCandidates(db, keeperId, duplicateId),
+        planSelfReported(db, keeperId, duplicateId),
+        planClaimEvidence(db, keeperId, duplicateId),
+        planFavourites(db, keeperId, duplicateId),
+      ]);
+
+      // Tables with no unique key a repoint can hit (scope 4, checked against
+      // every CREATE UNIQUE INDEX in drizzle/): vendor_photos,
+      // vendor_outreach_attempts and entity_claims have none, and content_links'
+      // idx_content_links_unique is on target_SLUG, which this repoint leaves alone.
+      const [photos, outreach, claims, links] = await Promise.all([
+        countOf(vendorPhotos, eq(vendorPhotos.vendorId, duplicateId)),
+        countOf(vendorOutreachAttempts, eq(vendorOutreachAttempts.vendorId, duplicateId)),
+        countOf(
+          entityClaims,
+          and(eq(entityClaims.entityType, "VENDOR"), eq(entityClaims.entityId, duplicateId))
+        ),
+        countOf(
+          contentLinks,
+          and(eq(contentLinks.targetType, "VENDOR"), eq(contentLinks.targetId, duplicateId))
+        ),
+      ]);
 
       // Other vendor rows pointing AT the duplicate.
       const childRefs = await db
@@ -272,6 +408,29 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
       if (plan.colliding.length > 0) {
         warnings.push(
           `${plan.colliding.length} event link(s) will be DROPPED, not transferred: the keeper is already linked to those events. event_vendors is uniquely indexed on (event_id, vendor_id).`
+        );
+      }
+      // OPE-1723 scope 3 — every collision the commit resolves is named here, so
+      // the preview can no longer say "enrichment_candidates: 2" with no warning
+      // and then the commit throw on the unique index.
+      if (enrichPlan.supersede.length > 0) {
+        warnings.push(
+          `${enrichPlan.supersede.length} pending enrichment candidate(s) on the duplicate will be closed as 'rejected' (by ${VENDOR_MERGE_REVIEWER}), not left pending: the keeper already has a pending proposal for ${enrichPlan.supersededFields.join(", ")}. vendor_enrichment_candidates allows one pending row per (vendor_id, proposed_field).`
+        );
+      }
+      if (selfPlan.drop.length > 0) {
+        warnings.push(
+          `${selfPlan.drop.length} self-reported event(s) on the duplicate will be DROPPED: the keeper already self-reported those events. vendor_self_reported_events is unique on (vendor_id, event_id).`
+        );
+      }
+      if (evidencePlan.leftOnDuplicate.length > 0) {
+        warnings.push(
+          `Both vendors carry a claim-evidence row; vendor_claim_evidence allows one per vendor, so the duplicate's stays on the tombstone (not deleted) and the keeper's is unchanged.`
+        );
+      }
+      if (favPlan.drop.length > 0) {
+        warnings.push(
+          `${favPlan.drop.length} favourite(s) will be dropped: those users already favourite the keeper.`
         );
       }
       if (dup.claimed) {
@@ -297,14 +456,23 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
           event_links_transferred: plan.transferable.length,
           event_links_dropped_as_duplicate: plan.colliding.length,
           photos,
-          self_reported_events: selfReported,
-          claim_evidence: claimEvidence,
-          enrichment_candidates: enrichment,
+          self_reported_events: selfPlan.total,
+          claim_evidence: evidencePlan.total,
+          enrichment_candidates: enrichPlan.total,
           outreach_attempts: outreach,
           entity_claims: claims,
           content_links: links,
-          favourites,
+          favourites: favPlan.total,
           vendor_pointers_repointed: childRefs.length,
+        },
+        // OPE-1723 — per table, the rows a plain repoint would have collided on
+        // and what the commit does with them instead. All zero = a clean repoint.
+        collisions: {
+          enrichment_candidates_superseded: enrichPlan.supersede.length,
+          enrichment_candidate_fields_superseded: enrichPlan.supersededFields,
+          self_reported_events_dropped_as_duplicate: selfPlan.drop.length,
+          claim_evidence_left_on_duplicate: evidencePlan.leftOnDuplicate.length,
+          favourites_dropped_as_duplicate: favPlan.drop.length,
         },
         warnings,
       };
@@ -322,38 +490,36 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
         };
       }
 
-      // ── Writes ──────────────────────────────────────────────────────
-      // Ordered so a failure part-way leaves the duplicate still reachable:
-      // the tombstone is LAST. D1 has no interactive transaction here, so the
-      // safe failure mode is "some rows transferred, duplicate still live"
-      // (a re-run finishes the job) rather than "duplicate dead, rows orphaned".
-      for (const batch of chunk(plan.transferable)) {
-        await db
-          .update(eventVendors)
-          .set({ vendorId: keeperId })
-          .where(inArray(eventVendors.id, batch));
+      // ── Writes — ONE atomic D1 batch (OPE-1723) ─────────────────────
+      // These used to commit one statement at a time, "ordered so a failure
+      // part-way leaves the duplicate still reachable". That ordering was the
+      // bug, not the safety: on 2026-11-29 the event-link transfer committed,
+      // the enrichment repoint then threw on idx_vec_pending_field, and the
+      // duplicate was left live, event-less and un-redirected. D1's batch() is
+      // a transaction: if any statement fails, every statement rolls back, so a
+      // failure now leaves BOTH rows exactly as they were.
+      //
+      // Every statement is a Drizzle query builder (never `db.run(sql)`, which
+      // is eager on the sync test driver and would run outside the batch). The
+      // plan above decided every row's fate, so nothing here reads.
+      const now = new Date();
+      const tombstoneSlug = unsafeSlug(`${dup.slug}-merged-${dup.id.slice(0, 8)}`);
+      const stmts: unknown[] = [];
+
+      for (const ids of chunk(plan.transferable)) {
+        stmts.push(
+          db.update(eventVendors).set({ vendorId: keeperId }).where(inArray(eventVendors.id, ids))
+        );
       }
-      for (const batch of chunk(plan.colliding)) {
-        await db.delete(eventVendors).where(inArray(eventVendors.id, batch));
+      for (const ids of chunk(plan.colliding)) {
+        stmts.push(db.delete(eventVendors).where(inArray(eventVendors.id, ids)));
       }
 
-      await Promise.all([
+      stmts.push(
         db
           .update(vendorPhotos)
           .set({ vendorId: keeperId })
           .where(eq(vendorPhotos.vendorId, duplicateId)),
-        db
-          .update(vendorSelfReportedEvents)
-          .set({ vendorId: keeperId })
-          .where(eq(vendorSelfReportedEvents.vendorId, duplicateId)),
-        db
-          .update(vendorClaimEvidence)
-          .set({ vendorId: keeperId })
-          .where(eq(vendorClaimEvidence.vendorId, duplicateId)),
-        db
-          .update(vendorEnrichmentCandidates)
-          .set({ vendorId: keeperId })
-          .where(eq(vendorEnrichmentCandidates.vendorId, duplicateId)),
         db
           .update(vendorOutreachAttempts)
           .set({ vendorId: keeperId })
@@ -367,54 +533,68 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
         db
           .update(contentLinks)
           .set({ targetId: keeperId })
-          .where(
-            and(eq(contentLinks.targetType, "VENDOR"), eq(contentLinks.targetId, duplicateId))
-          ),
-      ]);
+          .where(and(eq(contentLinks.targetType, "VENDOR"), eq(contentLinks.targetId, duplicateId)))
+      );
 
-      // Favourites: a user may already favourite BOTH rows, and re-pointing
-      // would give them the keeper twice in their dashboard. Move only the
-      // ones that would not duplicate; drop the rest.
-      const dupFavourites = await db
-        .select({ id: userFavorites.id, userId: userFavorites.userId })
-        .from(userFavorites)
-        .where(
-          and(
-            eq(userFavorites.favoritableType, "VENDOR"),
-            eq(userFavorites.favoritableId, duplicateId)
-          )
+      // Enrichment: close the superseded pending rows FIRST (they stay on the
+      // duplicate's id until then, so the index never sees two pending rows for
+      // one field on the keeper), then repoint everything as history.
+      for (const ids of chunk(enrichPlan.supersede)) {
+        stmts.push(
+          db
+            .update(vendorEnrichmentCandidates)
+            .set({ decision: "rejected", reviewedAt: now, reviewedBy: VENDOR_MERGE_REVIEWER })
+            .where(inArray(vendorEnrichmentCandidates.id, ids))
         );
-      if (dupFavourites.length > 0) {
-        const keeperFavourites = await db
-          .select({ userId: userFavorites.userId })
-          .from(userFavorites)
-          .where(
-            and(
-              eq(userFavorites.favoritableType, "VENDOR"),
-              eq(userFavorites.favoritableId, keeperId)
-            )
-          );
-        const already = new Set(keeperFavourites.map((f) => f.userId));
-        const movable = dupFavourites.filter((f) => !already.has(f.userId)).map((f) => f.id);
-        const droppable = dupFavourites.filter((f) => already.has(f.userId)).map((f) => f.id);
-        for (const batch of chunk(movable)) {
-          await db
-            .update(userFavorites)
-            .set({ favoritableId: keeperId })
-            .where(inArray(userFavorites.id, batch));
-        }
-        for (const batch of chunk(droppable)) {
-          await db.delete(userFavorites).where(inArray(userFavorites.id, batch));
-        }
+      }
+      for (const ids of chunk([...enrichPlan.repoint, ...enrichPlan.supersede])) {
+        stmts.push(
+          db
+            .update(vendorEnrichmentCandidates)
+            .set({ vendorId: keeperId })
+            .where(inArray(vendorEnrichmentCandidates.id, ids))
+        );
       }
 
-      // Repoint other vendors' pointers off the tombstone.
+      for (const ids of chunk(selfPlan.drop)) {
+        stmts.push(
+          db.delete(vendorSelfReportedEvents).where(inArray(vendorSelfReportedEvents.id, ids))
+        );
+      }
+      for (const ids of chunk(selfPlan.repoint)) {
+        stmts.push(
+          db
+            .update(vendorSelfReportedEvents)
+            .set({ vendorId: keeperId })
+            .where(inArray(vendorSelfReportedEvents.id, ids))
+        );
+      }
+      for (const ids of chunk(evidencePlan.repoint)) {
+        stmts.push(
+          db
+            .update(vendorClaimEvidence)
+            .set({ vendorId: keeperId })
+            .where(inArray(vendorClaimEvidence.id, ids))
+        );
+      }
+
+      for (const ids of chunk(favPlan.move)) {
+        stmts.push(
+          db
+            .update(userFavorites)
+            .set({ favoritableId: keeperId })
+            .where(inArray(userFavorites.id, ids))
+        );
+      }
+      for (const ids of chunk(favPlan.drop)) {
+        stmts.push(db.delete(userFavorites).where(inArray(userFavorites.id, ids)));
+      }
+
+      // Repoint other vendors' pointers off the tombstone. Each `eq` selects
+      // exactly the rows pointing at the duplicate through that column, so no
+      // (unbounded) id list is needed.
       if (childRefs.length > 0) {
-        // No id list needed: each `eq` already selects exactly the rows pointing
-        // at the duplicate through that column. Carrying an `inArray` of the
-        // pre-read ids as well was redundant AND unbounded — it would have blown
-        // D1's 100-parameter cap on a vendor with many children.
-        await Promise.all([
+        stmts.push(
           db
             .update(vendors)
             .set({ brandParentVendorId: keeperId })
@@ -430,56 +610,51 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
           db
             .update(vendors)
             .set({ redirectToVendorId: keeperId })
-            .where(eq(vendors.redirectToVendorId, duplicateId)),
-        ]);
+            .where(eq(vendors.redirectToVendorId, duplicateId))
+        );
       }
 
-      // Slug history BEFORE the rename, pointing at the KEEPER's id so a future
-      // hard-delete of the tombstone cannot cascade this row away.
-      try {
-        await db.insert(vendorSlugHistory).values({
+      // Slug history points at the KEEPER's id so a future hard-delete of the
+      // tombstone cannot cascade it away. In the same batch as the tombstone,
+      // so the duplicate can never be renamed without its redirect (OPE-1373).
+      stmts.push(
+        db.insert(vendorSlugHistory).values({
           vendorId: keeperId,
           oldSlug: dup.slug,
           newSlug: keeper.slug,
-          changedAt: new Date(),
+          changedAt: now,
           changedBy: auth.userId ?? null,
-        });
-      } catch (historyErr) {
-        // OPE-1373 — this catch used to swallow the failure as "a slug-history
-        // row may already exist". That cannot happen: only series_slug_history
-        // has a UNIQUE index (drizzle/0209), so a re-run inserts a second row
-        // rather than throwing. The catch only ever hid REAL failures — and
-        // the merge then went on to tombstone the duplicate's slug with the
-        // redirect gone. Abort instead, before that step.
+        }),
+        db
+          .update(vendors)
+          .set({
+            slug: tombstoneSlug,
+            redirectToVendorId: keeperId,
+            deletedAt: now,
+            updatedAt: now,
+          })
+          .where(eq(vendors.id, duplicateId))
+      );
+
+      try {
+        await db.batch(stmts as unknown as Parameters<typeof db.batch>[0]);
+      } catch (mergeErr) {
         await logError(db, {
-          message:
-            "merge_vendor: slug-history insert failed; merge aborted before the duplicate was tombstoned",
-          error: historyErr,
+          message: "merge_vendor: batch failed; rolled back, nothing was written",
+          error: mergeErr,
           source: "mcp:merge_vendor",
-          context: { keeperId: keeperId, duplicateId: duplicateId },
+          context: { keeperId, duplicateId, statements: stmts.length },
         });
         return {
           content: [
             {
               type: "text" as const,
-              text: `Merge ABORTED: could not write the slug-history redirect for the duplicate, so the duplicate was left in place (not tombstoned). ${historyErr instanceof Error ? historyErr.message : String(historyErr)}`,
+              text: `Merge FAILED and was rolled back: nothing was written, both vendors are exactly as they were. ${mergeErr instanceof Error ? mergeErr.message : String(mergeErr)}`,
             },
           ],
           isError: true,
         };
       }
-
-      // Tombstone last.
-      const tombstoneSlug = unsafeSlug(`${dup.slug}-merged-${dup.id.slice(0, 8)}`);
-      await db
-        .update(vendors)
-        .set({
-          slug: tombstoneSlug,
-          redirectToVendorId: keeperId,
-          deletedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(vendors.id, duplicateId));
 
       try {
         await db.insert(adminActions).values({
@@ -494,6 +669,7 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
             duplicate_original_slug: dup.slug,
             duplicate_tombstone_slug: tombstoneSlug,
             ...summary.transfers,
+            collisions: summary.collisions,
             warnings,
           }),
           createdAt: new Date(),
