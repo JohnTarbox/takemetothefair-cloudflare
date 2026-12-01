@@ -15,7 +15,7 @@
   "dependencies": {
     "slugify": "^1.6.9",
     "@takemetothefair/datetime": "*",
-    "tldts": "^7.4.16"
+    "tldts": "^7.6.3"
   },
   "devDependencies": {
     "vitest": "^5.0.5"
