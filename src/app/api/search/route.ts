@@ -5,6 +5,7 @@ import { getCloudflareDb } from "@/lib/cloudflare";
 import { events, venues, vendors, blogPosts, venueNameVariants } from "@/lib/db/schema";
 import { and, or, eq, inArray, isNull, sql, desc, type SQL, type AnyColumn } from "drizzle-orm";
 import { containsCI } from "@/lib/db/contains-ci";
+import { liveVendorWhere } from "@/lib/search/page-vendors";
 import { isPublicEventStatus } from "@/lib/event-status";
 import { upcomingEndPredicate } from "@/lib/event-dates";
 import { withErrorHandler } from "@/lib/api-handler";
@@ -175,8 +176,9 @@ export const GET = withErrorHandler(async (request: Request) => {
       .where(
         and(
           // OPE-1396 (API4) — a soft-deleted vendor's page is 301/410
-          // (middleware), so the dropdown must not offer its slug.
-          isNull(vendors.deletedAt),
+          // (middleware), so the dropdown must not offer its slug. OPE-1736:
+          // the same predicate the /search page uses, so the two cannot drift.
+          liveVendorWhere(),
           or(
             containsCI(vendors.businessName, q),
             containsCI(sql`COALESCE(${vendors.displayName}, '')`, q),
