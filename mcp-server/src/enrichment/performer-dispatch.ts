@@ -23,6 +23,7 @@ import { fetchVendorSite } from "./fetch-site.js";
 import { extractPerformerSignals, type PerformerExtraction } from "./performer-extract.js";
 import { probePromoterImage } from "./promoter-image.js";
 import { writeGuardedFills, type GuardedFill } from "./guarded-fill.js";
+import { restageCreatedAt } from "./restage-created-at.js";
 
 /** One performer pre-extraction job. */
 export interface PerformerEnrichmentMessage {
@@ -245,6 +246,22 @@ export async function processPerformerEnrichmentJob(
 
   // Idempotent re-run: clear this performer's still-open proposals, then restage
   // (honors the one-pending-per-field partial unique index).
+  // OPE-1744 — read the pending rows' stamps BEFORE the delete, so an
+  // unchanged proposal keeps its created_at and is not re-counted as inflow.
+  const priorPending = await db
+    .select({
+      field: performerEnrichmentCandidates.proposedField,
+      value: performerEnrichmentCandidates.proposedValue,
+      createdAt: performerEnrichmentCandidates.createdAt,
+    })
+    .from(performerEnrichmentCandidates)
+    .where(
+      and(
+        eq(performerEnrichmentCandidates.performerId, msg.performerId),
+        eq(performerEnrichmentCandidates.decision, "pending")
+      )
+    );
+
   await db
     .delete(performerEnrichmentCandidates)
     .where(
@@ -255,6 +272,7 @@ export async function processPerformerEnrichmentJob(
     );
 
   const now = new Date();
+  const createdAtFor = restageCreatedAt(priorPending, now);
   if (proposals.length > 0) {
     // OPE-1185 — chunked to D1's 100-param cap (~14 params/row: >7 candidates 500'd).
     await runChunkedInsert(proposals, (chunk) =>
@@ -270,7 +288,7 @@ export async function processPerformerEnrichmentJob(
           fetchMethod: fetched.fetchMethod,
           confidence: p.confidence,
           flags: JSON.stringify(p.flags),
-          createdAt: now,
+          createdAt: createdAtFor(p.field, p.proposedValue),
           decision: "pending" as const,
         }))
       )
