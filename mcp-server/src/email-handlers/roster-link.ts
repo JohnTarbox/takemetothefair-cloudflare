@@ -35,6 +35,7 @@
  *    and must never fail the submission — the event already exists.
  */
 import type { Db } from "../db.js";
+import { isProseFragment } from "@takemetothefair/utils";
 import {
   createOrLinkVendor,
   type CreateOrLinkVendorResult,
@@ -111,7 +112,88 @@ export function isLinkableVendorName(raw: string): boolean {
   if (/^https?:\/\//i.test(name) || /\S+@\S+\.\S+/.test(name)) return false;
   // A run of many words is a sentence, not a business name.
   if (name.split(/\s+/).length > 10) return false;
+  // OPE-1731 — prose that reached the write boundary ("paintings", "made with
+  // stoneware clay", "earrings Richard Ales"). Same test the parser applies;
+  // repeated here because the output is a public page.
+  if (isProseFragment(name)) return false;
   return true;
+}
+
+const MONTHS = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december",
+];
+
+/** Calendar days covered by [start, end], read in both UTC and America/New_York
+ *  so a midnight-UTC or midnight-Eastern storage convention cannot shift the
+ *  day by one. Capped at 31 days. */
+function occurrenceDays(start: Date, end: Date | null): Array<{ month: number; day: number }> {
+  const out = new Map<string, { month: number; day: number }>();
+  const last = end && end.getTime() >= start.getTime() ? end : start;
+  const ny = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    month: "numeric",
+    day: "numeric",
+  });
+  for (let t = start.getTime(), i = 0; t <= last.getTime() + 1 && i < 32; t += 86_400_000, i++) {
+    const d = new Date(t);
+    out.set(`${d.getUTCMonth()}-${d.getUTCDate()}`, {
+      month: d.getUTCMonth(),
+      day: d.getUTCDate(),
+    });
+    const parts = ny.formatToParts(d);
+    const m = Number(parts.find((p) => p.type === "month")?.value) - 1;
+    const dd = Number(parts.find((p) => p.type === "day")?.value);
+    if (m >= 0 && dd > 0) out.set(`${m}-${dd}`, { month: m, day: dd });
+  }
+  return [...out.values()];
+}
+
+/**
+ * OPE-1731 scope 3 — does the page the roster came from tie it to THIS dated
+ * occurrence?
+ *
+ * The roster lane links names as CONFIRMED exhibitors of one specific event.
+ * A list on an organizer's general site ("Our artists: …") says who belongs
+ * to the group, not who is at this sale, so it must not be linked. The page
+ * ties the list to the occurrence when its title or text names either:
+ *
+ *  - the occurrence's **year** (the OPE-837 specimen: "2026 Artisan Vendors
+ *    (to-date)"), ignoring copyright lines, which put the current year on
+ *    every page of a site; or
+ *  - one of its **dates** as month + day ("December 4", "Dec. 5").
+ *
+ * Deliberately conservative: a false "no" leaves the roster in its citation
+ * (`vendor_roster`) for a human, which is recoverable; a false "yes" publishes
+ * vendor pages.
+ */
+export function rosterPageTiesToOccurrence(
+  page: { title?: string | null; text?: string | null },
+  occurrence: { startDate: Date; endDate?: Date | null }
+): boolean {
+  const hay = `${page.title ?? ""}\n${page.text ?? ""}`.replace(
+    /(?:©|\(c\)|copyright)\s*(?:\d{4}\s*[-–]\s*)?\d{4}/gi,
+    " "
+  );
+  const year = String(occurrence.startDate.getUTCFullYear());
+  if (new RegExp(`(?<!\\d)${year}(?!\\d)`).test(hay)) return true;
+  for (const { month, day } of occurrenceDays(occurrence.startDate, occurrence.endDate ?? null)) {
+    const full = MONTHS[month];
+    const abbr = full.slice(0, 3);
+    const re = new RegExp(`\\b(?:${full}|${abbr}\\.?)\\s+${day}(?:st|nd|rd|th)?(?!\\d)`, "i");
+    if (re.test(hay)) return true;
+  }
+  return false;
 }
 
 /** Injected so tests exercise the batching, isolation and counting without D1. */

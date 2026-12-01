@@ -81,6 +81,10 @@ export interface ExistingEnrichFields {
   categories?: string | null;
   /** True when any event_days row of the event already carries an open time. */
   hasDayHours?: boolean;
+  /** OPE-1731 — the occurrence's dates, so staged weekday hours can be checked
+   *  against them. Absent → no weekday filter (older callers). */
+  startDate?: Date | null;
+  endDate?: Date | null;
   /** OPE-1484 — the organizer-published visitor fields. */
   parkingNotes?: string | null;
   accessibilityNotes?: string | null;
@@ -138,6 +142,41 @@ const parseCategories = (raw: string | null | undefined): string[] => {
     return [];
   }
 };
+
+/** Weekdays (0 = Sunday) an occurrence covers, in America/New_York; null when
+ *  the range is unknown or spans a full week (every weekday is possible). */
+export function occurrenceWeekdays(start: Date | null, end: Date | null): Set<number> | null {
+  if (!start) return null;
+  const last = end && end.getTime() >= start.getTime() ? end : start;
+  if (last.getTime() - start.getTime() >= 6 * 86_400_000) return null;
+  const fmt = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", weekday: "short" });
+  const idx: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+  const out = new Set<number>();
+  for (let t = start.getTime(); t <= last.getTime(); t += 86_400_000) {
+    const d = new Date(t);
+    out.add(idx[fmt.format(d)]);
+    // A date stored at midnight UTC reads as the PREVIOUS evening in Eastern;
+    // admit the UTC weekday too so the storage convention cannot drop a day.
+    out.add(d.getUTCDay());
+  }
+  return out;
+}
+
+/** OPE-1731 — keep only `dayHours` entries whose weekday the occurrence has.
+ *  Entries without a numeric weekday pass through (nothing to check). */
+export function filterDayHoursToOccurrence(
+  dayHours: unknown[] | null | undefined,
+  start: Date | null,
+  end: Date | null
+): unknown[] {
+  if (!Array.isArray(dayHours)) return [];
+  const allowed = occurrenceWeekdays(start, end);
+  if (!allowed) return dayHours;
+  return dayHours.filter((h) => {
+    const wd = (h as { weekday?: unknown } | null)?.weekday;
+    return typeof wd !== "number" || allowed.has(wd);
+  });
+}
 
 const normText = (s: string): string => s.replace(/\s+/g, " ").trim().toLowerCase();
 
@@ -244,8 +283,15 @@ function fieldChecks(existing: ExistingEnrichFields, incoming: IncomingEnrichFie
   if (!isEmpty(incoming.startTime)) hours.startTime = (incoming.startTime as string).trim();
   if (!isEmpty(incoming.endTime)) hours.endTime = (incoming.endTime as string).trim();
   if (!isEmpty(incoming.hoursNotes)) hours.hoursNotes = (incoming.hoursNotes as string).trim();
-  if (Array.isArray(incoming.dayHours) && incoming.dayHours.length > 0)
-    hours.dayHours = incoming.dayHours;
+  // OPE-1731 — drop weekday hours for a weekday the occurrence never has.
+  // Specimen: a Dec 4–6 (Fri–Sun) sale was staged "Wednesday 19:00–20:00",
+  // the organizer's monthly MEETING time, read off the same page.
+  const dayHours = filterDayHoursToOccurrence(
+    incoming.dayHours,
+    existing.startDate ?? null,
+    existing.endDate ?? null
+  );
+  if (dayHours.length > 0) hours.dayHours = dayHours;
   out.push({
     col: "event_days.hours",
     existingEmpty: existing.hasDayHours !== true,
@@ -453,6 +499,8 @@ export async function stageEnrichOnMatch(
       promoterId: events.promoterId,
       promoterWebsite: promoters.website,
       venueId: events.venueId,
+      startDate: events.startDate,
+      endDate: events.endDate,
     })
     .from(events)
     .leftJoin(promoters, eq(promoters.id, events.promoterId))

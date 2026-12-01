@@ -22,11 +22,7 @@
  */
 
 export type OutcomeKind =
-  | "created"
-  | "already-exists"
-  | "submit-failed"
-  | "extract-failed"
-  | "fetch-failed";
+  "created" | "already-exists" | "submit-failed" | "extract-failed" | "fetch-failed";
 
 export interface OutcomeCounts {
   /** Newly created, PENDING review. */
@@ -57,4 +53,36 @@ export function countOutcomes(outcomes: ReadonlyArray<{ kind: OutcomeKind }>): O
     landed: created + alreadyExists,
     attempted: outcomes.length,
   };
+}
+
+/**
+ * OPE-1731 — one event row is one line in the reply.
+ *
+ * A fan-out can reach the SAME event row twice in one email: the first
+ * candidate creates it, and a later candidate (here, the organizer's monthly
+ * meeting read off the same homepage) dedups straight back onto the row the
+ * first one just created. The reply then said "Thanks for submitting 2 events"
+ * with one "pending review" line and one "we already have this one" line —
+ * both about the same row (inbound 4b9c71fd, event 02c7ddf5).
+ *
+ * Keeps the FIRST outcome per `eventId` (the `created` line, since creation
+ * precedes any match against it) and drops later `created`/`already-exists`
+ * outcomes that name an id already shown. Outcomes without an `eventId` —
+ * failures, and any caller that does not carry one — pass through untouched,
+ * so this can only ever remove a duplicate, never a distinct result.
+ */
+export function collapseSameEventOutcomes<T extends { kind: OutcomeKind; eventId?: string | null }>(
+  outcomes: ReadonlyArray<T>
+): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const o of outcomes) {
+    const landed = o.kind === "created" || o.kind === "already-exists";
+    if (landed && o.eventId) {
+      if (seen.has(o.eventId)) continue;
+      seen.add(o.eventId);
+    }
+    out.push(o);
+  }
+  return out;
 }
