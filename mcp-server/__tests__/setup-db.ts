@@ -2082,6 +2082,17 @@ const EMAIL_JOB_BODIES_SQL = (() => {
   return sql;
 })();
 
+// OPE-1742 — vendor program memberships, loaded from the migration itself.
+const VENDOR_PROGRAMS_SQL = (() => {
+  const sql = readFileSync(
+    join(__dirname, "../../drizzle/0445_ope1742_vendor_program_memberships.sql"),
+    "utf8"
+  );
+  if (!sql.includes("CREATE TABLE IF NOT EXISTS vendor_program_memberships"))
+    throw new Error("0445 shape changed — the loader is reading the wrong file");
+  return sql;
+})();
+
 export function createTestDb(): { db: TestDb; raw: Database.Database } {
   const raw = new Database(":memory:");
   raw.pragma("foreign_keys = ON");
@@ -2105,6 +2116,7 @@ export function createTestDb(): { db: TestDb; raw: Database.Database } {
   raw["exec"](FEED_REPLAY_SQL);
   raw["exec"](FEED_DISCOVERY_SQL);
   raw["exec"](EMAIL_JOB_BODIES_SQL);
+  raw["exec"](VENDOR_PROGRAMS_SQL);
   const db = drizzle(raw, { schema });
   shimBatch(db);
   return { db, raw };

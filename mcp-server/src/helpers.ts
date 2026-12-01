@@ -33,6 +33,8 @@ import {
   containsCI,
   nameOrSlugContains,
   eventInStateWhere,
+  vendorInProgramWhere,
+  type VendorProgram,
 } from "./schema.js";
 import {
   computeVendorCompletenessScore as _scoreVendor,
@@ -74,12 +76,7 @@ export async function recomputeVendorCompleteness(
  * (one INSERT + optional UPDATE) is cheaper than promoting to a workspace pkg.
  */
 export type EnrichmentSource =
-  | "ai_workers"
-  | "scraper"
-  | "manual_admin"
-  | "vendor_self"
-  | "mcp_create"
-  | "browser_enrich";
+  "ai_workers" | "scraper" | "manual_admin" | "vendor_self" | "mcp_create" | "browser_enrich";
 export type EnrichmentStatus = "success" | "failure" | "skipped";
 
 export async function logEnrichment(
@@ -659,6 +656,7 @@ export function vendorSearchWhere(params: {
   type?: string;
   include_deleted?: boolean;
   verified_only?: boolean;
+  program?: VendorProgram;
 }) {
   const conditions = [];
 
@@ -696,6 +694,10 @@ export function vendorSearchWhere(params: {
   // collision with `verifiedPro` and a proposed owner-confirmed state; do not
   // redefine this to mean claimed.
   if (params.verified_only) conditions.push(eq(vendors.verified, true));
+
+  // OPE-1742 — an ACTIVE program membership only; lapsed / unverified rows are
+  // not membership.
+  if (params.program) conditions.push(vendorInProgramWhere(params.program));
 
   return conditions.length > 0 ? and(...conditions) : undefined;
 }

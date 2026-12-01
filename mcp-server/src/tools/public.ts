@@ -25,6 +25,7 @@ import {
   vendorLinkIsPublicallyVisible,
   rotationCdnOption,
   upcomingEndPredicate,
+  VENDOR_PROGRAM_KEYS,
 } from "@takemetothefair/db-schema";
 import { PRIMARY_AUDIENCE, PUBLIC_ACCESS, EVENT_STATUS_VALUES } from "@takemetothefair/constants";
 import {
@@ -1018,6 +1019,12 @@ export function registerPublicTools(server: McpServer, db: Db) {
         .optional()
         .describe(
           "Return only vendors on the PAID Enhanced Profile tier (vendors.verified=1) — 6 rows of 6,567 as of 2026-08-30. NOT owner-confirmation or email verification; see OPE-238 for that naming collision."
+        ),
+      program: z
+        .enum(VENDOR_PROGRAM_KEYS)
+        .optional()
+        .describe(
+          "OPE-1742 — only vendors with an ACTIVE membership of this certification / maker program, e.g. 'maine_made'."
         ),
       limit: z.number().min(1).max(50).optional().describe("Max results (default 20)"),
       offset: z
