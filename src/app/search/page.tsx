@@ -29,6 +29,7 @@ import { extractFirstImage } from "@/lib/markdown-utils";
 import { searchHelpArticles } from "@/lib/help-articles";
 import { logError } from "@/lib/logger";
 import { SearchResultsTracker } from "@/components/search/SearchResultsTracker";
+import { searchPageVendors } from "@/lib/search/page-vendors";
 
 export const metadata: Metadata = {
   title: "Search Results | Meet Me at the Fair",
@@ -136,40 +137,9 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
       .orderBy(venues.name)
       .limit(12),
 
-    db
-      .select({
-        id: vendors.id,
-        businessName: vendors.businessName,
-        // EH2.1 — surface display_name so the result card can render the
-        // brand surface (e.g. "LeafFilter" not "LeafFilter North LLC").
-        displayName: vendors.displayName,
-        slug: vendors.slug,
-        vendorType: vendors.vendorType,
-        logoUrl: vendors.logoUrl,
-        // EH2-A6 (2026-06-13) — hierarchy fields for the brand-parent dedup
-        // applied below, mirroring /api/search. Over-fetch (15) so the dedup
-        // leaves room for ~12 distinct cards.
-        role: vendors.role,
-        brandParentVendorId: vendors.brandParentVendorId,
-        operatorParentVendorId: vendors.operatorParentVendorId,
-        aliasOfVendorId: vendors.aliasOfVendorId,
-        displayOverridePermitted: vendors.displayOverridePermitted,
-        displayMode: vendors.displayMode,
-        defaultChildDisplay: vendors.defaultChildDisplay,
-      })
-      .from(vendors)
-      .where(
-        // Match against either business_name OR display_name OR description
-        // so brand-name searches surface a row even when only the override
-        // matches.
-        or(
-          containsCI(vendors.businessName, term),
-          containsCI(sql`COALESCE(${vendors.displayName}, '')`, term),
-          containsCI(sql`COALESCE(${vendors.description}, '')`, term)
-        )!
-      )
-      .orderBy(vendors.businessName)
-      .limit(15),
+    // OPE-1736 — excludes merged/deleted vendor tombstones (shared predicate
+    // with /api/search; this section ran its own query and was missed by OPE-1396).
+    searchPageVendors(db, term),
 
     db
       .select({
