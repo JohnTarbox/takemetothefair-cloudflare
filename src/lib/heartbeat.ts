@@ -2022,11 +2022,26 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     // passes run from under a day to 130h (09-23→09-29), 144h (10-11→10-17)
     // and 166h (10-04→10-11), the longest. 336h is ~2× that longest gap: a
     // normal slow week does not page, two silent weeks do.
+    //
+    // OPE-1735 (2026-12-01) — re-sized 336h → 1128h on a second measurement.
+    // Red since 11-08; it was not a stall. The writer is deployed (MCP gitSha
+    // = main) and its handler tests pass; error_logs holds no capture failure
+    // since 11-01. The automatic trigger missed nothing: of 317 numeric
+    // price/fee citations written 11-08 → 12-01, 315 match the live column and
+    // the other 2 were applied, then cleared by a later update_event. Passes
+    // kept citing (1,318 citations in that span) but now FIX a wrong field in
+    // the same call rather than flag it, so there is little left to file.
+    // Inflow after the early-October passes: 5 rows in 51 days. Gaps between
+    // pass days: 166h, 144h, then 525h (10-17 → 11-08), and the open gap was
+    // 557h when measured. Not OPE-1622: its community_default outcome has
+    // fired 0 times. 1128h (47d) is ~2× the longest gap seen, open one
+    // included. A writer that breaks still surfaces sooner, as `failed` in the
+    // tool response and an error_logs row.
     name: "citation-live-defect",
     ownerOpe: "OPE-1065",
     label: "Citation live-defect findings → event_discrepancies",
     priority: "P1",
-    expectedWindowHours: 336,
+    expectedWindowHours: 1128,
     lastEvidenceAt: (db) =>
       maxTs(
         db,
