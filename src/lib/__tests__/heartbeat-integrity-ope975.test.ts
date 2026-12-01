@@ -278,8 +278,9 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "newsletter-broadcast-audit": 10 * 24,
       // OPE-1503 — measured post-tuning: longest gap between new rows 102h.
       "discrepancy-detection": 240,
-      // OPE-1083 — armed on a measurement: longest gap between passes 166h.
-      "citation-live-defect": 336,
+      // OPE-1083 armed it at 336h (longest gap 166h); OPE-1735 re-measured: gaps
+      // reached 525h closed / 557h open after passes began fixing inline → ~2×.
+      "citation-live-defect": 1128,
       "gw1d-scorer": 7 * 24,
       "booth-autowrite": 30 * 24,
       // OPE-1705 — the card lane shares the photo siblings' 30d; dormant until the first live card.
