@@ -47,6 +47,7 @@ import {
   eventVendors,
   emailSendLedger,
   emailSuppressionList,
+  vendorProgramMembershipsFor,
 } from "../schema.js";
 import { jsonContent } from "../helpers.js";
 import type { Db } from "../db.js";
@@ -230,6 +231,9 @@ export function registerAdminVendorReadTools(server: McpServer, db: Db, auth: Au
 
       const ownerEmailDelivery = await readOwnerEmailDelivery(db, row.ownerEmail ?? null);
 
+      // OPE-1742 — certification / maker program memberships, every status.
+      const programMemberships = await vendorProgramMembershipsFor(db, v.id);
+
       return {
         content: [
           jsonContent({
@@ -282,6 +286,19 @@ export function registerAdminVendorReadTools(server: McpServer, db: Db, auth: Au
               by_origin_column: row.ownerOrigin === "ingestion",
               agree: isPlaceholderEmail(row.ownerEmail) === (row.ownerOrigin === "ingestion"),
             },
+
+            // ── program memberships (OPE-1742) ─────────────────────────────
+            // Every status; only `active` counts as membership on any surface.
+            program_memberships: programMemberships.map((m) => ({
+              program: m.program,
+              status: m.status,
+              member_url: m.memberUrl,
+              source_url: m.sourceUrl,
+              verified_at: stamp(m.verifiedAt),
+              verified_by: m.verifiedBy,
+              note: m.note,
+              updated_at: stamp(m.updatedAt),
+            })),
 
             // ── claim ──────────────────────────────────────────────────────
             claimed: v.claimed,

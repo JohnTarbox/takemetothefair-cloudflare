@@ -4683,6 +4683,41 @@ export const orgDomains = sqliteTable(
   ]
 );
 
+/**
+ * OPE-1742 — a vendor's membership of a certification / maker program
+ * (Maine Made first). Data with a citation, never a default: `source_url` is
+ * NOT NULL, and the writer refuses a row without one. `program` is a key from
+ * the allowlist in vendor-program-memberships.ts, so names stay consistent.
+ * NOT `vendors.relationship_type = 'member'`, which means membership of a
+ * parent organization (a branch/dealer family), not a certification.
+ */
+export const vendorProgramMemberships = sqliteTable(
+  "vendor_program_memberships",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    vendorId: text("vendor_id")
+      .notNull()
+      .references(() => vendors.id, { onDelete: "cascade" }),
+    program: text("program").notNull(),
+    /** The vendor's own listing on the program's site, if it has one. */
+    memberUrl: text("member_url"),
+    /** Where we saw the membership — the citation. Required. */
+    sourceUrl: text("source_url").notNull(),
+    status: text("status", { enum: ["active", "lapsed", "unverified"] }).notNull(),
+    verifiedAt: integer("verified_at", { mode: "timestamp" }),
+    verifiedBy: text("verified_by"),
+    note: text("note"),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("uq_vendor_program_memberships_vendor_program").on(t.vendorId, t.program),
+    index("idx_vendor_program_memberships_program").on(t.program, t.status),
+  ]
+);
+
 /** OPE-1614 — operator-maintained umbrella domains; always shared. drizzle/0408. */
 export const sharedOrgDomains = sqliteTable("shared_org_domains", {
   domain: text("domain").primaryKey(),
@@ -8194,6 +8229,8 @@ export * from "./promoter-appliable-gap";
 // OPE-1330 — promoter contacts: domain verification + the one write rule.
 export * from "./promoter-contacts";
 export * from "./org-domains";
+// OPE-1742 — vendor program memberships (Maine Made first).
+export * from "./vendor-program-memberships";
 // OPE-1621 — change pings (main-app /api/v1/ping + MCP WebSub callback).
 export * from "./feed-ping";
 // OPE-1632 — feed-lane funnel metrics (MCP tool, /admin tile, digest line).
