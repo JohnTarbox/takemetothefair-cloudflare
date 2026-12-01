@@ -104,6 +104,7 @@ export function registerPromoterOutreachQueueTool(server: McpServer, db: Db, aut
           lifecycleStatus: events.lifecycleStatus,
           commercialVendorsAllowed: events.commercialVendorsAllowed,
           vendorApplicationUrl: events.applicationUrl,
+          viewCount: events.viewCount,
           promoterName: promoters.companyName,
           promoterId: promoters.id,
           promoterContactEmail: promoters.contactEmail,
@@ -218,6 +219,10 @@ export function registerPromoterOutreachQueueTool(server: McpServer, db: Db, aut
           start_date: r.startDate ? r.startDate.toISOString().slice(0, 10) : null,
           promoter_id: r.promoterId,
           promoter_name: r.promoterName,
+          // OPE-1733: the weekly outreach lane ranks by view_count. Without it
+          // here, that lane made one get_event_details_admin call per candidate
+          // just to read this integer.
+          view_count: r.viewCount ?? 0,
         });
         if (queue.length >= limit) break;
       }
