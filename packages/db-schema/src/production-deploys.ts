@@ -100,22 +100,34 @@ export async function computeDeployMetrics(db: Db, windowDays: number, now = new
     .orderBy(asc(productionDeploys.recordedAt))
     .limit(1);
 
-  const runs = new Map<string, { app?: string; mcp?: string }>();
-  for (const r of rows) {
-    const k = `${r.runId}-${r.runAttempt}`;
-    const e = runs.get(k) ?? {};
-    e[r.artifact] = r.conclusion;
-    runs.set(k, e);
-  }
+  // Aggregate per RUN, not per attempt. `gh run rerun --failed` re-records an
+  // artifact whose job is not re-executed with its attempt-1 conclusion, so a
+  // per-attempt count would double a successful app deploy (and its lead time)
+  // on every rerun — observed on the first prod rerun, run 46732198029.
+  type Row = (typeof rows)[number];
+  const byRun = new Map<number, Row[]>();
+  for (const r of rows) byRun.set(r.runId, [...(byRun.get(r.runId) ?? []), r]);
+  const finalOutcome = (rs: Row[], a: "app" | "mcp") =>
+    rs.filter((r) => r.artifact === a).sort((x, y) => y.runAttempt - x.runAttempt)[0]?.conclusion;
   const count = (a: "app" | "mcp", c: DeployJobResult) =>
-    rows.filter((r) => r.artifact === a && r.conclusion === c).length;
-  const appSuccess = rows.filter((r) => r.artifact === "app" && r.conclusion === "success");
+    [...byRun.values()].filter((rs) => finalOutcome(rs, a) === c).length;
+  // The app deploy actually ran at the EARLIEST attempt that recorded it successful.
+  const appSuccess = [...byRun.values()]
+    .map(
+      (rs) =>
+        rs
+          .filter((r) => r.artifact === "app" && r.conclusion === "success")
+          .sort((x, y) => x.runAttempt - y.runAttempt)[0]
+    )
+    .filter((r): r is Row => r != null);
   const leadHours = appSuccess.map(
     (r) => (r.recordedAt.getTime() - r.mergedAt.getTime()) / 3_600_000
   );
-  const failedRuns = [...runs.values()].filter(
-    (e) => e.app === "failure" || e.mcp === "failure"
+  // A run in which ANY attempt's deploy job failed — even if a rerun fixed it.
+  const failedRuns = [...byRun.values()].filter((rs) =>
+    rs.some((r) => r.conclusion === "failure")
   ).length;
+  const runs = byRun;
   const recordedSince = first?.t ?? null;
   const coveredFrom = recordedSince && recordedSince > from ? recordedSince : from;
   const coveredDays = Math.max(0, (now.getTime() - coveredFrom.getTime()) / 86_400_000);
@@ -151,9 +163,11 @@ export async function computeDeployMetrics(db: Db, windowDays: number, now = new
       },
     },
     failed_deploy_runs: failedRuns,
+    deploy_attempts: new Set(rows.map((r) => `${r.runId}-${r.runAttempt}`)).size,
     deploy_failure_rate: runs.size ? round1((failedRuns / runs.size) * 100) : null,
     note:
-      "deploy_failure_rate is the share of deploy runs where a deploy job FAILED. It is not DORA's " +
+      "deploy_failure_rate is the share of deploy runs where a deploy job FAILED in any attempt (a rerun " +
+      "that fixed it still counts; by_artifact shows each run's FINAL outcome). It is not DORA's " +
       "change-failure rate (a deploy that degraded production), which needs incident linkage that is " +
       "not recorded. Deploy runs the gate skipped are not recorded at all.",
   };
