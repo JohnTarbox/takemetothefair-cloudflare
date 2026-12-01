@@ -2072,6 +2072,18 @@ const FEED_DISCOVERY_SQL = (() => {
 })();
 
 // OPE-1719 — the email-jobs body spill table, straight from its migration.
+// OPE-1743 — production_deploys, loaded from the migration itself (minus its
+// heartbeat_probes seed, which this harness does not mirror).
+const PRODUCTION_DEPLOYS_SQL = (() => {
+  const sql = readFileSync(
+    join(__dirname, "../../drizzle/0446_ope1743_production_deploys.sql"),
+    "utf8"
+  );
+  if (!sql.includes("CREATE TABLE IF NOT EXISTS production_deploys"))
+    throw new Error("0446 shape changed — the loader is reading the wrong file");
+  return sql.slice(0, sql.indexOf("INSERT INTO heartbeat_probes"));
+})();
+
 const EMAIL_JOB_BODIES_SQL = (() => {
   const sql = readFileSync(
     join(__dirname, "../../drizzle/0442_ope1719_email_job_bodies.sql"),
@@ -2116,6 +2128,7 @@ export function createTestDb(): { db: TestDb; raw: Database.Database } {
   raw["exec"](FEED_REPLAY_SQL);
   raw["exec"](FEED_DISCOVERY_SQL);
   raw["exec"](EMAIL_JOB_BODIES_SQL);
+  raw["exec"](PRODUCTION_DEPLOYS_SQL);
   raw["exec"](VENDOR_PROGRAMS_SQL);
   const db = drizzle(raw, { schema });
   shimBatch(db);

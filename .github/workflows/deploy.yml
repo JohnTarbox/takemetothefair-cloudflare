@@ -413,3 +413,57 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           workingDirectory: mcp-server
           command: deploy --var GIT_SHA:${{ steps.vars.outputs.git_sha }} --var BUILD_TIME:${{ steps.vars.outputs.build_time }}
+
+  # OPE-1743 — the DORA read path. One production_deploys row per artifact per
+  # run, written by the deploy itself once both deploy jobs have finished
+  # (always(): a FAILED deploy is exactly the row change-failure needs). Uses the
+  # deploy's own CLOUDFLARE_API_TOKEN; no new credential. continue-on-error so a
+  # recording hiccup never turns a good deploy red — a dead writer is caught by
+  # the `production-deploy-record` heartbeat probe instead.
+  record-deploy:
+    needs: [gate, d1-migrate, deploy-worker, deploy-mcp-server]
+    if: always() && needs.gate.outputs.decision == 'deploy'
+    name: Record production deploy (DORA)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: "npm"
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@johntarbox"
+
+      - name: Install dependencies
+        run: npm ci
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Record the deploy in production_deploys
+        continue-on-error: true
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          DEPLOY_SHA: ${{ needs.gate.outputs.sha }}
+          TRIGGER: ${{ github.event_name }}
+          RUN_STARTED: ${{ github.run_started_at }}
+          APP_RESULT: ${{ needs.deploy-worker.result }}
+          MCP_RESULT: ${{ needs.deploy-mcp-server.result }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          MERGED_AT="$(git log -1 --format=%ct "$DEPLOY_SHA")"
+          export MERGED_AT
+          SQL="$(npx tsx scripts/record-production-deploy.ts)"
+          echo "$SQL"
+          npx wrangler d1 execute takemetothefair-db --remote --command "$SQL"

@@ -4684,6 +4684,32 @@ export const orgDomains = sqliteTable(
 );
 
 /**
+ * OPE-1743 — one row per (deploy run, attempt, artifact): the DORA read path.
+ * Written by the deploy itself (.github/workflows/deploy.yml `record-deploy`,
+ * scripts/record-production-deploy.ts) — never reconstructed. `merged_at` is
+ * the deployed commit's committer time (main is squash-merged, so that is the
+ * merge); `recorded_at` is when the deploy jobs had finished.
+ */
+export const productionDeploys = sqliteTable(
+  "production_deploys",
+  {
+    id: text("id").primaryKey(),
+    runId: integer("run_id").notNull(),
+    runAttempt: integer("run_attempt").notNull(),
+    artifact: text("artifact", { enum: ["app", "mcp"] }).notNull(),
+    sha: text("sha").notNull(),
+    conclusion: text("conclusion", {
+      enum: ["success", "failure", "cancelled", "skipped"],
+    }).notNull(),
+    trigger: text("trigger").notNull(),
+    mergedAt: integer("merged_at", { mode: "timestamp" }).notNull(),
+    runStartedAt: integer("run_started_at", { mode: "timestamp" }).notNull(),
+    recordedAt: integer("recorded_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => [index("idx_production_deploys_recorded").on(t.recordedAt)]
+);
+
+/**
  * OPE-1742 — a vendor's membership of a certification / maker program
  * (Maine Made first). Data with a citation, never a default: `source_url` is
  * NOT NULL, and the writer refuses a row without one. `program` is a key from
@@ -8231,6 +8257,8 @@ export * from "./promoter-contacts";
 export * from "./org-domains";
 // OPE-1742 — vendor program memberships (Maine Made first).
 export * from "./vendor-program-memberships";
+// OPE-1743 — production deploy records (DORA read path).
+export * from "./production-deploys";
 // OPE-1621 — change pings (main-app /api/v1/ping + MCP WebSub callback).
 export * from "./feed-ping";
 // OPE-1632 — feed-lane funnel metrics (MCP tool, /admin tile, digest line).

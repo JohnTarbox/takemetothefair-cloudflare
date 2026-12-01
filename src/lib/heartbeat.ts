@@ -71,6 +71,7 @@ import {
   feedItemLabels,
   promoterFeedItems,
   promoterFeedItemSnapshots,
+  productionDeploys,
 } from "@/lib/db/schema";
 import { oldestOwedRuleChangeFollowup } from "@takemetothefair/db-schema/feed-backtest";
 import { SITE_URL } from "@takemetothefair/constants";
@@ -3445,6 +3446,19 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
         adminActions.createdAt,
         eq(adminActions.action, "newsletter.broadcast")
       ),
+  },
+  {
+    // OPE-1743 — deploy.yml's `record-deploy` job writes production_deploys rows
+    // after every production deploy (any outcome). Its step is
+    // continue-on-error, so THIS probe is what catches a dead writer. Window:
+    // the largest gap between successful deploys 2026-10-14 → 12-01 was 140.9h
+    // (282 successful runs); 240h is ~1.7× that.
+    name: "production-deploy-record",
+    ownerOpe: "OPE-1743",
+    label: "Production deploys recorded for DORA (deploy.yml record-deploy)",
+    priority: "P1",
+    expectedWindowHours: 240,
+    lastEvidenceAt: (db) => maxTs(db, productionDeploys, productionDeploys.recordedAt),
   },
 ];
 
