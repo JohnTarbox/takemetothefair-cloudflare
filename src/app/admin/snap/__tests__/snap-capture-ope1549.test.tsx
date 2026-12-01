@@ -119,7 +119,10 @@ describe("SnapCapture (OPE-1549)", () => {
     // Tapping retries the request and shows how to allow it.
     fireEvent.click(line);
     await waitFor(() => expect(geo.watchPosition).toHaveBeenCalledTimes(2));
-    expect(screen.getByText(/Site settings/)).toBeTruthy();
+    // OPE-1734: the retry sets geoState back to "pending", and the help line
+    // shows only once the stub's async deny callback re-sets "denied". Await the
+    // line itself; the watchPosition count above is not a proxy for it.
+    expect(await screen.findByText(/Site settings/)).toBeTruthy();
 
     fireEvent.click(screen.getByText("Tap to pick the fair"));
     fireEvent.click(await screen.findByText(HARVEST.name));
