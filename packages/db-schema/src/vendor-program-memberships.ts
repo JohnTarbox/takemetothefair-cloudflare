@@ -246,6 +246,45 @@ export async function vendorProgramMembershipsFor(db: Db, vendorId: string) {
     .orderBy(asc(vendorProgramMemberships.program));
 }
 
+type MembershipRow = typeof vendorProgramMemberships.$inferSelect;
+
+/**
+ * OPE-1746 — what happens to a duplicate's program memberships when it is
+ * merged (`merge_vendor`) or aliased (`set_vendor_alias`) into a keeper.
+ *
+ * Both tools soft-delete the duplicate, so the FK cascade never fires. Without
+ * this, the membership stayed on the tombstone, where every reader hides it
+ * (they all exclude deleted vendors).
+ *
+ * `vendor_program_memberships` is UNIQUE (vendor_id, program), so per program:
+ * - keeper has no row → MOVE the duplicate's row to the keeper.
+ * - both have one → keep the keeper's, UNLESS the duplicate's is `active` and
+ *   the keeper's is not; then the duplicate's wins. The losing row is DROPPED
+ *   (deleted), and returned whole in `dropped` so the caller can put it in the
+ *   audit payload. Delete the dropped rows BEFORE moving, or the move collides
+ *   with the unique index.
+ */
+export function planProgramMembershipTransfer(
+  duplicateRows: ReadonlyArray<MembershipRow>,
+  keeperRows: ReadonlyArray<MembershipRow>
+): { move: string[]; dropIds: string[]; dropped: MembershipRow[] } {
+  const keeperByProgram = new Map(keeperRows.map((r) => [r.program, r]));
+  const move: string[] = [];
+  const dropped: MembershipRow[] = [];
+  for (const dup of duplicateRows) {
+    const keeper = keeperByProgram.get(dup.program);
+    if (!keeper) {
+      move.push(dup.id);
+    } else if (dup.status === "active" && keeper.status !== "active") {
+      dropped.push(keeper);
+      move.push(dup.id);
+    } else {
+      dropped.push(dup);
+    }
+  }
+  return { move, dropIds: dropped.map((r) => r.id), dropped };
+}
+
 /** List memberships with the vendor's name and slug. Excludes soft-deleted vendors by default. */
 export async function listVendorProgramMemberships(
   db: Db,

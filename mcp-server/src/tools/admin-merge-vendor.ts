@@ -59,6 +59,8 @@ import {
   contentLinks,
   userFavorites,
   adminActions,
+  vendorProgramMemberships,
+  planProgramMembershipTransfer,
 } from "../schema.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
@@ -224,6 +226,21 @@ async function planClaimEvidence(db: Db, keeperId: string, duplicateId: string) 
   };
 }
 
+/** OPE-1746 — program memberships, UNIQUE (vendor_id, program). */
+async function planProgramMemberships(db: Db, keeperId: string, duplicateId: string) {
+  const [dupRows, keeperRows] = await Promise.all([
+    db
+      .select()
+      .from(vendorProgramMemberships)
+      .where(eq(vendorProgramMemberships.vendorId, duplicateId)),
+    db
+      .select()
+      .from(vendorProgramMemberships)
+      .where(eq(vendorProgramMemberships.vendorId, keeperId)),
+  ]);
+  return planProgramMembershipTransfer(dupRows, keeperRows);
+}
+
 /** Favourites a user holds on BOTH rows would double up on the keeper. */
 async function planFavourites(db: Db, keeperId: string, duplicateId: string) {
   const [dupRows, keeperRows] = await Promise.all([
@@ -277,7 +294,7 @@ export function slugDirectionWarning(keeperSlug: string, dupSlug: string): strin
 export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthContext) {
   server.tool(
     "merge_vendor",
-    "Merge two vendor rows. Transfers event links, photos, claims, content links, favourites and enrichment/outreach history from the duplicate to the keeper; repoints other vendors' brand/operator/alias/redirect pointers; writes a vendor_slug_history row so the old /vendors/<slug> 301-redirects; then tombstones the duplicate (soft-deleted, slug renamed, redirect_to_vendor_id → keeper). Rows that would collide with a unique key on the keeper are resolved, not failed, and reported under `collisions` + `warnings`: event links and self-reported events the keeper already has are DROPPED; the duplicate's pending enrichment candidates for a field the keeper already has pending are closed as rejected (system:vendor-merge); a second claim-evidence row stays on the tombstone. The commit is ONE atomic batch: if any write fails, nothing is written. Defaults to preview: true — pass preview: false to actually write. Refuses self-merge and an already-merged duplicate. Admin only.",
+    "Merge two vendor rows. Transfers event links, photos, claims, content links, favourites, program memberships and enrichment/outreach history from the duplicate to the keeper; repoints other vendors' brand/operator/alias/redirect pointers; writes a vendor_slug_history row so the old /vendors/<slug> 301-redirects; then tombstones the duplicate (soft-deleted, slug renamed, redirect_to_vendor_id → keeper). Rows that would collide with a unique key on the keeper are resolved, not failed, and reported under `collisions` + `warnings`: event links and self-reported events the keeper already has are DROPPED; the duplicate's pending enrichment candidates for a field the keeper already has pending are closed as rejected (system:vendor-merge); a second claim-evidence row stays on the tombstone; when both vendors hold a membership in the same program, the keeper's is kept unless only the duplicate's is active, and the loser is dropped and recorded in the audit payload. The commit is ONE atomic batch: if any write fails, nothing is written. Defaults to preview: true — pass preview: false to actually write. Refuses self-merge and an already-merged duplicate. Admin only.",
     {
       keeper_vendor_id: z.string().min(1).describe("The vendor row to keep."),
       duplicate_vendor_id: z
@@ -369,11 +386,12 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
         return Number(rows[0]?.n ?? 0);
       };
 
-      const [enrichPlan, selfPlan, evidencePlan, favPlan] = await Promise.all([
+      const [enrichPlan, selfPlan, evidencePlan, favPlan, programPlan] = await Promise.all([
         planEnrichmentCandidates(db, keeperId, duplicateId),
         planSelfReported(db, keeperId, duplicateId),
         planClaimEvidence(db, keeperId, duplicateId),
         planFavourites(db, keeperId, duplicateId),
+        planProgramMemberships(db, keeperId, duplicateId),
       ]);
 
       // Tables with no unique key a repoint can hit (scope 4, checked against
@@ -428,6 +446,11 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
           `Both vendors carry a claim-evidence row; vendor_claim_evidence allows one per vendor, so the duplicate's stays on the tombstone (not deleted) and the keeper's is unchanged.`
         );
       }
+      if (programPlan.dropped.length > 0) {
+        warnings.push(
+          `${programPlan.dropped.length} program membership(s) will be DROPPED: both vendors are in ${programPlan.dropped.map((r) => r.program).join(", ")}. The keeper's row is kept unless only the duplicate's is active; the dropped row is recorded whole in the audit payload.`
+        );
+      }
       if (favPlan.drop.length > 0) {
         warnings.push(
           `${favPlan.drop.length} favourite(s) will be dropped: those users already favourite the keeper.`
@@ -464,6 +487,7 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
           content_links: links,
           favourites: favPlan.total,
           vendor_pointers_repointed: childRefs.length,
+          program_memberships_moved: programPlan.move.length,
         },
         // OPE-1723 — per table, the rows a plain repoint would have collided on
         // and what the commit does with them instead. All zero = a clean repoint.
@@ -473,6 +497,7 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
           self_reported_events_dropped_as_duplicate: selfPlan.drop.length,
           claim_evidence_left_on_duplicate: evidencePlan.leftOnDuplicate.length,
           favourites_dropped_as_duplicate: favPlan.drop.length,
+          program_memberships_dropped: programPlan.dropped.length,
         },
         warnings,
       };
@@ -590,6 +615,22 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
         stmts.push(db.delete(userFavorites).where(inArray(userFavorites.id, ids)));
       }
 
+      // OPE-1746 — memberships. Drop the losing rows FIRST so the move never
+      // meets the (vendor_id, program) unique index with two rows.
+      for (const ids of chunk(programPlan.dropIds)) {
+        stmts.push(
+          db.delete(vendorProgramMemberships).where(inArray(vendorProgramMemberships.id, ids))
+        );
+      }
+      for (const ids of chunk(programPlan.move)) {
+        stmts.push(
+          db
+            .update(vendorProgramMemberships)
+            .set({ vendorId: keeperId, updatedAt: now })
+            .where(inArray(vendorProgramMemberships.id, ids))
+        );
+      }
+
       // Repoint other vendors' pointers off the tombstone. Each `eq` selects
       // exactly the rows pointing at the duplicate through that column, so no
       // (unbounded) id list is needed.
@@ -670,6 +711,7 @@ export function registerMergeVendorTool(server: McpServer, db: Db, auth: AuthCon
             duplicate_tombstone_slug: tombstoneSlug,
             ...summary.transfers,
             collisions: summary.collisions,
+            program_memberships_dropped_rows: programPlan.dropped,
             warnings,
           }),
           createdAt: new Date(),

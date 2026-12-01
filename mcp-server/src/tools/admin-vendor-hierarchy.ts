@@ -30,7 +30,14 @@ import { updateWithFieldHistory } from "@takemetothefair/db-schema/field-history
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { and, eq, inArray } from "drizzle-orm";
-import { vendors, eventVendors, vendorSlugHistory, adminActions } from "../schema.js";
+import {
+  vendors,
+  eventVendors,
+  vendorSlugHistory,
+  adminActions,
+  vendorProgramMemberships,
+  planProgramMembershipTransfer,
+} from "../schema.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
 import { jsonContent } from "../helpers.js";
@@ -712,6 +719,42 @@ export function registerVendorHierarchyTools(server: McpServer, db: Db, auth: Au
         eventVendorsReassigned = reassigned.length;
       }
 
+      // 1b. OPE-1746 — carry the alias's program memberships to the canonical
+      // (the soft-delete below never fires the FK cascade, so they would stay
+      // on the tombstone, hidden from every reader). Same rule as merge_vendor.
+      // One batch: the drop and the move land together or not at all.
+      const [aliasMemberships, canonicalMemberships] = await Promise.all([
+        db
+          .select()
+          .from(vendorProgramMemberships)
+          .where(eq(vendorProgramMemberships.vendorId, params.alias_vendor_id)),
+        db
+          .select()
+          .from(vendorProgramMemberships)
+          .where(eq(vendorProgramMemberships.vendorId, params.canonical_vendor_id)),
+      ]);
+      const programPlan = planProgramMembershipTransfer(aliasMemberships, canonicalMemberships);
+      if (programPlan.move.length + programPlan.dropIds.length > 0) {
+        const membershipStmts: unknown[] = [];
+        // Chunked to FK_BATCH_SIZE for D1's 100-param cap (drops first).
+        for (let i = 0; i < programPlan.dropIds.length; i += FK_BATCH_SIZE) {
+          const ids = programPlan.dropIds.slice(i, i + FK_BATCH_SIZE);
+          membershipStmts.push(
+            db.delete(vendorProgramMemberships).where(inArray(vendorProgramMemberships.id, ids))
+          );
+        }
+        for (let i = 0; i < programPlan.move.length; i += FK_BATCH_SIZE) {
+          const ids = programPlan.move.slice(i, i + FK_BATCH_SIZE);
+          membershipStmts.push(
+            db
+              .update(vendorProgramMemberships)
+              .set({ vendorId: params.canonical_vendor_id, updatedAt: new Date() })
+              .where(inArray(vendorProgramMemberships.id, ids))
+          );
+        }
+        await db.batch(membershipStmts as unknown as Parameters<typeof db.batch>[0]);
+      }
+
       // 2. vendor_slug_history row so middleware can 301 the alias URL
       // to the canonical's current slug. Mirrors the merge_events
       // pattern from src/lib/duplicates/merge-operations.ts.
@@ -766,6 +809,8 @@ export function registerVendorHierarchyTools(server: McpServer, db: Db, auth: Au
             event_vendors_reassigned: eventVendorsReassigned,
             event_vendors_overlap_dropped: eventVendorsOverlapDropped,
             repoint_events: params.repoint_events !== false,
+            program_memberships_moved: programPlan.move.length,
+            program_memberships_dropped_rows: programPlan.dropped,
           }),
           createdAt: new Date(),
         });
@@ -790,6 +835,8 @@ export function registerVendorHierarchyTools(server: McpServer, db: Db, auth: Au
             canonical_slug: canonicalRow.slug,
             event_vendors_reassigned: eventVendorsReassigned,
             event_vendors_overlap_dropped: eventVendorsOverlapDropped,
+            program_memberships_moved: programPlan.move.length,
+            program_memberships_dropped: programPlan.dropped.length,
             slug_history_written: true,
           }),
         ],
