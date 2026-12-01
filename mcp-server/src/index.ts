@@ -33,6 +33,7 @@ import { correlateProblemReportCore } from "./problem-reports/correlate.js";
 import { registerMergeEntitiesTools } from "./tools/admin-merge-entities.js";
 import { registerMergeVendorTool } from "./tools/admin-merge-vendor.js";
 import { registerVendorHierarchyTools } from "./tools/admin-vendor-hierarchy.js";
+import { registerDeployMetricsTools } from "./tools/admin-deploy-metrics.js";
 import { registerVendorProgramTools } from "./tools/admin-vendor-programs.js";
 import { registerVendorRosterTools } from "./tools/admin-vendor-roster.js";
 import { registerSyndicationTools } from "./tools/admin-syndication.js";
@@ -459,6 +460,8 @@ export class MeetMeAtTheFairMCP extends McpAgent<Env, Record<string, never>, Use
         registerMergeVendorTool(this.server, db, auth);
         // EH1 Phase 1 (2026-06-05) — set_vendor_relationship + set_vendor_display_policy + set_vendor_alias.
         registerVendorHierarchyTools(this.server, db, auth);
+        // OPE-1743 — get_deploy_metrics (DORA read path for the CPI retro).
+        registerDeployMetricsTools(this.server, db, auth);
         // OPE-1742 — vendor program memberships (Maine Made first).
         registerVendorProgramTools(this.server, db, auth);
         // OPE-13 (2026-06-28) — set_vendor_roster_status (analyst sweep write path).
@@ -629,6 +632,7 @@ async function handleLegacyMcpRequest(
       registerMergeEntitiesTools(server, db, auth);
       registerMergeVendorTool(server, db, auth);
       registerVendorHierarchyTools(server, db, auth);
+      registerDeployMetricsTools(server, db, auth);
       registerVendorProgramTools(server, db, auth);
       registerVendorRosterTools(server, db, auth);
       registerEnrichVendorTool(server, db, auth, env);

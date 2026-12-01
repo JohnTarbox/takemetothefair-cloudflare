@@ -276,6 +276,9 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "promoter-cron-auto-merge": 10 * 24, // OPE-1712
       // OPE-1722 — measured: 32 broadcasts since 07-31, max gap 5.1d since 08-14 → ~2×.
       "newsletter-broadcast-audit": 10 * 24,
+      // OPE-1743 — 240h, measured: the largest gap between successful deploy
+      // runs 2026-10-14 → 12-01 was 140.9h (282 successes); 240h ≈ 1.7× that.
+      "production-deploy-record": 240,
       // OPE-1503 — measured post-tuning: longest gap between new rows 102h.
       "discrepancy-detection": 240,
       // OPE-1083 armed it at 336h (longest gap 166h); OPE-1735 re-measured: gaps
