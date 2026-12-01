@@ -639,6 +639,12 @@ export type StageKind =
   /** OPE-1694 — the domain lookup threw; never written on the strength of an unrun check. */
   | "booth_domain_check_failed"
   /**
+   * OPE-1724 — the booth matched a vendor with role NATIONAL (an umbrella row,
+   * e.g. sys-vendor-rba-national). Never auto-linked: a person picks the
+   * regional affiliate for the event's state.
+   */
+  | "booth_national_row"
+  /**
    * OPE-1697 — would have auto-written, but the upload's location is near more
    * than one same-day fair and nobody PICKED this one. Staged for a person.
    */

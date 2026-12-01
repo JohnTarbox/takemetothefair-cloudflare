@@ -172,11 +172,19 @@ export async function autoWriteBooths(
           eventId,
           businessName,
           website: it.id.website ?? null,
-          products: it.id.products,
+          // OPE-1724 item 3 — sign text is never written as `products`.
+          // Banners carry slogans, taglines and words cut off at the photo's
+          // edge ("Maine made small batch organic…", "…Double Sided Maze,
+          // Wo"), and every one landed on a public vendor page. The products
+          // still corroborate a new vendor upstream (hasIndependentProducts);
+          // they are just not written.
+          products: [],
           status: "CONFIRMED",
           participationType: "EXHIBITOR",
           // OPE-1694 — the sign's web address before its lettering.
           matchByDomain: true,
+          // OPE-1724 item 5 — never the national umbrella row.
+          refuseNationalMatch: true,
         },
         { actorUserId: null, recomputeVendorCompleteness, logEnrichment }
       );

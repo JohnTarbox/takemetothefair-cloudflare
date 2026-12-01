@@ -308,6 +308,36 @@ export interface BoothPipelineOptions {
  * are processed in one: if any photo is not a card, the run writes nothing and
  * returns `notCards`, and the caller takes the ordinary fair-resolving path.
  */
+/**
+ * OPE-1724 item 5 — the business name of the NATIONAL-role vendor this booth
+ * would link, or null. Uses the same two lookups the write will run, in the
+ * same order: the sign's domain owner (OPE-1694) first, then the fuzzy name
+ * match on the domain-cleaned name.
+ */
+export async function matchedNationalVendor(
+  db: Db,
+  id: { businessName: string | null; website?: string | null },
+  domainMatch: { kind: string; vendorId?: string } | undefined
+): Promise<string | null> {
+  let vendorId: string | null = null;
+  if (domainMatch?.kind === "one" && domainMatch.vendorId) {
+    vendorId = domainMatch.vendorId;
+  } else {
+    const sd = extractSignDomain(id.businessName ?? "", id.website ?? null);
+    const name = sd.cleanedName ?? id.businessName ?? "";
+    if (!name) return null;
+    const found = await findFuzzyMatch(db as unknown as VendorLinkDb, name, null);
+    vendorId = found?.row.id ?? null;
+  }
+  if (!vendorId) return null;
+  const [row] = await db
+    .select({ role: vendors.role, businessName: vendors.businessName })
+    .from(vendors)
+    .where(eq(vendors.id, vendorId))
+    .limit(1);
+  return row?.role === "NATIONAL" ? row.businessName : null;
+}
+
 export async function runBoothPipeline(
   env: BoothPipelineEnv,
   db: Db,
@@ -561,6 +591,49 @@ export async function runBoothPipeline(
             stageKind: "booth_vendor_check_failed",
           };
         }
+      }
+    }
+
+    // OPE-1724 item 5 — never auto-link the NATIONAL umbrella row. Found live:
+    // a booth sign reading RBAGreaterMaine.com auto-linked
+    // `sys-vendor-rba-national`. The standing rule is the regional affiliate
+    // for the event's state, never the national row. A sign domain an
+    // affiliate owns already matched above (OPE-1694); anything that still
+    // lands on a NATIONAL row is staged for a person to pick the affiliate.
+    if (
+      d.action === "write" &&
+      d.identification.kind === "booth" &&
+      d.identification.businessName
+    ) {
+      try {
+        const nat = await matchedNationalVendor(
+          db,
+          d.identification,
+          domainMatches.get(r.photo.key)
+        );
+        if (nat) {
+          d = {
+            action: "stage",
+            identification: d.identification,
+            reason:
+              `matches "${nat}", a NATIONAL umbrella row — link the regional affiliate for this fair's state instead`.slice(
+                0,
+                200
+              ),
+            stageKind: "booth_national_row",
+          };
+        }
+      } catch (e) {
+        d = {
+          action: "stage",
+          identification: d.identification,
+          reason:
+            `national-row check failed — not auto-written: ${e instanceof Error ? e.message : String(e)}`.slice(
+              0,
+              200
+            ),
+          stageKind: "booth_vendor_check_failed",
+        };
       }
     }
 

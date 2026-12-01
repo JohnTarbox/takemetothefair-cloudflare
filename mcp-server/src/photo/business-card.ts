@@ -364,6 +364,62 @@ function canon(column: CardColumn, v: string): string {
   return v.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
+const US_STATE = /^[A-Za-z]{2}$/;
+
+/**
+ * OPE-1724 item 2 — split a card's location into the columns it belongs in.
+ *
+ * Found live: Zay Wood Products was saved with `city: "Wilton, ME"` and
+ * `state: null`. A null state drops a vendor from every by-state browse page.
+ * The Maine Pooch got only a combined street string, with city and state null.
+ * So, before any planning:
+ *   - a `city` holding "City, ST" is split, the state filling a BLANK state only;
+ *   - a `street` holding "…, City, ST [zip]" with no city/state read gives up
+ *     its city/state/zip (each only where the card read none);
+ *   - a city that still carries a comma after that is dropped. A comma-joined
+ *     value is never written into `city`.
+ * Derived fields keep the confidence of the field they came from.
+ */
+export function normalizeCardLocation(card: CardReading): CardReading {
+  const out: CardReading = { ...card };
+  const city = out.city;
+  if (city && city.value.includes(",")) {
+    const cut = city.value.lastIndexOf(",");
+    const head = city.value.slice(0, cut).trim();
+    const tail = city.value
+      .slice(cut + 1)
+      .trim()
+      .replace(/\.$/, "");
+    if (US_STATE.test(tail)) {
+      out.city = head ? { ...city, value: head } : undefined;
+      if (!out.state) out.state = { ...city, value: tail.toUpperCase() };
+    }
+  }
+  const street = out.street;
+  if (street && !out.city && !out.state) {
+    const m = street.value.match(
+      /^(.*?),\s*([^,]+?),\s*([A-Za-z]{2})\.?(?:\s+(\d{5}(?:-\d{4})?))?\s*$/
+    );
+    if (m) {
+      const [, line1, cityPart, st, zip] = m;
+      out.street = line1.trim() ? { ...street, value: line1.trim() } : undefined;
+      out.city = { ...street, value: cityPart.trim() };
+      out.state = { ...street, value: st.toUpperCase() };
+      if (zip && !out.zip) out.zip = { ...street, value: zip };
+    } else {
+      // "City, ST" alone in the street slot — no street line at all.
+      const m2 = street.value.match(/^([^,\d][^,]*?),\s*([A-Za-z]{2})\.?$/);
+      if (m2) {
+        out.street = undefined;
+        out.city = { ...street, value: m2[1].trim() };
+        out.state = { ...street, value: m2[2].toUpperCase() };
+      }
+    }
+  }
+  if (out.city && out.city.value.includes(",")) out.city = undefined;
+  return out;
+}
+
 /**
  * Decide, per field, what a card does to one vendor. Pure — the whole
  * write-vs-stage-vs-conflict judgment lives here so it can be tested exhaustively.
@@ -376,6 +432,7 @@ export function planCardFields(
   vendor: VendorCardSnapshot,
   opts: { autoWrite: boolean }
 ): CardFieldPlan[] {
+  card = normalizeCardLocation(card);
   const plans: CardFieldPlan[] = [];
   const add = (column: CardColumn, f: CardField | undefined, current: string | null) => {
     if (!f) return;

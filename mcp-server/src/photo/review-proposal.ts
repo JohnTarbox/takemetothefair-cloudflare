@@ -100,6 +100,8 @@ export type ReviewProposalResult =
         | "no_event"
         | "not_booth"
         | "domain_ambiguous"
+        /** OPE-1724 — never surfaced by review (it does not pass refuseNationalMatch); typed for the shared result. */
+        | "national_row"
         | "card_needs_vendor";
       candidates?: Array<{ id: string; businessName: string }>;
     };
