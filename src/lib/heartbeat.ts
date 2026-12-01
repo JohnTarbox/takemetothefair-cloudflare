@@ -595,14 +595,19 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     // live, or stage a new one in exhibitor_proposals). Evidence: its step
     // record, written on EVERY evaluation, declines included.
     //
-    // Seeded DORMANT (drizzle/0343, enabled_at NULL): one specimen to date, so
-    // the 720h below is a placeholder, not a measurement — the same stance as
-    // roster-vendor-link. Whoever arms it replaces the window with a measured one.
+    // Seeded dormant (drizzle/0343); ARMED by OPE-1258 (drizzle/0444) from a
+    // measurement, 2026-12-01: 17 distinct submit@ emails reached the step in
+    // 58 days (2026-10-04 → 11-27; 39 rows, because the record is written
+    // outside step.do and repeats on workflow replay). Gaps between evaluated
+    // emails (16): median ≈ 49h, p95 ≈ 218h, max 223.0h (9.3 days). Window = 336h,
+    // ~1.5× the observed max, the same headroom rule as newsletter-classify.
+    // Evidence is ANY status: every row to date is a decline (`skipped`), and
+    // that still proves the lane ran.
     name: "self-announced-exhibitor",
     ownerOpe: "OPE-1139",
     label: "submit@ self-announcement → exhibitor link / proposal",
     priority: "P1",
-    expectedWindowHours: 720,
+    expectedWindowHours: 336,
     lastEvidenceAt: (db) =>
       maxTs(
         db,
