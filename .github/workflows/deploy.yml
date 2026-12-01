@@ -429,6 +429,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      actions: read
 
     steps:
       - name: Checkout code
@@ -456,14 +457,18 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
           DEPLOY_SHA: ${{ needs.gate.outputs.sha }}
           TRIGGER: ${{ github.event_name }}
-          RUN_STARTED: ${{ github.run_started_at }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_RESULT: ${{ needs.deploy-worker.result }}
           MCP_RESULT: ${{ needs.deploy-mcp-server.result }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           MERGED_AT="$(git log -1 --format=%ct "$DEPLOY_SHA")"
-          export MERGED_AT
+          # The run's start as GitHub stored it. `github.run_started_at` is NOT a
+          # populated context value — it arrived empty on the first run
+          # (46723467343) and the validator refused the row.
+          RUN_STARTED="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" --jq .run_started_at)"
+          export MERGED_AT RUN_STARTED
           SQL="$(npx tsx scripts/record-production-deploy.ts)"
           echo "$SQL"
           npx wrangler d1 execute takemetothefair-db --remote --command "$SQL"
