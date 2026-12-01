@@ -68,9 +68,42 @@ function cleanName(raw: string): string {
   return s.replace(/\s+/g, " ").trim();
 }
 
+/**
+ * OPE-1731 — phrases that mark a SENTENCE fragment, never a business name.
+ *
+ * Specimen (inbound 4b9c71fd): a blog post's bulleted list was read as one
+ * comma run and minted 18 public vendors, among them "made with stoneware
+ * clay", "glazed for food safety" and "will have a variety of landscape".
+ * Phrase-level on purpose: a bare `\bwill\b` would reject "Will's Woodworking".
+ */
+const PROSE_PHRASE =
+  /\b(?:will\s+(?:have|be|offer|feature|sell|bring|display|show)|made\s+(?:with|from|of|by)|glazed\s+for|thrown\s+on|a\s+(?:variety|selection|range)\s+of|available\s+for|for\s+sale|such\s+as|as\s+well\s+as)\b/i;
+
+/**
+ * True when a candidate is prose rather than a name.
+ *
+ * - **Starts with a lowercase word** — "paintings", "two local photographers",
+ *   "earrings Richard Ales". Real roster entries are proper nouns or start
+ *   with a digit ("27 North"). Camel-case brands ("eBay Finds", "iGrow Farm")
+ *   are exempt: a lowercase letter followed by an uppercase one is a brand,
+ *   not a common noun.
+ * - **Contains a predicate phrase** — see `PROSE_PHRASE`.
+ *
+ * Exported so the WRITE gate (mcp-server roster-link) applies the same test:
+ * the parser decides what a page said, the write gate decides what deserves a
+ * public row, and both must refuse prose.
+ */
+export function isProseFragment(raw: string): boolean {
+  const name = raw.trim();
+  if (/^[a-z](?![A-Z])/.test(name)) return true;
+  if (PROSE_PHRASE.test(name)) return true;
+  return false;
+}
+
 function isPlausible(name: string): boolean {
   if (name.length < 2 || name.length > 80) return false;
   if (NOT_A_NAME.test(name)) return false;
+  if (isProseFragment(name)) return false;
   // Must contain a letter — "2026" or "&" alone is not an exhibitor.
   if (!/[a-z]/i.test(name)) return false;
   // A run of many words is a sentence that escaped the terminator.
@@ -133,9 +166,19 @@ export function extractInlineRoster(text: string | null | undefined): string[] {
     const cue = ROSTER_CUE.exec(slice);
     if (!cue) break;
     const runStart = cursor + cue.index + cue[0].length;
-    const rest = flat.slice(runStart);
-    const stop = RUN_TERMINATOR.exec(rest);
-    const run = stop ? rest.slice(0, stop.index) : rest.slice(0, 4000);
+    // OPE-1731 — the run is ONE line. Leading blanks (a cue on its own line,
+    // "Vendors:\nA, B, C") are skipped first, then the run ends at the first
+    // newline. Every real inline roster (the OPE-837 specimen's 63 names over
+    // three pages) is a single line; a run that crosses a newline is a bulleted
+    // list of SENTENCES, and splitting those on commas is what minted
+    // "glazed for food safety" as a vendor.
+    const lead = /^[ \t\u00a0]*\n?[ \t\u00a0]*/.exec(flat.slice(runStart))?.[0].length ?? 0;
+    const runFrom = runStart + lead;
+    const rest = flat.slice(runFrom);
+    const nl = rest.indexOf("\n");
+    const line = nl === -1 ? rest : rest.slice(0, nl);
+    const stop = RUN_TERMINATOR.exec(line);
+    const run = stop ? line.slice(0, stop.index) : line.slice(0, 4000);
     const names = splitRosterRun(run);
     if (names.length >= MIN_NAMES) {
       for (const n of names) {
@@ -145,7 +188,7 @@ export function extractInlineRoster(text: string | null | undefined): string[] {
         all.push(n);
       }
     }
-    cursor = runStart + Math.max(run.length, 1);
+    cursor = runFrom + Math.max(run.length, 1);
   }
 
   return all.slice(0, MAX_NAMES);

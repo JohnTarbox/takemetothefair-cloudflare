@@ -95,7 +95,7 @@ import {
   ZERO_CONFIDENCE_UNCLEAR_REASON,
 } from "../email-handlers/ack-suppression.js";
 import { isZeroConfidenceUnclear } from "../email-handlers/automated-mail.js";
-import { inboundEmails, adminActions } from "../schema.js";
+import { inboundEmails, adminActions, events } from "../schema.js";
 import { logError } from "../logger.js";
 import {
   classifyDomainTier,
@@ -178,6 +178,7 @@ import { recomputeVendorCompleteness, logEnrichment } from "../helpers.js";
 import {
   linkRosterBatch,
   planRosterBatches,
+  rosterPageTiesToOccurrence,
   emptyRosterLinkOutcome,
   mergeRosterLinkOutcomes,
   ROSTER_LINK_MAX,
@@ -212,7 +213,7 @@ import { recordDefectCandidate } from "../email-handlers/defect-candidate.js";
 import { bodyHasProseSubstance } from "../email-handlers/body-prose-substance.js";
 import { submissionProseText } from "../email-handlers/strip-quoted-reply.js";
 import { listingCandidatesToDrop } from "../email-handlers/listing-page-title.js";
-import { countOutcomes } from "../email-handlers/outcome-counts.js";
+import { countOutcomes, collapseSameEventOutcomes } from "../email-handlers/outcome-counts.js";
 import { clusterSubmissionCandidates } from "../email-handlers/cluster-candidates.js";
 import { classifySourceStaleness, sourceDomainOf } from "../email-handlers/stale-source.js";
 import { recordSourceStale } from "../goodwill/scoring.js";
@@ -4159,6 +4160,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // Reuse the ok-multi template's bullet shape. Each event becomes one
     // line — no URLs in the rendered text because every event shares the
     // same source URL on a multi-event landing page.
+    // OPE-1731 — one event row is one line (and one count) in the reply.
+    outcomes.splice(0, outcomes.length, ...collapseSameEventOutcomes(outcomes));
     const resultsText = outcomes
       .map((o) => {
         switch (o.kind) {
@@ -4558,11 +4561,55 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     messageRowId: string,
     eventId: string,
     rosterNames: readonly string[],
-    rosterSourceUrl: string
+    rosterSource: import("../email-handlers/secondary-crawl.js").CrawlFieldSource
   ): Promise<void> {
+    const rosterSourceUrl = rosterSource.url;
     const batches = planRosterBatches(rosterNames);
     // No roster → no steps at all, rather than one step that does nothing.
     if (batches.length === 0) return;
+
+    // OPE-1731 scope 3 — link as CONFIRMED exhibitors of THIS occurrence only
+    // when the roster's page ties the list to it (its year or one of its
+    // dates). A list on an organizer's general site says who belongs to the
+    // group, not who is at this sale. The roster stays in its `vendor_roster`
+    // citation either way, so a declined link is recoverable by a human.
+    // Fail-closed: an unreadable event row declines too.
+    let tied = false;
+    try {
+      const [occ] = await getDb(this.env.DB)
+        .select({ startDate: events.startDate, endDate: events.endDate })
+        .from(events)
+        .where(eq(events.id, eventId))
+        .limit(1);
+      tied =
+        !!occ?.startDate &&
+        rosterPageTiesToOccurrence(
+          { title: rosterSource.title, text: rosterSource.text },
+          { startDate: occ.startDate, endDate: occ.endDate ?? null }
+        );
+    } catch {
+      tied = false;
+    }
+    if (!tied) {
+      await recordWorkflowStep(getDb(this.env.DB), {
+        instanceId,
+        workflowName: "inbound-email",
+        inboundEmailId: messageRowId,
+        stepName: "roster-vendor-link",
+        status: "skipped",
+        detail: {
+          event_id: eventId,
+          source_url: rosterSourceUrl,
+          roster_names: rosterNames.length,
+          reason: "roster-page-not-tied-to-occurrence",
+          created: 0,
+          linked: 0,
+        },
+      }).catch(() => {
+        // Cosmetic-failsoft, like every other observability write here.
+      });
+      return;
+    }
 
     let outcome = emptyRosterLinkOutcome();
     try {
@@ -5622,7 +5669,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             messageRowId,
             res.resultingEventId,
             only.crawlRosterNames,
-            only.crawlRosterSource.url
+            only.crawlRosterSource
           );
         }
         // OPE-1139 — the sender announcing itself as an exhibitor. Every site
@@ -5691,6 +5738,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
        *  the public URL; a PENDING/REJECTED slug 404s. */
       eventStatus?: string;
       url?: string;
+      /** OPE-1731 — the row this outcome landed on, so one row is one line. */
+      eventId?: string | null;
     }
     const outcomes: SourceOutcome[] = [];
     let firstCreatedEventId: string | null = null;
@@ -5733,6 +5782,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             eventSlug: dedup.existingEventSlug,
             eventStatus: dedup.existingEventStatus,
             url: sourceUrl || undefined,
+            eventId: dedup.existingEventId,
           });
           // OPE-69 — the candidate deduped into an existing event: attach THIS
           // source's provenance to the keeper before dropping the candidate, so
@@ -5780,7 +5830,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
                 messageRowId,
                 dedup.existingEventId,
                 cand.crawlRosterNames,
-                cand.crawlRosterSource.url
+                cand.crawlRosterSource
               );
             }
             await this.recordSelfAnnouncementBestEffort(
@@ -5826,6 +5876,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
           eventName: submitted.eventName,
           eventSlug: submitted.slug,
           url: sourceUrl || undefined,
+          eventId: submitted.id,
         });
         if (!firstCreatedEventId) firstCreatedEventId = submitted.id;
         // OPE-69 — record this source's provenance on the newly-created event.
@@ -5861,7 +5912,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             messageRowId,
             submitted.id,
             cand.crawlRosterNames,
-            cand.crawlRosterSource.url
+            cand.crawlRosterSource
           );
         }
         await this.recordSelfAnnouncementBestEffort(
@@ -5982,6 +6033,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
 
     // Reuse the ok-multi template's bullet shape (same glyphs as the other
     // fan-outs — buildReply HTML-escapes them safely).
+    // OPE-1731 — one event row is one line (and one count) in the reply.
+    outcomes.splice(0, outcomes.length, ...collapseSameEventOutcomes(outcomes));
     const resultsText = outcomes
       .map((o) => {
         switch (o.kind) {
@@ -6211,6 +6264,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // Format the results block for the ok-multi template. One bullet
     // per URL; uses plain ✅/❌ glyphs that buildReply's HTML-escape pass
     // converts safely to entities.
+    // OPE-1731 — one event row is one line (and one count) in the reply.
+    outcomes.splice(0, outcomes.length, ...collapseSameEventOutcomes(outcomes));
     const resultsText = outcomes
       .map((o) => {
         switch (o.kind) {
