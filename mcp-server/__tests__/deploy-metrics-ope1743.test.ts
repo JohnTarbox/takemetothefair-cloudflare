@@ -132,6 +132,23 @@ describe("get_deploy_metrics", () => {
     expect(m.deploys_per_day).toBe(1);
   });
 
+  it("a `rerun --failed` counts ONE app deploy, ONE failed run, and the run's FINAL mcp outcome", async () => {
+    // The prod shape of run 46732198029: attempt 1 app success / mcp failure
+    // (Cloudflare 10500 on the queues API); attempt 2 re-ran only mcp, but the
+    // app row is re-recorded with its attempt-1 "success".
+    raw["exec"](deploy({ at: NOW - 3600, runId: "9", mcpResult: "failure" }));
+    raw["exec"](deploy({ at: NOW - 1800, runId: "9", runAttempt: "2" }));
+    const m = await computeAt(30);
+    expect(m.deploy_runs).toBe(1);
+    expect(m.deploy_attempts).toBe(2);
+    expect(m.successful_app_deploys).toBe(1);
+    // Lead time from the attempt the app deploy actually ran in (attempt 1).
+    expect(m.lead_time_hours).toMatchObject({ median: 2, max: 2 });
+    expect(m.by_artifact.mcp).toEqual({ success: 1, failure: 0, cancelled: 0, skipped: 0 });
+    expect(m.failed_deploy_runs).toBe(1);
+    expect(m.deploy_failure_rate).toBe(100);
+  });
+
   it("returns nulls, not zeros-as-data, on an empty table", async () => {
     const m = await metrics();
     expect(m).toMatchObject({
