@@ -25,6 +25,7 @@ import { applyHumanVeto } from "./human-veto.js";
 import { writeGuardedFills } from "./guarded-fill.js";
 import { buildEnrichmentResult, domainLabel, sourceDomainRelatesToVendor } from "./safety-rules.js";
 import type { VendorRowForEnrichment } from "./types.js";
+import { restageCreatedAt } from "./restage-created-at.js";
 
 /**
  * The auto-merge DECISION, separated from the write.
@@ -361,6 +362,22 @@ export async function processEnrichmentJob(
   );
 
   // Always refresh the staged proposals for this vendor (idempotent re-run).
+  // OPE-1744 — read the pending rows' stamps BEFORE the delete, so an
+  // unchanged proposal keeps its created_at and is not re-counted as inflow.
+  const priorPending = await db
+    .select({
+      field: vendorEnrichmentCandidates.proposedField,
+      value: vendorEnrichmentCandidates.proposedValue,
+      createdAt: vendorEnrichmentCandidates.createdAt,
+    })
+    .from(vendorEnrichmentCandidates)
+    .where(
+      and(
+        eq(vendorEnrichmentCandidates.vendorId, msg.vendorId),
+        eq(vendorEnrichmentCandidates.decision, "pending")
+      )
+    );
+
   await db
     .delete(vendorEnrichmentCandidates)
     .where(
@@ -371,6 +388,7 @@ export async function processEnrichmentJob(
     );
 
   const now = new Date();
+  const createdAtFor = restageCreatedAt(priorPending, now);
   if (result.candidates.length > 0) {
     // OPE-1185 — chunked to D1's 100-param cap (~14 params/row: >7 candidates 500'd).
     await runChunkedInsert(result.candidates, (chunk) =>
@@ -386,7 +404,7 @@ export async function processEnrichmentJob(
           fetchMethod: fetched.fetchMethod,
           confidence: c.confidence,
           flags: JSON.stringify(c.flags),
-          createdAt: now,
+          createdAt: createdAtFor(c.field, c.proposedValue),
           decision: "pending" as const,
         }))
       )
