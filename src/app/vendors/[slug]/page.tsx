@@ -55,6 +55,8 @@ import { buildVendorMetaDescription } from "@/lib/seo-utils";
 import { getDirectlyLinkedBlogPosts } from "@/lib/content-links-query";
 import { VendorSchema } from "@/components/seo/VendorSchema";
 import { VendorTierBadges } from "@/components/vendors/VendorTierBadges";
+import { ProgramMembershipBadges } from "@/components/vendors/ProgramMembershipBadges";
+import { publicProgramBadgesFor } from "@takemetothefair/db-schema";
 import { isOwnerConfirmed } from "@/lib/claims/owner-confirmed";
 import { VendorProfileCompleteness } from "@/components/vendor/profile-completeness";
 import { ClaimListingCTA } from "@/components/vendors/ClaimListingCTA";
@@ -861,6 +863,16 @@ export default async function VendorDetailPage({ params }: Props) {
     selfReportedFairs = [];
   }
 
+  // OPE-1745 — "Maine Made member" badge. Active memberships only (the rule
+  // lives in `publicProgramBadges`). Fail-soft, like the section above: a
+  // badge is an extra and must never 500 a profile.
+  let programBadges: Awaited<ReturnType<typeof publicProgramBadgesFor>> = [];
+  try {
+    programBadges = await publicProgramBadgesFor(getCloudflareDb(), vendor.id);
+  } catch {
+    programBadges = [];
+  }
+
   // Direct-claim eligibility (PR 1) — when the signed-in visitor's
   // verified email matches the vendor's contact_email, the CTA renders
   // a one-click claim button instead of the standard register-redirect.
@@ -1154,6 +1166,10 @@ export default async function VendorDetailPage({ params }: Props) {
                     className="inline-flex items-center gap-1.5"
                   />
                 </div>
+                <ProgramMembershipBadges
+                  badges={programBadges}
+                  className="mt-2 flex items-center gap-1.5 flex-wrap"
+                />
                 {vendor.vendorType && (
                   <p className="mt-1 text-lg text-muted-foreground">{vendor.vendorType}</p>
                 )}

@@ -246,6 +246,61 @@ export async function vendorProgramMembershipsFor(db: Db, vendorId: string) {
     .orderBy(asc(vendorProgramMemberships.program));
 }
 
+/**
+ * OPE-1745 — one public "member of <program>" badge.
+ * `href` is the vendor's own listing on the program's site when we have a valid
+ * http(s) one, otherwise the program's home page.
+ */
+export type PublicProgramBadge = {
+  program: VendorProgram;
+  name: string;
+  href: string;
+};
+
+/**
+ * The public projection of a vendor's memberships: `active` rows of a KNOWN
+ * program only. `lapsed` and `unverified` rows render nothing, and neither
+ * does a program missing from the `VENDOR_PROGRAMS` allowlist. This is the
+ * single place that rule lives, so the page cannot drift from it.
+ */
+export function publicProgramBadges(
+  rows: ReadonlyArray<{ program: string; status: string; memberUrl: string | null }>
+): PublicProgramBadge[] {
+  const out: PublicProgramBadge[] = [];
+  for (const row of rows) {
+    if (row.status !== "active" || !isVendorProgram(row.program)) continue;
+    const program = VENDOR_PROGRAMS[row.program];
+    out.push({
+      program: row.program,
+      name: program.name,
+      href: isHttpUrl(row.memberUrl) ? row.memberUrl!.trim() : program.url,
+    });
+  }
+  return out;
+}
+
+/** Public badges for one vendor (OPE-1745). Reads only `active` rows. */
+export async function publicProgramBadgesFor(
+  db: Db,
+  vendorId: string
+): Promise<PublicProgramBadge[]> {
+  const rows = await db
+    .select({
+      program: vendorProgramMemberships.program,
+      status: vendorProgramMemberships.status,
+      memberUrl: vendorProgramMemberships.memberUrl,
+    })
+    .from(vendorProgramMemberships)
+    .where(
+      and(
+        eq(vendorProgramMemberships.vendorId, vendorId),
+        eq(vendorProgramMemberships.status, "active")
+      )
+    )
+    .orderBy(asc(vendorProgramMemberships.program));
+  return publicProgramBadges(rows);
+}
+
 /** List memberships with the vendor's name and slug. Excludes soft-deleted vendors by default. */
 export async function listVendorProgramMemberships(
   db: Db,
