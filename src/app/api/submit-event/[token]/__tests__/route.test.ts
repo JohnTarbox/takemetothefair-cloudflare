@@ -53,6 +53,7 @@ const eventName = () =>
 beforeEach(() => {
   raw = new Database(":memory:");
   raw.exec(ddlFor(schema.events));
+  raw.exec(ddlFor(schema.eventDays));
   raw.exec(ddlFor(schema.submissionCorrectionTokens));
   raw
     .prepare("INSERT INTO events (id, name, slug) VALUES ('e1', 'Original Fair', 'original')")

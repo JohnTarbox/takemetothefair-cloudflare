@@ -912,6 +912,36 @@ export const promoterVendorCallSchema = z
   );
 export type PromoterVendorCallInput = z.infer<typeof promoterVendorCallSchema>;
 
+/**
+ * OPE-1560 — an organizer's proposed edit to a listing, from the promoter portal
+ * or a correction link. Same validators as the create and admin-edit forms, so a
+ * proposal that passes here is one the admin edit route will accept. Dates are
+ * calendar days. A blank date means "not sent"; unknown keys are dropped, so a
+ * correction form still open in someone's browser keeps working.
+ */
+const optionalDaySchema = z
+  .union([z.literal(""), isoDaySchema])
+  .optional()
+  .transform((v) => v || undefined);
+export const listingEditSchema = z.object({
+  name: nameSchema.optional(),
+  description: descriptionSchema,
+  startDate: optionalDaySchema,
+  endDate: optionalDaySchema,
+  venueId: z.string().min(1).optional(),
+  stateCode: z
+    .string()
+    .regex(/^[A-Z]{2}$/)
+    .or(z.literal(""))
+    .optional()
+    .nullable(),
+  ticketUrl: urlSchema,
+  imageUrl: urlSchema,
+  eventDays: z.array(eventDaySchema).max(100).optional(),
+  note: z.string().max(2000).transform(decodeHtmlEntities).optional().nullable(),
+});
+export type ListingEditInput = z.infer<typeof listingEditSchema>;
+
 // User profile update
 export const userProfileUpdateSchema = z.object({
   // OPE-1368 — a person's name is interpolated into transactional email (the

@@ -35,6 +35,7 @@ const STATE_CODES = ["", "CT", "MA", "ME", "NH", "RI", "VT"];
 export function CorrectionForm({ token, initial }: CorrectionFormProps) {
   const [values, setValues] = useState(initial);
   const [state, setState] = useState<SubmitState>("idle");
+  const [staged, setStaged] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const handleChange =
@@ -57,6 +58,8 @@ export function CorrectionForm({ token, initial }: CorrectionFormProps) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(body.error ?? `HTTP ${res.status}`);
       }
+      const { staged } = (await res.json().catch(() => ({}))) as { staged?: boolean };
+      setStaged(!!staged);
       setState("success");
     } catch (err) {
       setState("error");
@@ -69,8 +72,9 @@ export function CorrectionForm({ token, initial }: CorrectionFormProps) {
       <div className="mt-8 rounded-md border border-green-200 bg-green-50 p-4">
         <h2 className="text-lg font-semibold text-green-900">Thanks — your corrections are in.</h2>
         <p className="mt-2 text-green-800">
-          We&apos;ve saved your updates and our team will review them shortly. You&apos;ll get a
-          follow-up email when the event is approved and live on the site.
+          {staged
+            ? "Your event is already on the site, so our team will review these changes before they appear."
+            : "We've saved your updates and our team will review them shortly. You'll get a follow-up email when the event is approved and live on the site."}
         </p>
       </div>
     );

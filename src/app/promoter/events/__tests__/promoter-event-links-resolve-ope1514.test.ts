@@ -3,7 +3,7 @@
  * /promoter/events/<id>/edit for every submitted event, and that route had
  * never existed: every click 404'd, from the first Cloudflare commit until
  * 2026-11-02 (John chose option D: remove it, offer "Vendor call" + "Request a
- * change").
+ * change"). OPE-1560 then built the page (option C).
  *
  * Structural rather than a fix-list: every `/promoter/events/${…}/<segment>`
  * link written anywhere under src/app/promoter must have a page at
@@ -46,10 +46,8 @@ describe("OPE-1514 — every per-event promoter link resolves to a page", () => 
     expect(dead).toEqual([]);
   });
 
-  it("the My Events list offers 'Request a change' and no longer links /edit", () => {
-    const page = readFileSync(join(ROOT, "events/page.tsx"), "utf8");
-    expect(page).not.toMatch(/\/promoter\/events\/\$\{event\.id\}\/edit/);
-    expect(page).toContain('aria-label="Request a change"');
-    expect(page).toContain("mailto:corrections@meetmeatthefair.com?subject=");
+  it("OPE-1560: the My Events list links the edit page, not a mailto", () => {
+    expect(linkedSegments().map((l) => l.segment)).toContain("edit");
+    expect(readFileSync(join(ROOT, "events/page.tsx"), "utf8")).not.toContain("mailto:");
   });
 });

@@ -25,6 +25,7 @@ import {
   MapPin,
   Megaphone,
   Mic2,
+  PencilLine,
   Rss,
   ShieldCheck,
   Store,
@@ -44,6 +45,7 @@ export const adminNavGroups: AdminNavGroup[] = [
     items: [
       { name: "Submissions", href: "/admin/submissions", icon: ClipboardList },
       { name: "Claims", href: "/admin/claims", icon: ShieldCheck },
+      { name: "Listing Edits", href: "/admin/listing-edits", icon: PencilLine },
       { name: "Duplicates", href: "/admin/duplicates", icon: GitMerge },
       // OPE-1630 item 3 — organizer-feed items awaiting review, with the four actions.
       { name: "Feed Review", href: "/admin/feed-review", icon: Rss },

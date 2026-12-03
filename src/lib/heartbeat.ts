@@ -71,6 +71,7 @@ import {
   feedItemLabels,
   promoterFeedItems,
   promoterFeedItemSnapshots,
+  eventEditProposals,
   productionDeploys,
 } from "@/lib/db/schema";
 import { oldestOwedRuleChangeFollowup } from "@takemetothefair/db-schema/feed-backtest";
@@ -3459,6 +3460,17 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     priority: "P1",
     expectedWindowHours: 240,
     lastEvidenceAt: (db) => maxTs(db, productionDeploys, productionDeploys.recordedAt),
+  },
+  {
+    // OPE-1560 — organizer edits staged for review. Dormant (enabled_at NULL in
+    // drizzle/0447): 7 correction links used all-time is too few to size a
+    // window, so 720h is a placeholder until real rows exist.
+    name: "listing-edit-proposals",
+    ownerOpe: "OPE-1560",
+    label: "Organizer listing edits staged for review",
+    priority: "P1",
+    expectedWindowHours: 720,
+    lastEvidenceAt: (db) => maxTs(db, eventEditProposals, eventEditProposals.createdAt),
   },
 ];
 
