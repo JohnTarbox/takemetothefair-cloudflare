@@ -18,6 +18,7 @@ import {
   toAdminPatch,
   type ListingChanges,
 } from "@/lib/listing-edits";
+import { applyEventClaim } from "@/lib/listing-edits/claim";
 import { validateRequestBody } from "@/lib/validations";
 import { PATCH as patchEvent } from "@/app/api/admin/events/[id]/route";
 
@@ -45,7 +46,15 @@ export const POST = withAuth<{ id: string }>(
     }
 
     let warnings: unknown;
-    const changes = JSON.parse(proposal.changes) as ListingChanges;
+    const { promoterId, ...changes } = JSON.parse(proposal.changes) as ListingChanges;
+    if (action === "approve" && promoterId) {
+      const error = await applyEventClaim(db, {
+        eventId: proposal.eventId,
+        promoterId,
+        actorUserId: session.user.id,
+      });
+      if (error) return NextResponse.json({ error }, { status: 409 });
+    }
     if (action === "approve" && Object.keys(changes).length > 0) {
       const listing = await loadListing(db, proposal.eventId);
       if (!listing) {

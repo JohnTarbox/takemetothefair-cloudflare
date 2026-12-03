@@ -53,6 +53,7 @@ vi.mock("@/lib/syndication/outbox", () => ({ eventSyndicationStatements: () => [
 const portal = await import("@/app/api/promoter/events/[id]/edit/route");
 const admin = await import("@/app/api/admin/listing-edits/[id]/route");
 const link = await import("@/app/api/submit-event/[token]/route");
+const claim = await import("@/app/api/promoter/events/[id]/claim/route");
 const { loadPromoterListing } = await import("../index");
 
 async function post(
@@ -255,5 +256,70 @@ describe("correction link", () => {
     expect(event("e3").startDate).toEqual(new Date("2027-09-10T12:00:00Z"));
     expect(event("e3").endDate).toEqual(new Date("2027-09-12T12:00:00Z"));
     expect(proposals()).toHaveLength(0);
+  });
+});
+
+describe("claiming a submitted event", () => {
+  const COMMUNITY = "system-community-suggestions";
+  const post1 = (id = "c1") => post(claim.POST, { id }, {});
+
+  beforeEach(() => {
+    db.insert(schema.users)
+      .values([
+        { id: "u-promo", email: "Fair@Example.com", emailVerified: new Date() },
+        { id: "u-other", email: "other@example.com", emailVerified: new Date() },
+        { id: "u-unverified", email: "fair@example.com" },
+      ] as never)
+      .run();
+    db.insert(schema.promoters)
+      .values([
+        { id: COMMUNITY, userId: "sys", companyName: "Community Suggestions", slug: "cs" },
+        { id: "p3", userId: "u-unverified", companyName: "Squatter", slug: "squatter" },
+      ] as never)
+      .run();
+    db.insert(schema.eventSeries)
+      .values({ id: "s1", name: "Sub", canonicalSlug: "sub", promoterId: COMMUNITY } as never)
+      .run();
+    db.insert(events)
+      .values({
+        id: "c1",
+        name: "Submitted Fair",
+        slug: "submitted",
+        status: "PENDING",
+        promoterId: COMMUNITY,
+        suggesterEmail: "fair@example.com",
+        seriesId: "s1",
+      } as never)
+      .run();
+  });
+
+  it("moves the event and its series off the placeholder, only once approved", async () => {
+    expect((await post1()).status).toBe(200);
+    expect((await post1()).status).toBe(200); // a second click does not queue a second claim
+    expect(pending()).toHaveLength(1);
+    expect(event("c1").promoterId).toBe(COMMUNITY);
+
+    const res = await decide(pending()[0].id, { action: "approve" });
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(event("c1").promoterId).toBe("p1");
+    expect(db.select().from(schema.eventSeries).get()!.promoterId).toBe("p1");
+    expect((await submit({ name: "Now editable" }, "c1")).status).toBe(200);
+  });
+
+  it("refuses anyone else, including the same address unverified", async () => {
+    for (const id of ["u-other", "u-unverified"]) {
+      USER = id;
+      expect((await post1()).status).toBe(404);
+    }
+    USER = "u-promo";
+    expect((await post1("e2")).status).toBe(404); // an event that has an organizer
+    expect(proposals()).toHaveLength(0);
+  });
+
+  it("cannot take an event that gained an organizer while the claim waited", async () => {
+    await post1();
+    db.update(events).set({ promoterId: "p2" }).where(eq(events.id, "c1")).run();
+    expect((await decide(pending()[0].id, { action: "approve" })).status).toBe(409);
+    expect(event("c1").promoterId).toBe("p2");
   });
 });

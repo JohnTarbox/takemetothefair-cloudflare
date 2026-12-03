@@ -8,7 +8,7 @@ import { chunkedInArray } from "@takemetothefair/utils";
 import { ListingEditActions } from "@/components/admin/ListingEditActions";
 import { Card, CardContent } from "@/components/ui/card";
 import { getCloudflareDb } from "@/lib/cloudflare";
-import { eventEditProposals, users, venues } from "@/lib/db/schema";
+import { eventEditProposals, promoters, users, venues } from "@/lib/db/schema";
 import { loadListing, type ListingChanges, type ListingDay } from "@/lib/listing-edits";
 import { requireAdmin } from "@/lib/require-admin";
 import { formatDate } from "@/lib/utils";
@@ -27,6 +27,7 @@ const LABELS: Record<keyof ListingChanges, string> = {
   ticketUrl: "Ticket / website link",
   imageUrl: "Image link",
   eventDays: "Hours",
+  promoterId: "Organizer (claim)",
 };
 
 const dayText = (d: ListingDay) =>
@@ -69,10 +70,19 @@ export default async function AdminListingEditsPage() {
       .from(venues)
       .where(inArray(venues.id, batch))
   );
+  const promoterIds = proposals.flatMap((p) => p.changes.promoterId ?? []);
+  const promoterRows = await chunkedInArray([...new Set(promoterIds)], (batch) =>
+    db
+      .select({ id: promoters.id, name: promoters.companyName })
+      .from(promoters)
+      .where(inArray(promoters.id, batch))
+  );
+  const promoterName = new Map(promoterRows.map((r) => [r.id, r.name]));
   const venueName = new Map(venueRows.map((v) => [v.id, `${v.name}, ${v.city} ${v.state}`]));
   const show = (key: keyof ListingChanges, value: unknown): string => {
     if (Array.isArray(value)) return value.length ? value.map(dayText).join("\n") : "none";
     if (value == null || value === "") return "none";
+    if (key === "promoterId") return promoterName.get(String(value)) ?? String(value);
     return key === "venueId" ? (venueName.get(String(value)) ?? String(value)) : String(value);
   };
 
@@ -129,7 +139,9 @@ export default async function AdminListingEditsPage() {
                             <tr key={key} className="border-t border-border align-top">
                               <td className="py-2 pr-4 whitespace-nowrap">{LABELS[key]}</td>
                               <td className="py-2 pr-4 whitespace-pre-wrap break-words text-muted-foreground">
-                                {show(key, p.listing?.fields[key])}
+                                {key === "promoterId"
+                                  ? "Community Suggestions"
+                                  : show(key, p.listing?.fields[key])}
                               </td>
                               <td className="py-2 whitespace-pre-wrap break-words">
                                 {show(key, p.changes[key])}
