@@ -2655,7 +2655,17 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     label: "GSC search-metrics ingest",
     priority: "P0",
     expectedWindowHours: 48,
-    lastEvidenceAt: (db) => maxTs(db, gscSearchMetrics, gscSearchMetrics.updatedAt),
+    // Newest reporting day only. `updated_at` has no index, so an unfiltered
+    // max() read the whole table (~629k rows, 1.8 s of D1's single query
+    // thread) on every run. The sync re-upserts its trailing window, newest day
+    // included, so this is the same evidence through idx_gsc_search_metrics_date.
+    lastEvidenceAt: (db) =>
+      maxTs(
+        db,
+        gscSearchMetrics,
+        gscSearchMetrics.updatedAt,
+        sql`${gscSearchMetrics.date} = (select max(${gscSearchMetrics.date}) from ${gscSearchMetrics})`
+      ),
   },
   {
     name: "ga4-daily-metrics-ingest",
