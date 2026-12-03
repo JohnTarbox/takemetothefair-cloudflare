@@ -40,6 +40,9 @@ interface ProposalPayload {
   business_name?: string | null;
   website?: string | null;
   products?: string[] | null;
+  match_basis?: string | null;
+  matched_vendor_id?: string | null;
+  matched_vendor_name?: string | null;
 }
 
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -120,7 +123,19 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   }
 
   // ── Approve ─────────────────────────────────────────────────────────────
-  const businessName = (body.corrected_name?.trim() || payload.business_name || "").trim();
+  // OPE-1724 — the business card shot after this booth matched an existing
+  // vendor, and the queue shows that match: a plain approve links it. A typed
+  // name overrides it. Same rule as MCP review_photo_proposal.
+  const cardVendorId =
+    !body.corrected_name?.trim() && payload.match_basis === "paired_card"
+      ? (payload.matched_vendor_id ?? null)
+      : null;
+  const businessName = (
+    body.corrected_name?.trim() ||
+    (cardVendorId && payload.matched_vendor_name) ||
+    payload.business_name ||
+    ""
+  ).trim();
   if (!businessName) {
     // The vision model couldn't identify it and no correction was supplied —
     // there's no vendor to create. The operator must type a name.
@@ -146,6 +161,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       participationType: "EXHIBITOR",
       // OPE-1694 — same rule as the auto-write: a sign's domain links its owner.
       matchByDomain: true,
+      vendorId: cardVendorId,
     },
     {
       actorUserId: actorId,
@@ -223,6 +239,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
       business_name: businessName,
       was_created: result.wasCreated,
       hero_set: heroSet,
+      ...(cardVendorId ? { vendor_from: "paired_business_card" } : {}),
       match_basis: result.matchBasis,
       matched_domain: result.matchedDomain,
     }),

@@ -152,4 +152,38 @@ describe("POST booth-proposals/resolve", () => {
     expect(res.status).toBe(422);
     expect(((await res.json()) as { error: string }).error).toContain("Event not found");
   });
+
+  // OPE-1724 — the same rule as MCP review_photo_proposal.
+  describe("a proposal matched through the business card shot after it", () => {
+    const matched = {
+      event_id: "ev1",
+      business_name: "Art You Can Feel",
+      match_basis: "paired_card",
+      matched_vendor_id: "v-glow",
+      matched_vendor_name: "Radiant Glow",
+    };
+    beforeEach(() => {
+      selectResults = [proposal(matched), []];
+      createOrLinkVendorMock.mockResolvedValue({ ok: true, vendorId: "v-glow" });
+    });
+
+    it("a plain approve links the card's vendor", async () => {
+      await POST(req({ proposal_id: "prop-1", action: "approve" }), params);
+      expect(createOrLinkVendorMock.mock.calls[0][1]).toMatchObject({
+        vendorId: "v-glow",
+        businessName: "Radiant Glow",
+      });
+    });
+
+    it("a typed name overrides it", async () => {
+      await POST(
+        req({ proposal_id: "prop-1", action: "approve", corrected_name: "Other Co" }),
+        params
+      );
+      expect(createOrLinkVendorMock.mock.calls[0][1]).toMatchObject({
+        vendorId: null,
+        businessName: "Other Co",
+      });
+    });
+  });
 });

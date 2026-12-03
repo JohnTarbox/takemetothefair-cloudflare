@@ -112,6 +112,8 @@ interface ProposalPayload {
   business_name?: string | null;
   website?: string | null;
   products?: string[] | null;
+  match_basis?: string | null;
+  matched_vendor_id?: string | null;
 }
 
 function parsePayload(raw: string | null): Record<string, unknown> {
@@ -266,12 +268,20 @@ export async function reviewPhotoProposal(
       return { ok: false, code: "no_event", error: "Proposal has no resolved event." };
     }
 
+    // OPE-1724 — the card shot after this booth matched an existing vendor, and
+    // the proposal shows that match: a plain approve links it. A name or a
+    // vendor_id from the reviewer overrides it.
+    const fromCard =
+      !input.vendorId && !input.businessName?.trim() && payload.match_basis === "paired_card"
+        ? (payload.matched_vendor_id ?? null)
+        : null;
+    const vendorId = input.vendorId ?? fromCard;
     let vendorName: string | null = null;
-    if (input.vendorId) {
+    if (vendorId) {
       const [v] = await db
         .select({ businessName: vendors.businessName })
         .from(vendors)
-        .where(eq(vendors.id, input.vendorId))
+        .where(eq(vendors.id, vendorId))
         .limit(1);
       vendorName = v?.businessName ?? null;
     }
@@ -311,7 +321,7 @@ export async function reviewPhotoProposal(
         participationType: "EXHIBITOR",
         dedupStrategy: "strict",
         matchByDomain: true,
-        vendorId: input.vendorId ?? null,
+        vendorId,
       },
       { actorUserId: input.actorUserId, recomputeVendorCompleteness, logEnrichment }
     );
@@ -346,6 +356,7 @@ export async function reviewPhotoProposal(
       vendor_slug: result.vendorSlug,
       business_name: businessName,
       ...(cardName ? { name_from: "paired_business_card" } : {}),
+      ...(fromCard ? { vendor_from: "paired_business_card" } : {}),
       was_created: result.wasCreated,
       was_linked: result.wasLinked,
       was_already_linked: result.wasAlreadyLinked,

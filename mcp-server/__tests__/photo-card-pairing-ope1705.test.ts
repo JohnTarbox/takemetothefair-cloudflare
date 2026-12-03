@@ -521,3 +521,125 @@ describe("card proposals record whether auto-write was open", () => {
     expect(JSON.parse(p.payloadJson!).auto_write).toBe(false);
   });
 });
+
+describe("OPE-1724 — a card that matched an existing vendor puts it on the booth proposal", () => {
+  const glowCard = () =>
+    env(
+      cardReply({
+        business_name: f("Radiant Glow"),
+        email: f("info@radiantglow.example"),
+        website: f("radiantglow.example"),
+      })
+    );
+  const boothPayload = () => JSON.parse(rows(BOOTH_PROPOSED_ACTION)[0].payloadJson!);
+  const approve = (over: Record<string, unknown> = {}) =>
+    reviewPhotoProposal({} as never, asDb(), {
+      proposalId: "act-snap-booth",
+      decision: "approve",
+      actorUserId: null,
+      ...over,
+    });
+  /** The specimen: the banner's tagline was read as the name, below threshold. */
+  async function tagline(boothOver: Record<string, unknown> = {}) {
+    seedRow("snap-booth", 0);
+    seedBooth("snap-booth", BOOTH_PROPOSED_ACTION, {
+      business_name: "Art You Can Feel",
+      stage_kind: "booth_below_threshold",
+      ...boothOver,
+    });
+    seedRow("snap-card", 5);
+    return runCard("snap-card", glowCard());
+  }
+  const glow = (extra: Record<string, unknown> = {}) =>
+    seedVendor("v-glow", "Radiant Glow", { website: "https://radiantglow.example", ...extra });
+
+  it("order-only pairing: the proposal shows the match, and a plain approve links it", async () => {
+    glow();
+    const res = await tagline();
+    expect(res.cardPairings?.[0]).toMatchObject({
+      pairing: "order_only",
+      effect: "booth_matched_to_card_vendor",
+      vendorId: "v-glow",
+    });
+    expect(boothPayload()).toMatchObject({
+      event_id: "ev1", // the rest of the proposal is untouched
+      business_name: "Art You Can Feel",
+      match_basis: "paired_card",
+      matched_vendor_id: "v-glow",
+      matched_vendor_name: "Radiant Glow",
+    });
+    // Nothing is linked until a person approves.
+    expect(db.select().from(eventVendors).all()).toEqual([]);
+
+    const ok = await approve();
+    if (!ok.ok) throw new Error(ok.error);
+    expect(ok.detail).toMatchObject({
+      vendor_id: "v-glow",
+      was_created: false,
+      vendor_from: "paired_business_card",
+      match_basis: "id", // linked by id, not by re-matching the name
+    });
+    expect(
+      db
+        .select()
+        .from(vendors)
+        .all()
+        .map((v) => v.id)
+    ).toEqual(["v-glow"]);
+  });
+
+  it("the reviewer's own name overrides the card's vendor", async () => {
+    glow();
+    await tagline();
+    const ok = await approve({ businessName: "Art You Can Feel" });
+    if (!ok.ok) throw new Error(ok.error);
+    expect(ok.detail).toMatchObject({ was_created: true, business_name: "Art You Can Feel" });
+    expect(ok.detail).not.toHaveProperty("vendor_from");
+  });
+
+  it("a booth whose sign names its OWN existing vendor keeps that match", async () => {
+    glow();
+    seedVendor("v-art", "Art You Can Feel");
+    const res = await tagline();
+    expect(res.cardPairings?.[0].effect).toBe("recorded");
+    expect(boothPayload()).not.toHaveProperty("matched_vendor_id");
+    const ok = await approve();
+    if (!ok.ok) throw new Error(ok.error);
+    expect(ok.detail.vendor_id).toBe("v-art");
+  });
+
+  it("never offers a NATIONAL umbrella row", async () => {
+    glow({ role: "NATIONAL" });
+    const res = await tagline();
+    expect(res.cardPairings?.[0].effect).toBe("recorded");
+    expect(boothPayload()).not.toHaveProperty("matched_vendor_id");
+  });
+
+  it("a proposal a person already rejected is left alone", async () => {
+    glow();
+    db.insert(adminActions)
+      .values({
+        action: PHOTO_RESOLVED_ACTION,
+        targetType: "admin_action",
+        targetId: "act-snap-booth",
+        payloadJson: JSON.stringify({ resolution: "rejected" }),
+        createdAt: new Date(T0),
+      } as never)
+      .run();
+    const res = await tagline();
+    expect(res.cardPairings?.[0].effect).toBe("recorded");
+    expect(boothPayload()).not.toHaveProperty("matched_vendor_id");
+  });
+
+  it("an unreadable booth gets the card's vendor too", async () => {
+    glow();
+    const res = await tagline({ business_name: null, stage_kind: "booth_name_unreadable" });
+    expect(res.cardPairings?.[0]).toMatchObject({
+      pairing: "unreadable_booth",
+      effect: "booth_matched_to_card_vendor",
+    });
+    const ok = await approve();
+    if (!ok.ok) throw new Error(ok.error);
+    expect(ok.detail).toMatchObject({ vendor_id: "v-glow", was_created: false });
+  });
+});
