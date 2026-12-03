@@ -45,7 +45,8 @@ export interface ListingFields {
   imageUrl: string | null;
   eventDays: ListingDay[];
 }
-export type ListingChanges = Partial<ListingFields>;
+/** `promoterId` is a claim (./claim.ts), never part of an edit form's changes. */
+export type ListingChanges = Partial<ListingFields> & { promoterId?: string };
 
 const SCALARS = [
   "name",
@@ -80,7 +81,12 @@ const normalizeDay = (d: {
 export async function loadListing(
   db: Db,
   eventId: string
-): Promise<{ id: string; slug: string; status: string; fields: ListingFields } | null> {
+): Promise<{
+  id: string;
+  slug: string;
+  status: string;
+  fields: ListingFields;
+} | null> {
   const [row] = await db
     .select({
       id: events.id,
@@ -212,6 +218,7 @@ export async function stageListingEdit(
             and(
               eq(eventEditProposals.eventId, eventId),
               eq(eventEditProposals.source, source),
+              eq(eventEditProposals.submittedBy, userId ?? ""),
               eq(eventEditProposals.decision, "pending")
             )
           )
@@ -229,6 +236,7 @@ export async function stageListingEdit(
           and(
             eq(eventEditProposals.eventId, eventId),
             eq(eventEditProposals.source, source),
+            eq(eventEditProposals.submittedBy, userId ?? ""),
             eq(eventEditProposals.decision, "pending")
           )
         )
@@ -299,6 +307,7 @@ export async function loadPromoterListing(
       and(
         eq(eventEditProposals.eventId, eventId),
         eq(eventEditProposals.source, "promoter_portal"),
+        eq(eventEditProposals.submittedBy, userId),
         inArray(eventEditProposals.decision, ["pending", "approved", "rejected"])
       )
     )

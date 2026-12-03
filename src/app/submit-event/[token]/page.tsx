@@ -18,6 +18,7 @@
  * the information leak from token-guessing scans.
  */
 
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getCloudflareDb } from "@/lib/cloudflare";
 import { events } from "@/lib/db/schema";
@@ -116,6 +117,13 @@ export default async function CorrectionFormPage({ params }: PageProps) {
           imageUrl: event.imageUrl ?? "",
         }}
       />
+      <p className="mt-8 text-sm text-muted-foreground">
+        Do you run this event? Create a free{" "}
+        <Link className="text-royal hover:underline" href="/register?role=promoter">
+          organizer account
+        </Link>{" "}
+        with the same email address, then claim it under My Events.
+      </p>
     </main>
   );
 }

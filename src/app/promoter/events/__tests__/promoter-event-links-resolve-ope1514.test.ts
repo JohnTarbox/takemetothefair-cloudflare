@@ -24,8 +24,8 @@ function tsxFiles(dir: string): string[] {
   });
 }
 
-// `/promoter/events/${event.id}/vendor-call` → "vendor-call"
-const LINK = /\/promoter\/events\/\$\{[^}]+\}\/([a-z0-9-]+)/g;
+// `/promoter/events/${event.id}/vendor-call` → "vendor-call" (an /api/ fetch is not a link)
+const LINK = /(?<!\/api)\/promoter\/events\/\$\{[^}]+\}\/([a-z0-9-]+)/g;
 
 function linkedSegments(): { file: string; segment: string }[] {
   return tsxFiles(ROOT).flatMap((file) =>

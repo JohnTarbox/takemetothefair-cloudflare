@@ -10,7 +10,9 @@ import { promoters, events, venues, eventVendors } from "@/lib/db/schema";
 import { eventVenueJoinProjection } from "@/lib/db/event-join-projection";
 import { eq, desc, inArray, sql } from "drizzle-orm";
 import { AddToCalendar } from "@/components/events/AddToCalendar";
+import { listClaimableEvents } from "@/lib/listing-edits/claim";
 import { logError } from "@/lib/logger";
+import { ClaimEventButton } from "./claim-event-button";
 import { PUBLIC_VENDOR_STATUSES } from "@/lib/constants";
 import { chunkedInArray } from "@takemetothefair/utils";
 
@@ -128,7 +130,10 @@ export const dynamic = "force-dynamic";
 export default async function PromoterEventsPage() {
   const session = await requireRole("PROMOTER", "/promoter/events");
 
-  const allEvents = await getPromoterEvents(session.user.id);
+  const [allEvents, claimable] = await Promise.all([
+    getPromoterEvents(session.user.id),
+    listClaimableEvents(getCloudflareDb(), session.user.id),
+  ]);
   const drafts = allEvents.filter((e) => e.status === "DRAFT");
   const submitted = allEvents.filter((e) => e.status !== "DRAFT");
 
@@ -146,6 +151,33 @@ export default async function PromoterEventsPage() {
           </Button>
         </Link>
       </div>
+
+      {claimable.length > 0 && (
+        <Card className="mb-8">
+          <CardHeader>
+            <h2 className="text-lg font-semibold text-foreground">Events you submitted</h2>
+            <p className="text-sm text-muted-foreground">
+              You sent us these before they were tied to your account. If you run one, claim it and
+              we&apos;ll add it to your events after a quick review.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <div className="divide-y divide-border">
+              {claimable.map((event) => (
+                <div key={event.id} className="py-3 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="font-medium text-foreground truncate">{event.name}</p>
+                    {event.startDate && (
+                      <p className="text-sm text-muted-foreground">{formatDate(event.startDate)}</p>
+                    )}
+                  </div>
+                  <ClaimEventButton eventId={event.id} pending={event.pending} />
+                </div>
+              ))}
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {allEvents.length === 0 ? (
         <Card className="border-stone-100 bg-stone-50">
