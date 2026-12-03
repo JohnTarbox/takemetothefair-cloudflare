@@ -4744,6 +4744,42 @@ export const vendorProgramMemberships = sqliteTable(
   ]
 );
 
+/**
+ * OPE-1560 (drizzle/0447) — an organizer's proposed edit to a listing. `changes`
+ * is JSON holding only the fields that differ; `src/lib/listing-edits` owns the
+ * shape. Nothing on the event changes until an admin approves the row.
+ */
+export const eventEditProposals = sqliteTable(
+  "event_edit_proposals",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    eventId: text("event_id")
+      .notNull()
+      .references(() => events.id, { onDelete: "cascade" }),
+    source: text("source", { enum: ["promoter_portal", "correction_link"] }).notNull(),
+    /** NULL for a correction link: the token is the only identity. */
+    submittedBy: text("submitted_by").references(() => users.id, { onDelete: "set null" }),
+    changes: text("changes").notNull(),
+    note: text("note"),
+    /** `superseded`: the same promoter submitted again before this was reviewed. */
+    decision: text("decision", { enum: ["pending", "approved", "rejected", "superseded"] })
+      .notNull()
+      .default("pending"),
+    reviewedBy: text("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: integer("reviewed_at", { mode: "timestamp" }),
+    reviewNote: text("review_note"),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => [
+    index("idx_event_edit_proposals_event").on(t.eventId, t.createdAt),
+    index("idx_event_edit_proposals_decision").on(t.decision, t.createdAt),
+    index("idx_event_edit_proposals_submitted_by").on(t.submittedBy),
+    index("idx_event_edit_proposals_reviewed_by").on(t.reviewedBy),
+  ]
+);
+
 /** OPE-1614 — operator-maintained umbrella domains; always shared. drizzle/0408. */
 export const sharedOrgDomains = sqliteTable("shared_org_domains", {
   domain: text("domain").primaryKey(),

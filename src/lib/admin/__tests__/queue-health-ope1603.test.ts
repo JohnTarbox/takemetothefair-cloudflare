@@ -30,7 +30,7 @@ const byKey = (tiles: QueueTile[], key: string) => tiles.find((t) => t.key === k
 describe("loadQueueHealth", () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it("returns the eight queues, each linking somewhere", async () => {
+  it("returns the nine queues, each linking somewhere", async () => {
     const tiles = await loadQueueHealth(
       fakeDb(() => [{ n: 5, oldest: null }]),
       NOW
@@ -38,6 +38,7 @@ describe("loadQueueHealth", () => {
     expect(tiles.map((t) => t.key)).toEqual([
       "submissions",
       "claims",
+      "listing-edits",
       "duplicates",
       "inbound",
       "problem-reports",

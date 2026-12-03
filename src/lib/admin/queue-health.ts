@@ -13,6 +13,7 @@ import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import {
   entityClaims,
   eventDiscrepancies,
+  eventEditProposals,
   events,
   inboundEmails,
   performerEnrichmentCandidates,
@@ -139,6 +140,18 @@ export async function loadQueueHealth(db: Db, now: Date = new Date()): Promise<Q
           ageCol: entityClaims.createdAt,
           inWhere: gte(entityClaims.createdAt, since),
           outWhere: gte(entityClaims.decidedAt, since),
+        }),
+    },
+    {
+      key: "listing-edits",
+      label: "Listing edits",
+      href: "/admin/listing-edits",
+      load: () =>
+        countQueue(db, eventEditProposals, {
+          open: eq(eventEditProposals.decision, "pending"),
+          ageCol: eventEditProposals.createdAt,
+          inWhere: gte(eventEditProposals.createdAt, since),
+          outWhere: gte(eventEditProposals.reviewedAt, since),
         }),
     },
     {

@@ -19,24 +19,21 @@ export const dynamic = "force-dynamic";
 
 import { systemActor, updateWithFieldHistory } from "@takemetothefair/db-schema/field-history";
 import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
 import { getCloudflareDb } from "@/lib/cloudflare";
 import { events } from "@/lib/db/schema";
 import { consumeCorrectionToken, lookupCorrectionToken } from "@/lib/correction-tokens";
+import { normalizeEventDate } from "@/lib/event-dates";
+import {
+  diffListing,
+  isPublicListing,
+  listingProblem,
+  loadListing,
+  stageListingEdit,
+} from "@/lib/listing-edits";
+import { listingEditSchema } from "@/lib/validations";
 
-const correctionSchema = z.object({
-  name: z.string().min(1).max(200).optional(),
-  description: z.string().max(5000).optional(),
-  startDate: z.string().optional(), // YYYY-MM-DD
-  endDate: z.string().optional(),
-  stateCode: z
-    .string()
-    .regex(/^[A-Z]{2}$/)
-    .optional()
-    .or(z.literal("")),
-  ticketUrl: z.string().url().optional().or(z.literal("")),
-  imageUrl: z.string().url().optional().or(z.literal("")),
-});
+// The correction form's editable subset. It has no venue or hours fields.
+const correctionSchema = listingEditSchema.omit({ venueId: true, eventDays: true, note: true });
 
 interface RouteContext {
   params: Promise<{ token: string }>;
@@ -79,6 +76,14 @@ export async function POST(request: NextRequest, context: RouteContext) {
     );
   }
 
+  const listing = await loadListing(db, lookup.eventId);
+  if (!listing) {
+    return NextResponse.json({ error: "This event is no longer in our system" }, { status: 410 });
+  }
+  const changes = diffListing(listing.fields, parsed.data);
+  const problem = listingProblem(listing.fields, changes);
+  if (problem) return NextResponse.json({ error: problem }, { status: 400 });
+
   // Atomically mark used. If false, someone else beat us — return 409
   // and DON'T write any event changes (avoid the half-applied case
   // where both POSTs partially edit the event).
@@ -90,28 +95,37 @@ export async function POST(request: NextRequest, context: RouteContext) {
     );
   }
 
-  // Map the validated payload to the events update set. Date strings
-  // get parsed as UTC midnight (matches main app's storage convention);
-  // empty strings → null so the column reflects "cleared" not "literal
-  // empty string".
-  const data = parsed.data;
-  const updateSet: Partial<typeof events.$inferInsert> = {};
-  if (data.name !== undefined) updateSet.name = data.name;
-  if (data.description !== undefined) updateSet.description = data.description || null;
-  if (data.startDate) updateSet.startDate = parseDateUtc(data.startDate);
-  if (data.endDate) updateSet.endDate = parseDateUtc(data.endDate);
-  if (data.stateCode !== undefined) updateSet.stateCode = data.stateCode || null;
-  if (data.ticketUrl !== undefined) updateSet.ticketUrl = data.ticketUrl || null;
-  if (data.imageUrl !== undefined) updateSet.imageUrl = data.imageUrl || null;
-
-  if (Object.keys(updateSet).length === 0) {
+  const fields = Object.keys(changes);
+  if (fields.length === 0) {
     // Empty submission. Token's already consumed — that's intentional
     // (the user explicitly chose to submit with no changes). Return
     // success so the form's success state renders.
     return NextResponse.json({ success: true, fieldsUpdated: 0 });
   }
 
-  updateSet.updatedAt = new Date();
+  // OPE-1560 — a public listing changes only after review, whichever door the
+  // edit came through. An event still awaiting review is corrected in place:
+  // the reviewer sees the corrected values.
+  if (isPublicListing(listing.status)) {
+    const staged = await stageListingEdit(db, {
+      eventId: listing.id,
+      current: listing.fields,
+      input: parsed.data,
+      source: "correction_link",
+      userId: null,
+    });
+    if (!staged.ok) return NextResponse.json({ error: staged.error }, { status: 400 });
+    return NextResponse.json({ success: true, staged: true, fieldsUpdated: 0 });
+  }
+
+  // Day rows are left alone here; the reviewer sets hours when approving.
+  const { eventDays: _days, startDate, endDate, ...rest } = changes;
+  const updateSet = {
+    ...rest,
+    ...(startDate ? { startDate: normalizeEventDate(startDate) } : {}),
+    ...(endDate ? { endDate: normalizeEventDate(endDate) } : {}),
+    updatedAt: new Date(),
+  };
   // OPE-1653 — a submitter's correction overwrites up to seven public fields
   // through a link with no session; the history row is the only record of them.
   await updateWithFieldHistory(db, {
@@ -127,17 +141,4 @@ export async function POST(request: NextRequest, context: RouteContext) {
     success: true,
     fieldsUpdated: Object.keys(updateSet).length - 1, // minus updatedAt
   });
-}
-
-/**
- * Parse YYYY-MM-DD as a Date at UTC midnight. Matches the main app's
- * storage convention (event dates are stored as a UTC instant at the
- * day's midnight — see drizzle/0074 noon-UTC migration's docblock).
- * Returns null for unparseable input rather than throwing.
- */
-function parseDateUtc(s: string): Date | null {
-  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return null;
-  const [, y, mo, d] = m;
-  return new Date(Date.UTC(Number(y), Number(mo) - 1, Number(d)));
 }
