@@ -69,7 +69,7 @@ interface ProposalPayload {
   appearances_on_event?: number;
   /** OPE-1694 — the sign's domain and what it matched. */
   matched_domain?: string | null;
-  match_basis?: "domain" | null;
+  match_basis?: "domain" | "paired_card" | null;
   matched_vendor_id?: string | null;
   matched_vendor_name?: string | null;
   domain_candidates?: Array<{ id: string; businessName: string }>;
@@ -322,6 +322,7 @@ export function registerPhotoProposalTools(
         appearances_on_event: p.appearances_on_event ?? null,
         website: p.website ?? null,
         // OPE-1694 — "domain" when the sign's web address names an existing vendor.
+        // OPE-1724 — "paired_card" when the business card shot after it does.
         match_basis: p.match_basis ?? null,
         matched_domain: p.matched_domain ?? null,
         matched_vendor_id: p.matched_vendor_id ?? null,
@@ -433,7 +434,7 @@ export function registerPhotoProposalTools(
 
   server.tool(
     "review_photo_proposal",
-    "OPE-1704 — resolve ONE staged photo proposal (the id list_photo_proposals returns). decision='approve' (booth proposals only): create or link the vendor with STRICT dedup and the sign-domain match — or link vendor_id directly — as a CONFIRMED exhibitor on the proposal's fair, then write the photo as the vendor's logo if it has none, otherwise append it to their gallery (a logo is never overwritten). A new vendor gets a public page, as with review_exhibitor_proposal. decision='reject': close it, write nothing. decision='already_handled': close it without writing, for a booth cleared by hand. A proposal resolves once: a second call writes nothing and returns the first decision (already_resolved:true). Same record as the admin UI's approve/reject, so either surface sees the other's decisions. Admin only.",
+    "OPE-1704 — resolve ONE staged photo proposal (the id list_photo_proposals returns). decision='approve' (booth proposals only): create or link the vendor with STRICT dedup and the sign-domain match — or link vendor_id directly — as a CONFIRMED exhibitor on the proposal's fair, then write the photo as the vendor's logo if it has none, otherwise append it to their gallery (a logo is never overwritten). When the proposal shows match_basis='paired_card', a plain approve links matched_vendor_id (the vendor whose business card was shot right after the booth); pass business_name or vendor_id if the photo shows a different business. A new vendor gets a public page, as with review_exhibitor_proposal. decision='reject': close it, write nothing. decision='already_handled': close it without writing, for a booth cleared by hand. A proposal resolves once: a second call writes nothing and returns the first decision (already_resolved:true). Same record as the admin UI's approve/reject, so either surface sees the other's decisions. Admin only.",
     {
       proposal_id: z
         .string()

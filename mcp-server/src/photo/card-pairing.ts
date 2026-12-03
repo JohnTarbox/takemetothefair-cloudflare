@@ -30,12 +30,21 @@
  *    is now named, and `review_photo_proposal` approves it under that name.
  *  - `order_only` — timing fits, nothing agrees. Recorded; nothing is written on
  *    the strength of the pairing (a card's OWN domain/name match still applies).
+ *  - any of the three, when the booth is still an open proposal with no vendor of
+ *    its own and the card matched an existing one: the card's vendor is put ON the
+ *    booth proposal (`match_basis: "paired_card"`), so the reviewer sees it and a
+ *    plain approve links it instead of creating a duplicate under whatever the
+ *    banner said (OPE-1724: "Art You Can Feel" is Radiant Glow's tagline).
  *  - no booth in the window — nothing is recorded; the card is "card only".
  *
  * Never on a dry run: a replay classifies; it does not pair.
  */
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
-import { extractSignDomain } from "@takemetothefair/vendor-linking";
+import {
+  extractSignDomain,
+  findStrictMatch,
+  type VendorLinkDb,
+} from "@takemetothefair/vendor-linking";
 import { adminActions, inboundEmails, vendors } from "../schema.js";
 import type { Db } from "../db.js";
 import { parseCaptureMeta } from "./snap-intake.js";
@@ -94,6 +103,8 @@ export interface BoothRef {
   stageKind: string | null;
   /** The booth's vendor: auto-written, approved, or domain-matched. */
   vendorId: string | null;
+  /** A person already decided this proposal; nothing may be added to it. */
+  resolved: boolean;
   at: number;
   index: number;
 }
@@ -253,6 +264,7 @@ export async function findBoothForCard(
       products: Array.isArray(p.products) ? p.products.filter((x) => typeof x === "string") : [],
       stageKind: s(p.stage_kind),
       vendorId: s(p.vendor_id) ?? s(p.matched_vendor_id),
+      resolved: false,
       at,
       index,
     });
@@ -282,7 +294,10 @@ export async function findBoothForCard(
         )
       )
       .limit(1);
-    if (res) booth.vendorId = s(parse(res.payloadJson).vendor_id);
+    if (res) {
+      booth.resolved = true;
+      booth.vendorId = s(parse(res.payloadJson).vendor_id);
+    }
   }
   return booth;
 }
@@ -335,6 +350,8 @@ export type PairingEffect =
   | "booth_written_from_card"
   /** The booth's unreadable name is now the card's. Still staged for a person. */
   | "booth_identified"
+  /** The card's existing vendor is now the booth proposal's match. Still staged for a person. */
+  | "booth_matched_to_card_vendor"
   /** Recorded; nothing written on the strength of the pairing. */
   | "recorded";
 
@@ -386,6 +403,44 @@ async function applyToVendor(db: Db, card: CardRef, vendorId: string, autoWrite:
     sourceRef: `inbound-email:${card.emailId}#${card.photoKey}`,
     jobRunId: `card-${card.emailId}`,
   });
+}
+
+/**
+ * OPE-1724 item 4 — put the card's existing vendor on the booth's OPEN proposal.
+ *
+ * The shots were taken one after the other, which is evidence, not proof: so this
+ * writes to the proposal only, never to a vendor, and it steps aside when the
+ * booth's own sign already names a different existing vendor. NATIONAL umbrella
+ * rows are never offered (OPE-1724 item 5). `json_set` rather than a read-modify-
+ * write, so a concurrent repoint's `event_id` is not lost.
+ */
+async function matchBoothToCardVendor(
+  db: Db,
+  card: CardRef,
+  booth: BoothRef
+): Promise<{ id: string; name: string } | null> {
+  if (!card.vendorId || booth.vendorId || booth.resolved || booth.action !== BOOTH_PROPOSED) {
+    return null;
+  }
+  const [v] = await db
+    .select({ name: vendors.businessName, role: vendors.role })
+    .from(vendors)
+    .where(eq(vendors.id, card.vendorId))
+    .limit(1);
+  if (!v || v.role === "NATIONAL") return null;
+  if (booth.businessName) {
+    const name =
+      extractSignDomain(booth.businessName, booth.website).cleanedName ?? booth.businessName;
+    const own = await findStrictMatch(db as unknown as VendorLinkDb, name);
+    if (own && own.id !== card.vendorId && own.redirectToVendorId !== card.vendorId) return null;
+  }
+  await db
+    .update(adminActions)
+    .set({
+      payloadJson: sql`json_set(${adminActions.payloadJson}, '$.match_basis', 'paired_card', '$.matched_vendor_id', ${card.vendorId}, '$.matched_vendor_name', ${v.name})`,
+    })
+    .where(eq(adminActions.id, booth.actionId));
+  return { id: card.vendorId, name: v.name };
 }
 
 /**
@@ -478,6 +533,13 @@ export async function pairCardRow(
         if (!card.vendorId) out.card = await applyToVendor(db, card, w.vendorId, autoWrite);
       } else if (w?.error) {
         out.error = `booth write failed: ${w.error}`.slice(0, 200);
+      }
+    }
+    if (!out.vendorId) {
+      const m = await matchBoothToCardVendor(db, card, booth);
+      if (m) {
+        out.vendorId = m.id;
+        out.effect = "booth_matched_to_card_vendor";
       }
     }
   } catch (e) {

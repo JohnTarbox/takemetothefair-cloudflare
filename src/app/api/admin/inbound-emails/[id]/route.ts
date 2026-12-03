@@ -56,6 +56,8 @@ interface BoothProposalPayload {
   rationale?: string | null;
   would_auto_write?: boolean;
   stage_reason?: string | null;
+  match_basis?: string | null;
+  matched_vendor_name?: string | null;
 }
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
@@ -146,6 +148,9 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
       // "would have been auto-written at Milestone B" vs "held for a reason".
       wouldAutoWrite: payload.would_auto_write === true,
       stageReason: payload.stage_reason ?? null,
+      // OPE-1724 — the vendor a plain Approve links, read off the next card shot.
+      cardVendorName:
+        payload.match_basis === "paired_card" ? (payload.matched_vendor_name ?? null) : null,
       // OPE-205 §2 — "approved" | "rejected" | null (unresolved).
       resolution: resolutionByProposal.get(p.id) ?? null,
     };

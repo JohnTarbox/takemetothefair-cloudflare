@@ -90,6 +90,8 @@ interface BoothProposal {
   wouldAutoWrite: boolean;
   /** Why it was held back, when it wasn't a confident write. */
   stageReason: string | null;
+  /** OPE-1724 — existing vendor named by the business card shot after this booth. */
+  cardVendorName: string | null;
   /** OPE-205 §2 — "approved" | "rejected" | null (still actionable). */
   resolution: string | null;
 }
@@ -1489,6 +1491,12 @@ export default function AdminInboundEmailsPage() {
                                                 </span>
                                               )}
                                             </div>
+                                            {p.cardVendorName && (
+                                              <div className="mt-1 text-xs break-words">
+                                                Card shot after it: {p.cardVendorName}. Approve
+                                                links that vendor.
+                                              </div>
+                                            )}
                                             {p.stageReason && (
                                               <div className="mt-1 text-xs text-amber-700">
                                                 {p.stageReason}
@@ -1551,10 +1559,14 @@ export default function AdminInboundEmailsPage() {
                                               </div>
                                             ) : (
                                               <div className="mt-2 flex flex-col gap-1">
-                                                {!p.businessName && (
+                                                {(!p.businessName || p.cardVendorName) && (
                                                   <input
                                                     type="text"
-                                                    placeholder="Type the business name…"
+                                                    placeholder={
+                                                      p.cardVendorName
+                                                        ? "Different business? Type its name…"
+                                                        : "Type the business name…"
+                                                    }
                                                     className="text-xs border border-border rounded px-2 py-1 bg-background"
                                                     value={correctedNames[p.id] ?? ""}
                                                     onChange={(e) =>
