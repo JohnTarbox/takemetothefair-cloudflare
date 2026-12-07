@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "^1.4.0",
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@takemetothefair/constants": "*",
     "@takemetothefair/datetime": "*",
     "@takemetothefair/db-schema": "*",
@@ -23,10 +23,10 @@
     "@takemetothefair/utils": "*",
     "@takemetothefair/validation": "*",
     "@takemetothefair/vendor-linking": "*",
-    "agents": "^0.28.1",
+    "agents": "^0.34.1",
     "drizzle-orm": "^0.45.2",
-    "hono": "^4.13.16",
-    "postal-mime": "^4.2.0",
+    "hono": "^4.13.23",
+    "postal-mime": "^4.2.1",
     "zod": "^4.6.5"
   },
   "devDependencies": {
