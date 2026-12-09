@@ -262,7 +262,7 @@ describe("OPE-975 — every probe's window is pinned", () => {
       // missed run tolerated, two not.
       "organizer-cancellation-recheck": 48,
       // OPE-1034 — measured: 19 notices, p90 gap 124.1h, max 255.4h → 3 × p90.
-      "owed-human-notice": 372,
+      "owed-human-notice": 2, // OPE-1755: demand-conditioned, 2h after a qualifying reply
       "source-agreement-sweep": 72,
       "vendor-enrichment": 7 * 24,
       "image-coverage-scan": 48,
