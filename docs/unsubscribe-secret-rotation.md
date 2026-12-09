@@ -71,5 +71,48 @@ possible, store the value from step (a) in a password manager at the time,
 for example by piping it to `pass insert -m mmatf/unsubscribe-secret` as a third
 `tee` target.
 
-The newsletter is unaffected throughout. It signs with
-`NEWSLETTER_UNSUBSCRIBE_SECRET || AUTH_SECRET` (`src/lib/email/newsletter-unsubscribe-token.ts`).
+## Newsletter links (OPE-1758)
+
+The newsletter signs with its own key, built from `UNSUBSCRIBE_SECRET` plus a
+newsletter-only suffix, so a vendor-footer token can never open as a newsletter
+"all lists" token. Without `UNSUBSCRIBE_SECRET` it falls back to
+`NEWSLETTER_UNSUBSCRIBE_SECRET`, then `AUTH_SECRET`
+(`src/lib/email/newsletter-unsubscribe-token.ts`).
+
+The main app accepts newsletter links signed with any of: the scoped
+`UNSUBSCRIBE_SECRET`, the scoped `UNSUBSCRIBE_SECRET_PREVIOUS`,
+`NEWSLETTER_UNSUBSCRIBE_SECRET`, `AUTH_SECRET`. Once `UNSUBSCRIBE_SECRET` has been
+set for 30+ days, set `UNSUBSCRIBE_RETIRE_AUTH_SECRET=1` on the main app. From then
+on `AUTH_SECRET` no longer opens newsletter links, and it can be rotated freely.
+
+## Rotating `AUTH_SECRET` (sessions)
+
+Auth.js v5 reads `AUTH_SECRET_1`, `AUTH_SECRET_2`, `AUTH_SECRET_3` as well as
+`AUTH_SECRET`. The newest set value signs new sessions; the others still decrypt
+existing ones. So: put the new value into `AUTH_SECRET_1` on the main app. After
+the longest session lifetime has passed, move it into `AUTH_SECRET` and delete
+`AUTH_SECRET_1`. Do this only after `UNSUBSCRIBE_RETIRE_AUTH_SECRET=1`, or
+newsletter links sent before `UNSUBSCRIBE_SECRET` existed stop working.
+
+## Rotating `INTERNAL_API_KEY` (no downtime, old value not needed)
+
+Both Workers send `X-Internal-Key` to each other, and Cloudflare deploys secrets to
+each Worker separately. A plain swap therefore leaves a window where one side sends
+a key the other refuses. The code avoids that (`packages/utils/src/internal-key.ts`):
+
+- Receivers accept `INTERNAL_API_KEY` **or** `INTERNAL_API_KEY_NEXT`.
+- Senders send `INTERNAL_API_KEY_NEXT` only while `INTERNAL_API_KEY_SEND_NEXT=1`.
+
+Steps, each on **both** Workers (`meetmeatthefair-app` and `meetmeatthefair-mcp`),
+checking `GET /api/health` and an internal call between steps:
+
+1. Set `INTERNAL_API_KEY_NEXT` = the new value. Both sides now accept old and new.
+2. Set `INTERNAL_API_KEY_SEND_NEXT` = `1`. Both sides now send the new value.
+3. Set `INTERNAL_API_KEY` = the new value.
+4. Delete `INTERNAL_API_KEY_SEND_NEXT`, then `INTERNAL_API_KEY_NEXT`.
+
+To roll back at any step, undo the steps in reverse order.
+
+⚠️ Vendor-footer unsubscribe links fall back to `INTERNAL_API_KEY` while
+`UNSUBSCRIBE_SECRET` is unset (see the table at the top). Do step (a) and wait
+30 days before rotating `INTERNAL_API_KEY`. Otherwise links already sent stop working.
