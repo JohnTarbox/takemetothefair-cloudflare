@@ -112,7 +112,7 @@ describe("OPE-1755 owed-human-notice probe", () => {
     // Thread t3: a person answered, but the replies below are exempt.
     inbound("q3", "2026-11-01T10:00:00Z", { thread: "t3", irt: null, status: "replied" });
     send("m3", "2026-11-01T12:00:00Z", "reply:manual-gmail", { inbound: "q3" });
-    inbound("noheader", "2026-11-04T00:00:00Z", { thread: "t3", irt: "<x@gmail.com>" });
+    inbound("noheader", "2026-11-04T00:00:00Z", { thread: "t3", irt: "<someone@example.com>" });
     inbound("replay", "2026-11-04T00:01:00Z", { thread: "t3", suppressed: "replay" });
     inbound("closed", "2026-11-04T00:02:00Z", { thread: "t3", status: "closed_by_sender" });
     inbound("prearm", "2026-10-19T00:00:00Z", { thread: "t3" });
