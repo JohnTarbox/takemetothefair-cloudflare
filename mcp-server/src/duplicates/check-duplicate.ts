@@ -8,7 +8,7 @@
  * require adding `drizzle-orm` + `@takemetothefair/db-schema` deps to a
  * package that's currently pure-functions-only — same tradeoff as
  * B1's burst-watch helper. The MCP Worker calls the existing main-app
- * route with `X-Internal-Key: env.INTERNAL_API_KEY` instead. Dedup
+ * route with `X-Internal-Key: internalKeyToSend(env, env.INTERNAL_API_KEY)` instead. Dedup
  * runs at most once per suggest/update call (not a hot path); a
  * sub-100ms internal hop is acceptable.
  *
@@ -30,6 +30,7 @@
  */
 
 import { logError } from "../logger.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 export interface CheckDuplicateInput {
   sourceUrl?: string | null;
@@ -43,11 +44,7 @@ export interface CheckDuplicateInput {
 }
 
 export type MatchType =
-  | "exact_url"
-  | "series_url"
-  | "venue_date"
-  | "city_state_date"
-  | "similar_name_date";
+  "exact_url" | "series_url" | "venue_date" | "city_state_date" | "similar_name_date";
 
 export interface ExistingEventDuplicate {
   id: string;
@@ -108,7 +105,7 @@ export async function checkDuplicateViaMainApp(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Internal-Key": env.INTERNAL_API_KEY,
+        "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
       },
       body: JSON.stringify(input),
     });

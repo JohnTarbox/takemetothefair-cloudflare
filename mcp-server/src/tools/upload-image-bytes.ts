@@ -3,6 +3,7 @@ import { mainAppBindingRequest } from "../main-app-fetch.js";
 import { z } from "zod";
 import { jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 // MAX_INPUT_BASE64_CHARS: ~7.5 MB of base64 ≈ ~10 MB decoded. Mirror the
 // main-app endpoint's MAX_BYTES; reject early on the MCP side so callers
@@ -144,7 +145,7 @@ export function registerUploadImageBytesTool(server: McpServer, auth: AuthContex
         const url = `${env.MAIN_APP_URL}/api/admin/upload-image-bytes`;
         const init: RequestInit = {
           method: "POST",
-          headers: { "X-Internal-Key": env.INTERNAL_API_KEY },
+          headers: { "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) },
           body: formData,
         };
         response = env.MAIN_APP

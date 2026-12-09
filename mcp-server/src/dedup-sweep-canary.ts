@@ -46,6 +46,7 @@ import { getDb } from "./db.js";
 import { logError } from "./logger.js";
 import { recordDigestSent, shouldSendDigest, type DigestSnapshot } from "./digest-change-gate.js";
 import { sendEmailJob } from "./email-jobs.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 /** Surface this canary monitors. Events is the original tenant; venues +
  *  promoters joined in B/DQ1 (2026-06-06). */
@@ -225,7 +226,7 @@ export async function runScheduledDedupSweepCanary(
   try {
     const init: RequestInit = {
       method: "GET",
-      headers: { "X-Internal-Key": env.INTERNAL_API_KEY ?? "" },
+      headers: { "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "" },
     };
     const response = env.MAIN_APP
       ? await env.MAIN_APP.fetch(mainAppBindingRequest(sweepUrl, init))

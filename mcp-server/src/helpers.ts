@@ -39,6 +39,7 @@ import {
 import {
   computeVendorCompletenessScore as _scoreVendor,
   computeEventCompletenessScore as _scoreEvent,
+  internalKeyToSend,
 } from "@takemetothefair/utils";
 import type { Db } from "./db.js";
 
@@ -377,7 +378,7 @@ export async function triggerIndexNow(
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-Internal-Key": env.INTERNAL_API_KEY ?? "",
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "",
           },
           body,
         })
@@ -418,7 +419,7 @@ export async function triggerIndexNow(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Internal-Key": env.INTERNAL_API_KEY,
+        "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
       },
       body,
     });

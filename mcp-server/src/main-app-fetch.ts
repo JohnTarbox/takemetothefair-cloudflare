@@ -1,3 +1,4 @@
+import { internalKeyToSend } from "@takemetothefair/utils";
 /**
  * OPE-258 — the one way the MCP Worker talks to the main app.
  *
@@ -120,7 +121,7 @@ export async function mainAppFetch(
 ): Promise<Response> {
   const headers: Record<string, string> = {
     ...(options.headers ?? {}),
-    "X-Internal-Key": env.INTERNAL_API_KEY ?? "",
+    "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "",
     "X-MMATF-Entrypoint": entrypoint,
   };
   // Hostname is irrelevant to a service binding, but Request requires a valid

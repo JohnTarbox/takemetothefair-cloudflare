@@ -4,6 +4,7 @@ import { jsonContent } from "../helpers.js";
 import { buildUtmUrl } from "../utm.js";
 import type { AuthContext } from "../auth.js";
 import { mainAppFetch } from "../main-app-fetch.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 interface Env {
   MAIN_APP_URL: string;
@@ -916,7 +917,7 @@ export function registerAnalyticsTools(server: McpServer, auth: AuthContext, env
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              "X-Internal-Key": env.INTERNAL_API_KEY,
+              "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
             },
             body: JSON.stringify(params),
           }
@@ -1098,7 +1099,7 @@ export function registerAnalyticsTools(server: McpServer, auth: AuthContext, env
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-Internal-Key": env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
           },
           body: JSON.stringify(params),
         });
@@ -1147,7 +1148,7 @@ export function registerAnalyticsTools(server: McpServer, auth: AuthContext, env
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-Internal-Key": env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
           },
           body: JSON.stringify(params),
         });

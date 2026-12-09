@@ -9,7 +9,11 @@ import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { withMainAppSlot, isWorkerOom, classifyCronFailure } from "./main-app-gate.js";
 import { LoginHandler } from "./oauth/login-handler.js";
-import { timingSafeEqualString } from "@takemetothefair/utils";
+import {
+  internalKeyAccepted,
+  timingSafeEqualString,
+  internalKeyToSend,
+} from "@takemetothefair/utils";
 import { getDb } from "./db.js";
 import { runRequestSampleRetention } from "./request-sample-retention.js";
 import { runErrorLogRetention, runIndexNowSubmissionRetention } from "./log-table-retention.js";
@@ -162,6 +166,9 @@ import type { UserProps } from "./oauth/utils.js";
 type Env = WorkerEnv &
   EmailGateEnv & {
     INTERNAL_API_KEY: string;
+    // OPE-1758 — rotation slots, see packages/utils/src/internal-key.ts.
+    INTERNAL_API_KEY_NEXT?: string;
+    INTERNAL_API_KEY_SEND_NEXT?: string;
     // K36 (2026-06-25) — outbound CAN-SPAM footer. MAILING_ADDRESS is the
     // physical postal address (§5(a)(5)); UNSUBSCRIBE_SECRET signs the one-click
     // unsubscribe token (falls back to INTERNAL_API_KEY when unset). Both
@@ -1162,7 +1169,7 @@ async function handleWorkflowEndpoints(
 ): Promise<Response | null> {
   // X-Internal-Key gate.
   const internalKey = request.headers.get("x-internal-key");
-  if (!(await timingSafeEqualString(internalKey, env.INTERNAL_API_KEY))) {
+  if (!(await internalKeyAccepted(internalKey, env))) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
       headers: { "Content-Type": "application/json" },
@@ -1343,7 +1350,7 @@ async function handleInboundEmailsApi(
   url: URL
 ): Promise<Response | null> {
   const internalKey = request.headers.get("x-internal-key");
-  if (!(await timingSafeEqualString(internalKey, env.INTERNAL_API_KEY))) {
+  if (!(await internalKeyAccepted(internalKey, env))) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
       headers: { "Content-Type": "application/json" },
@@ -1440,7 +1447,7 @@ async function handleInboundEmailsApi(
  */
 async function handleInternalApi(request: Request, env: Env, url: URL): Promise<Response | null> {
   const internalKey = request.headers.get("x-internal-key");
-  if (!(await timingSafeEqualString(internalKey, env.INTERNAL_API_KEY))) {
+  if (!(await internalKeyAccepted(internalKey, env))) {
     return new Response(JSON.stringify({ error: "Unauthorized" }), {
       status: 401,
       headers: { "Content-Type": "application/json" },
@@ -1870,7 +1877,7 @@ export default {
         runScheduledHoldoutSampling(getDb(env.DB), {
           DB: env.DB,
           MAIN_APP_URL: env.MAIN_APP_URL,
-          INTERNAL_API_KEY: env.INTERNAL_API_KEY,
+          INTERNAL_API_KEY: internalKeyToSend(env, env.INTERNAL_API_KEY), // OPE-1758 send rule
         }).then(() => undefined)
       );
       return;

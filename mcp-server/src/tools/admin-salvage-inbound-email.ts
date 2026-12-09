@@ -32,6 +32,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 interface Env {
   MAIN_APP_URL?: string;
@@ -93,7 +94,7 @@ export function registerSalvageInboundEmailTool(server: McpServer, auth: AuthCon
         response = await fetch(url, {
           method: "POST",
           headers: {
-            "X-Internal-Key": env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ event_ids: params.event_ids }),

@@ -60,6 +60,7 @@ import { captureHoldoutSampleDiscrepancy, type FieldClass } from "./capture.js";
 import { logError } from "../logger.js";
 import { submitFetch, submitExtract } from "../email-handlers/submit.js";
 import { NonRetryableError } from "cloudflare:workflows";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 const MAX_PER_RUN = 10;
 
@@ -258,7 +259,11 @@ export async function runScheduledHoldoutSampling(
       let fetched: Awaited<ReturnType<typeof submitFetch>>;
       try {
         fetched = await deps.submitFetch(
-          { DB: env.DB, MAIN_APP_URL: env.MAIN_APP_URL, INTERNAL_API_KEY: env.INTERNAL_API_KEY },
+          {
+            DB: env.DB,
+            MAIN_APP_URL: env.MAIN_APP_URL,
+            INTERNAL_API_KEY: internalKeyToSend(env, env.INTERNAL_API_KEY),
+          },
           row.eventSourceUrl
         );
       } catch (err) {
@@ -280,7 +285,11 @@ export async function runScheduledHoldoutSampling(
       let extracted: Awaited<ReturnType<typeof submitExtract>>;
       try {
         extracted = await deps.submitExtract(
-          { DB: env.DB, MAIN_APP_URL: env.MAIN_APP_URL, INTERNAL_API_KEY: env.INTERNAL_API_KEY },
+          {
+            DB: env.DB,
+            MAIN_APP_URL: env.MAIN_APP_URL,
+            INTERNAL_API_KEY: internalKeyToSend(env, env.INTERNAL_API_KEY),
+          },
           fetched,
           "",
           "holdout-sampler"

@@ -48,15 +48,64 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-/** The signing secret for unsubscribe tokens. Reuses AUTH_SECRET (a stable
- *  server secret) unless a dedicated NEWSLETTER_UNSUBSCRIBE_SECRET is set. Kept
- *  here (not in the route file) so route modules only export handlers. */
-export function resolveUnsubscribeSecret(env: {
+// OPE-1758 — newsletter links get their own key, so AUTH_SECRET can rotate.
+//
+// They were signed with `NEWSLETTER_UNSUBSCRIBE_SECRET || AUTH_SECRET`, and
+// AUTH_SECRET also signs every sign-in session. CAN-SPAM requires a delivered
+// link to keep working for 30 days, so rotating AUTH_SECRET broke every
+// newsletter link already sent. Now, exactly as OPE-1346 did for vendor-email
+// footers (packages/utils/src/email-unsubscribe.ts):
+//   SIGN   with UNSUBSCRIBE_SECRET when it is set (scoped, see below), else the
+//          old chain. Never `UNSUBSCRIBE_SECRET_PREVIOUS`.
+//   VERIFY against every present one of: UNSUBSCRIBE_SECRET (scoped),
+//          UNSUBSCRIBE_SECRET_PREVIOUS (scoped), NEWSLETTER_UNSUBSCRIBE_SECRET,
+//          AUTH_SECRET, NEXTAUTH_SECRET — the last two dropped once
+//          UNSUBSCRIBE_RETIRE_AUTH_SECRET=1 (runbook: 30+ days after the switch).
+//
+// SCOPED: vendor-email footers seal `email` with UNSUBSCRIBE_SECRET using the
+// same sealClaim. Used raw here, a vendor footer's sealed segment would also
+// open as a newsletter `v2.` token with list=null, i.e. "every list". Suffixing
+// a purpose label gives each link family its own key.
+
+/** The env keys newsletter unsubscribe secrets live under (main app). */
+export interface NewsletterUnsubscribeEnv {
+  UNSUBSCRIBE_SECRET?: string;
+  UNSUBSCRIBE_SECRET_PREVIOUS?: string;
   NEWSLETTER_UNSUBSCRIBE_SECRET?: string;
   AUTH_SECRET?: string;
   NEXTAUTH_SECRET?: string;
-}): string | undefined {
-  return env.NEWSLETTER_UNSUBSCRIBE_SECRET || env.AUTH_SECRET || env.NEXTAUTH_SECRET;
+  /** "1" = stop accepting links signed under AUTH_SECRET/NEXTAUTH_SECRET. Ignored while UNSUBSCRIBE_SECRET is unset. */
+  UNSUBSCRIBE_RETIRE_AUTH_SECRET?: string;
+}
+
+const NEWSLETTER_SCOPE = "\u0000mmatf-newsletter-unsubscribe";
+
+function scoped(secret: string | undefined): string | undefined {
+  return secret ? `${secret}${NEWSLETTER_SCOPE}` : undefined;
+}
+
+/** The ONE secret new newsletter unsubscribe tokens are signed with. Kept
+ *  here (not in the route file) so route modules only export handlers. */
+export function resolveUnsubscribeSecret(env: NewsletterUnsubscribeEnv): string | undefined {
+  return (
+    scoped(env.UNSUBSCRIBE_SECRET) ||
+    env.NEWSLETTER_UNSUBSCRIBE_SECRET ||
+    env.AUTH_SECRET ||
+    env.NEXTAUTH_SECRET
+  );
+}
+
+/** Every secret a delivered newsletter link may have been signed with: ordered, deduplicated, non-empty. */
+export function newsletterUnsubscribeVerifySecrets(env: NewsletterUnsubscribeEnv): string[] {
+  const retireAuth = Boolean(env.UNSUBSCRIBE_SECRET) && env.UNSUBSCRIBE_RETIRE_AUTH_SECRET === "1";
+  const ordered = [
+    scoped(env.UNSUBSCRIBE_SECRET),
+    scoped(env.UNSUBSCRIBE_SECRET_PREVIOUS),
+    env.NEWSLETTER_UNSUBSCRIBE_SECRET,
+    retireAuth ? undefined : env.AUTH_SECRET,
+    retireAuth ? undefined : env.NEXTAUTH_SECRET,
+  ];
+  return [...new Set(ordered.filter((s): s is string => typeof s === "string" && s.length > 0))];
 }
 
 /**
@@ -157,4 +206,16 @@ export async function verifyUnsubscribeToken(
   } catch {
     return null;
   }
+}
+
+/** Verify against every accepted secret (see newsletterUnsubscribeVerifySecrets); first match wins. */
+export async function verifyUnsubscribeTokenAny(
+  token: string,
+  secrets: string[]
+): Promise<UnsubscribeTokenClaims | null> {
+  for (const secret of secrets) {
+    const claims = await verifyUnsubscribeToken(token, secret);
+    if (claims) return claims;
+  }
+  return null;
 }

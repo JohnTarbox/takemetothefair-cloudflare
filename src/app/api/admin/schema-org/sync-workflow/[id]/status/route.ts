@@ -9,6 +9,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminAuth } from "@/lib/api-auth";
 import { getCloudflareEnv } from "@/lib/cloudflare";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -34,7 +35,7 @@ export async function GET(request: NextRequest, { params }: Params) {
   try {
     const upstream = await fetch(
       `https://mcp.meetmeatthefair.com/api/admin/workflows/schema-org-sync/status/${encodeURIComponent(id)}`,
-      { headers: { "x-internal-key": cfEnv.INTERNAL_API_KEY } }
+      { headers: { "x-internal-key": internalKeyToSend(cfEnv, cfEnv.INTERNAL_API_KEY) } }
     );
     const body = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;
     return NextResponse.json(body, { status: upstream.status });

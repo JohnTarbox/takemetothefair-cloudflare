@@ -21,6 +21,7 @@ import { adminActions } from "../schema.js";
 import { jsonContent } from "../helpers.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 interface Env {
   MAIN_APP_URL?: string;
@@ -77,7 +78,7 @@ export function registerBingSitemapResubmitTool(
         response = await fetch(url, {
           method: "POST",
           headers: {
-            "X-Internal-Key": env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
             "Content-Type": "application/json",
           },
           body: JSON.stringify({ sitemap_url: params.sitemap_url }),

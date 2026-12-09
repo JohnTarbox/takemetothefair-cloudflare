@@ -26,6 +26,7 @@ import { pendingSearchPings } from "./schema.js";
 import type { Db } from "./db.js";
 import { publicUrlFor } from "./helpers.js";
 import { logError } from "./logger.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 export type EntityType = "vendor" | "venue" | "event" | "promoter" | "blog";
 export type PingAction = "create" | "update" | "status_change";
@@ -344,7 +345,7 @@ export async function submitIndexNowBatch(
   const body = JSON.stringify({ urls, source });
   const headers = {
     "Content-Type": "application/json",
-    "X-Internal-Key": env.INTERNAL_API_KEY ?? "",
+    "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "",
   };
 
   if (env.MAIN_APP) {

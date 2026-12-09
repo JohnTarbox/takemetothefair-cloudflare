@@ -49,6 +49,7 @@ import { mainAppBindingRequest } from "../main-app-fetch.js";
 import type { Db } from "../db.js";
 import { adminActions } from "../schema.js";
 import { logAuditWriteFailure } from "../audit/log-audit-failure.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 export interface GeocodeNewVenueEnv {
   MAIN_APP?: { fetch: typeof fetch };
@@ -134,7 +135,7 @@ export async function geocodeNewVenueViaMainApp(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Internal-Key": env.INTERNAL_API_KEY,
+        "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
       },
       // `force` stays false: a low-confidence answer must still refuse to
       // write, exactly as it does everywhere else. Google's fallback for a

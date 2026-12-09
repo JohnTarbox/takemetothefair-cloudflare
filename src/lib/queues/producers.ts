@@ -14,7 +14,7 @@ import { getCloudflareEnv, getCloudflareDb } from "@/lib/cloudflare";
 import { type SendEmailArgs } from "@/lib/email/send";
 import { pingIndexNow } from "@/lib/indexnow";
 import { logError } from "@/lib/logger";
-import { sanitizeEmailSubject } from "@takemetothefair/utils";
+import { sanitizeEmailSubject, internalKeyToSend } from "@takemetothefair/utils";
 import { spillEmailJobBody } from "@takemetothefair/db-schema/email-job-body";
 import type {
   EmailJobMessage,
@@ -104,7 +104,7 @@ export async function enqueueEmail(rawArgs: SendEmailArgs & { source: string }):
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Internal-Key": env.INTERNAL_API_KEY,
+          "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
         },
         body: JSON.stringify(args),
       });
@@ -252,7 +252,7 @@ export async function enqueueIngestDiscrepancy(msg: IngestDiscrepancyMessage): P
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Internal-Key": env.INTERNAL_API_KEY,
+          "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
         },
         body: JSON.stringify(msg),
       });

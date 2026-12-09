@@ -12,6 +12,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 interface Env {
   MAIN_APP_URL?: string;
@@ -73,7 +74,10 @@ export function registerCreateOccurrenceTool(server: McpServer, auth: AuthContex
       }
       const res = await fetch(`${env.MAIN_APP_URL}/api/admin/occurrences/create`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-internal-key": env.INTERNAL_API_KEY },
+        headers: {
+          "Content-Type": "application/json",
+          "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+        },
         body: JSON.stringify(params),
       });
       const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;

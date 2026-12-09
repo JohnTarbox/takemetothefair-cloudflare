@@ -21,6 +21,7 @@ import type { Env } from "./index.js";
 import { mainAppBindingRequest } from "./main-app-fetch.js";
 import { withMainAppSlot, isWorkerOom } from "./main-app-gate.js";
 import { logError } from "./logger.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 export async function runScheduledPhotoCoverageScan(env: Env): Promise<void> {
   const SOURCE = "mcp:schedule:photo-coverage";
@@ -30,7 +31,7 @@ export async function runScheduledPhotoCoverageScan(env: Env): Promise<void> {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-Internal-Key": env.INTERNAL_API_KEY ?? "",
+      "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "",
     },
   };
 
@@ -101,7 +102,7 @@ export async function runScheduledImageUrlHealthSweep(env: Env): Promise<void> {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-Internal-Key": env.INTERNAL_API_KEY ?? "",
+      "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "",
     },
   };
 
@@ -162,7 +163,7 @@ export async function runScheduledHeroProposals(env: Env): Promise<void> {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-Internal-Key": env.INTERNAL_API_KEY ?? "",
+      "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "",
     },
   };
 

@@ -51,6 +51,7 @@ import {
   ownedInboundAttachmentKey,
   readInboundAttachmentAsResponse,
   checkImageUrl,
+  internalKeyToSend,
 } from "@takemetothefair/utils";
 import {
   guardedFetch,
@@ -2493,7 +2494,7 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
                 method: "POST",
                 headers: {
                   "Content-Type": "application/json",
-                  "X-Internal-Key": env.INTERNAL_API_KEY,
+                  "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
                 },
                 body: JSON.stringify({
                   targetType: "EVENT",
@@ -3150,7 +3151,7 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
           {
             method: "POST",
             headers: {
-              "X-Internal-Key": env.INTERNAL_API_KEY,
+              "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
               // No Content-Type header — fetch sets it (with boundary) when
               // body is FormData.
             },
@@ -3266,7 +3267,7 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Internal-Key": env.INTERNAL_API_KEY,
+          "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
         },
         body: JSON.stringify({
           image_url: imageUrl,
@@ -4183,7 +4184,7 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-Internal-Key": env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
           },
           body: JSON.stringify({ event_ids: params.event_ids }),
         });
@@ -5011,7 +5012,7 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
           {
             method: "DELETE",
             headers: {
-              "X-Internal-Key": env.INTERNAL_API_KEY,
+              "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
               "Content-Type": "application/json",
             },
             body: JSON.stringify(body),
@@ -5064,7 +5065,7 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
           {
             method: "POST",
             headers: {
-              "X-Internal-Key": env.INTERNAL_API_KEY,
+              "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
               "Content-Type": "application/json",
             },
           }

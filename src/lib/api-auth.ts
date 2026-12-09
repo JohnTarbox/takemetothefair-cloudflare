@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { timingSafeEqualString } from "@takemetothefair/utils";
+import { internalKeyAccepted, timingSafeEqualString } from "@takemetothefair/utils";
 import { auth } from "@/lib/auth";
 import { getCloudflareDb, getCloudflareEnv } from "@/lib/cloudflare";
 import { users } from "@/lib/db/schema";
@@ -68,7 +68,8 @@ export async function internalKeyMatches(request: Request): Promise<boolean> {
   // RETURN was still correct, because callers await the promise this handed
   // back — which is why a whole security log could be empty and nothing else
   // looked wrong.
-  const ok = await timingSafeEqualString(internalKey, expected);
+  // OPE-1758 — the current key, or INTERNAL_API_KEY_NEXT during a rotation.
+  const ok = await internalKeyAccepted(internalKey, env);
   if (!ok && internalKey) {
     // OPE-258 — a caller that PRESENTED a key and was refused. Record why.
     //

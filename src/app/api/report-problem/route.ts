@@ -33,6 +33,7 @@ import { problemReports } from "@/lib/db/schema";
 import { logError } from "@/lib/logger";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 import { isInjectionProbe } from "@/lib/problem-report-probe";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 const SOURCE = "app/api/report-problem/route.ts:POST";
 const MAX_BODY_CHARS = 5000;
@@ -166,7 +167,7 @@ const CORRELATION_TIMEOUT_MS = 5000;
 async function triggerCorrelation(problemReportId: string): Promise<void> {
   const env = getCloudflareEnv();
   const baseUrl = env.MCP_SERVER_URL || MCP_DEFAULT_URL;
-  const apiKey = env.INTERNAL_API_KEY;
+  const apiKey = internalKeyToSend(env, env.INTERNAL_API_KEY); // OPE-1758 send rule
   if (!apiKey) {
     // Misconfig — the endpoint would 401. Log and bail.
     await logError(getCloudflareDb(), {

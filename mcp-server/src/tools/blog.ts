@@ -12,7 +12,7 @@ import {
   unsafeSlug,
   decodeHtmlEntities,
 } from "../helpers.js";
-import { blogFaqSource, detectFaqIncoherence } from "@takemetothefair/utils";
+import { blogFaqSource, detectFaqIncoherence, internalKeyToSend } from "@takemetothefair/utils";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
 
@@ -105,7 +105,7 @@ export function registerBlogTools(server: McpServer, db: Db, auth: AuthContext, 
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-Internal-Key": env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
           },
           body: JSON.stringify({
             title: params.title,
@@ -429,7 +429,7 @@ export function registerBlogTools(server: McpServer, db: Db, auth: AuthContext, 
             method: "PUT",
             headers: {
               "Content-Type": "application/json",
-              "X-Internal-Key": env.INTERNAL_API_KEY,
+              "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
             },
             body: JSON.stringify(payload),
           }
@@ -551,7 +551,7 @@ export function registerBlogTools(server: McpServer, db: Db, auth: AuthContext, 
             method: "PUT",
             headers: {
               "Content-Type": "application/json",
-              "X-Internal-Key": env.INTERNAL_API_KEY,
+              "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
             },
             body: JSON.stringify({ status: params.status }),
           }
@@ -628,7 +628,7 @@ export function registerBlogTools(server: McpServer, db: Db, auth: AuthContext, 
         const response = await fetch(url.toString(), {
           method: "DELETE",
           headers: {
-            "X-Internal-Key": env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
           },
         });
 

@@ -103,6 +103,7 @@ import {
   classifyDedupTier,
   isBlankAskAboutEventBody,
   yearlessDaySplitLosers,
+  internalKeyToSend,
 } from "@takemetothefair/utils";
 import type { EmailIntent } from "../email-intents.js";
 import type { SenderTrustTier } from "../intent-classifier.js";
@@ -4452,7 +4453,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
           form.append("target_id", eventId);
           const res = await fetch(`${this.env.MAIN_APP_URL}/api/admin/upload-image-bytes`, {
             method: "POST",
-            headers: { "X-Internal-Key": this.env.INTERNAL_API_KEY },
+            headers: { "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY) },
             body: form,
           });
           if (!res.ok) {

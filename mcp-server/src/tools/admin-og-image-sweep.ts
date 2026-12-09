@@ -24,6 +24,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 interface Env {
   MAIN_APP_URL?: string;
@@ -95,7 +96,7 @@ export function registerOgImageSweepTool(server: McpServer, auth: AuthContext, e
         response = await fetch(url.toString(), {
           method: "POST",
           headers: {
-            "X-Internal-Key": env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
             "Content-Type": "application/json",
           },
         });

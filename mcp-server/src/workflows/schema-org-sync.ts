@@ -35,6 +35,7 @@ import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloud
 import { mainAppBindingRequest } from "../main-app-fetch.js";
 import { NonRetryableError } from "cloudflare:workflows";
 import { logError } from "../logger.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 export type SchemaOrgSyncParams = {
   /** Event IDs to process. Caller resolves the list (either explicit user
@@ -97,7 +98,7 @@ export class SchemaOrgSyncWorkflow extends WorkflowEntrypoint<Env, SchemaOrgSync
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "x-internal-key": this.env.INTERNAL_API_KEY,
+                "x-internal-key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY),
               },
               body: JSON.stringify({ eventId }),
             };

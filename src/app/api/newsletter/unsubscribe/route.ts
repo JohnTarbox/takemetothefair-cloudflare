@@ -21,8 +21,8 @@ import {
 } from "@/lib/email/newsletter-list-membership";
 import type { NewsletterList } from "@takemetothefair/db-schema";
 import {
-  verifyUnsubscribeToken,
-  resolveUnsubscribeSecret,
+  verifyUnsubscribeTokenAny,
+  newsletterUnsubscribeVerifySecrets,
 } from "@/lib/email/newsletter-unsubscribe-token";
 import { getSiteUrl } from "@/lib/email/send";
 import { logError } from "@/lib/logger";
@@ -46,10 +46,11 @@ async function performUnsubscribe(token: string): Promise<string> {
   if (!token) return "missing_token";
 
   const env = getCloudflareEnv();
-  const secret = resolveUnsubscribeSecret(env);
+  // OPE-1758 — every secret a delivered link may carry, not only today's signer.
+  const secrets = newsletterUnsubscribeVerifySecrets(env);
   const db = getCloudflareDb();
 
-  if (!secret) {
+  if (secrets.length === 0) {
     await logError(db, {
       message: "Newsletter unsubscribe: no signing secret configured",
       source: "api/newsletter/unsubscribe",
@@ -58,7 +59,7 @@ async function performUnsubscribe(token: string): Promise<string> {
   }
 
   try {
-    const claims = await verifyUnsubscribeToken(token, secret);
+    const claims = await verifyUnsubscribeTokenAny(token, secrets);
     if (!claims) return "invalid";
     const { email, list } = claims;
 
