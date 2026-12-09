@@ -3,7 +3,7 @@ import { z } from "zod";
 import { eq, and, desc, or } from "drizzle-orm";
 import { events, adminActions, eventSlugHistory } from "../schema.js";
 import { EVENT_LIFECYCLE_VALUES, type EventLifecycle } from "@takemetothefair/constants";
-import { decodeHtmlEntities, normalizeEventDate } from "@takemetothefair/utils";
+import { decodeHtmlEntities, normalizeEventDate, internalKeyToSend } from "@takemetothefair/utils";
 import { jsonContent, publicUrlFor, triggerIndexNow } from "../helpers.js";
 import {
   validateLifecycleTransition,
@@ -555,7 +555,7 @@ export function registerEventLifecycleTools(
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-internal-key": env.INTERNAL_API_KEY,
+            "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
           },
           body: JSON.stringify({
             type: "events",
@@ -588,7 +588,7 @@ export function registerEventLifecycleTools(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-internal-key": env.INTERNAL_API_KEY,
+          "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
         },
         body: JSON.stringify({
           type: "events",

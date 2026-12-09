@@ -25,6 +25,7 @@ import { requireAdminAuth } from "@/lib/api-auth";
 import { getCloudflareDb, getCloudflareEnv } from "@/lib/cloudflare";
 import { events, eventSchemaOrg } from "@/lib/db/schema";
 import { logError } from "@/lib/logger";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 const MAX_EVENT_IDS = 1000;
 
@@ -135,7 +136,7 @@ export async function POST(request: NextRequest) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-internal-key": cfEnv.INTERNAL_API_KEY,
+          "x-internal-key": internalKeyToSend(cfEnv, cfEnv.INTERNAL_API_KEY),
         },
         body: JSON.stringify(delayMs !== undefined ? { eventIds, delayMs } : { eventIds }),
       }

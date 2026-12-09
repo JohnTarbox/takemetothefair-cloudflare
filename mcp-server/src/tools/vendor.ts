@@ -71,6 +71,7 @@ import {
   checkFormerVenue,
   checkEventAcceptsVendor,
   defaultApplicationStatus,
+  internalKeyToSend,
 } from "@takemetothefair/utils";
 import { loadGuardVenue } from "../venues/lifecycle.js";
 import {
@@ -1267,7 +1268,7 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
                   method: "POST",
                   headers: {
                     "Content-Type": "application/json",
-                    "x-internal-key": env.INTERNAL_API_KEY,
+                    "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
                   },
                   body: JSON.stringify({
                     series_id: matched.seriesId,
@@ -1322,7 +1323,7 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "x-internal-key": env.INTERNAL_API_KEY,
+                "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
               },
               body: JSON.stringify({
                 series_id: routing.seriesId,

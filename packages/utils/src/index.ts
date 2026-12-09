@@ -573,6 +573,8 @@ export * from "./image-url";
 // main app and the MCP Worker so both verify INTERNAL_API_KEY /
 // CLAUDE_READONLY_TOKEN against the same audited implementation.
 export * from "./timing-safe-equal";
+// OPE-1758: INTERNAL_API_KEY accept/send rules for zero-downtime rotation.
+export * from "./internal-key";
 export * from "./password-hash";
 
 // SYN1 (2026-06-12): push-on-change syndication policy — mirrored-field gate +

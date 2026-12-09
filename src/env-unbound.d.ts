@@ -91,6 +91,10 @@ interface CloudflareEnv {
   // ── Group A — SET on the deployed Worker (secret or dashboard var) ─────────
   AUTH_SECRET?: string;
   INTERNAL_API_KEY?: string;
+  /** OPE-1758 — incoming value during a rotation (accepted; sent only when SEND_NEXT=1). */
+  INTERNAL_API_KEY_NEXT?: string;
+  /** OPE-1758 — "1" = send INTERNAL_API_KEY_NEXT (rotation step 2). */
+  INTERNAL_API_KEY_SEND_NEXT?: string;
   /** OPE-363 — the funnel canary's stamp key; honoured ONLY by /api/internal/funnel-canary. Unset until John sets it. */
   CANARY_STAMP_KEY?: string;
   GOOGLE_CLIENT_ID?: string;
@@ -129,6 +133,8 @@ interface CloudflareEnv {
   UNSUBSCRIBE_RETIRE_INTERNAL_KEY?: string;
   NEWSLETTER_APPROVE_SECRET?: string;
   NEWSLETTER_UNSUBSCRIBE_SECRET?: string;
+  /** OPE-1758 — "1" = stop verifying newsletter links under AUTH_SECRET (30+ days after UNSUBSCRIBE_SECRET). */
+  UNSUBSCRIBE_RETIRE_AUTH_SECRET?: string;
   MCP_SERVER_URL?: string;
   /** docs/mcp-write-invariants.md:193 describes the flag; nothing binds it. */
   EH3_P1_BACKFILL_ENABLED?: string;

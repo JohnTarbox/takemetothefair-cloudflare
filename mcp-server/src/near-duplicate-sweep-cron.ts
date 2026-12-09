@@ -13,6 +13,7 @@
 import { mainAppBindingRequest } from "./main-app-fetch.js";
 import type { Env } from "./index.js";
 import { logError } from "./logger.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 const SOURCE = "mcp:schedule:near-duplicate-sweep";
 
@@ -22,7 +23,7 @@ export async function runScheduledNearDuplicateSweep(env: Env): Promise<void> {
     const init: RequestInit = {
       method: "POST",
       headers: {
-        "X-Internal-Key": env.INTERNAL_API_KEY ?? "",
+        "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "",
         "Content-Type": "application/json",
       },
       body: JSON.stringify({ dry_run: false }),

@@ -23,6 +23,7 @@ import { withAuth } from "@/lib/api/with-auth";
 import { getCloudflareEnv } from "@/lib/cloudflare";
 import { inboundEmails, adminActions } from "@/lib/db/schema";
 import { eq, inArray, and } from "drizzle-orm";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 const RETRYABLE_STATUSES = ["received", "processing", "failed"] as const;
 const MCP_URL = "https://mcp.meetmeatthefair.com";
@@ -78,7 +79,7 @@ export const POST = withAuth({ role: "ADMIN" }, async ({ request, db, session })
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "x-internal-key": cfEnv.INTERNAL_API_KEY,
+      "x-internal-key": internalKeyToSend(cfEnv, cfEnv.INTERNAL_API_KEY),
     },
     body: JSON.stringify({ messageRowId, intent }),
   });

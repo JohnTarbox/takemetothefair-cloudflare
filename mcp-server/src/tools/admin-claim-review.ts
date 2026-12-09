@@ -23,7 +23,7 @@ import { z } from "zod";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { entityClaims, vendors, promoters, users } from "../schema.js";
 import { jsonContent, decodeHtmlEntities } from "../helpers.js";
-import { chunkedInArray } from "@takemetothefair/utils";
+import { chunkedInArray, internalKeyToSend } from "@takemetothefair/utils";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
 
@@ -75,7 +75,10 @@ export function registerClaimReviewTools(
     }
     const res = await fetch(`${env.MAIN_APP_URL}/api/admin/claims`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-internal-key": env.INTERNAL_API_KEY },
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+      },
       body: JSON.stringify({
         claimId,
         action,

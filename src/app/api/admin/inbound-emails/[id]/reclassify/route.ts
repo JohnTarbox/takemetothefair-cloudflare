@@ -18,6 +18,7 @@ import { withAuth } from "@/lib/api/with-auth";
 import { getCloudflareEnv } from "@/lib/cloudflare";
 import { adminActions, inboundEmails, inboundEmailIntentFeedback } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 const MCP_URL = "https://mcp.meetmeatthefair.com";
 
@@ -141,7 +142,7 @@ export const POST = withAuth<{ id: string }>(
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-internal-key": cfEnv.INTERNAL_API_KEY,
+            "x-internal-key": internalKeyToSend(cfEnv, cfEnv.INTERNAL_API_KEY),
           },
           body: JSON.stringify({ intent: correctedIntent }),
         }

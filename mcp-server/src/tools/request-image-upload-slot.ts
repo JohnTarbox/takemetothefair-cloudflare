@@ -20,6 +20,7 @@ import { z } from "zod";
 
 import { jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 interface Env {
   MAIN_APP?: { fetch: typeof fetch };
@@ -82,7 +83,7 @@ export function registerRequestImageUploadSlotTool(
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-Internal-Key": env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
           },
           body: JSON.stringify({
             target_type: params.target_type,

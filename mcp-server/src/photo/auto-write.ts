@@ -26,6 +26,7 @@ import { adminActions, vendors } from "../schema.js";
 import { recomputeVendorCompleteness, logEnrichment } from "../helpers.js";
 import type { Db } from "../db.js";
 import type { BoothIdentification } from "./vision.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 /** Audit + idempotency marker for an auto-written booth. */
 export const BOOTH_AUTOWRITTEN_ACTION = "vendor.photo_autowritten";
@@ -86,7 +87,7 @@ export async function postBoothPhoto(
     const url = `${env.MAIN_APP_URL}/api/admin/upload-image-bytes`;
     const init: RequestInit = {
       method: "POST",
-      headers: { "X-Internal-Key": env.INTERNAL_API_KEY },
+      headers: { "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) },
       body: form,
     };
     const res = env.MAIN_APP

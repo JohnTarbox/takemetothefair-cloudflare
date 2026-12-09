@@ -15,6 +15,7 @@
 import type { Env } from "./index.js";
 import { mainAppBindingRequest } from "./main-app-fetch.js";
 import { logError } from "./logger.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 export async function runScheduledCpiStaleRedCanary(env: Env): Promise<void> {
   const SOURCE = "mcp:schedule:cpi-stale-red";
@@ -24,7 +25,7 @@ export async function runScheduledCpiStaleRedCanary(env: Env): Promise<void> {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-Internal-Key": env.INTERNAL_API_KEY ?? "",
+      "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "",
     },
   };
 

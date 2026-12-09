@@ -16,6 +16,7 @@
  */
 import { isCapabilityFlagDark } from "@takemetothefair/constants";
 import { mainAppBindingRequest } from "./main-app-fetch.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 export interface CapabilityFlagRow {
   name: string;
@@ -29,8 +30,7 @@ export interface CapabilityFlagRow {
 }
 
 export type CapabilityFlagsRead =
-  | { ok: true; rows: CapabilityFlagRow[] }
-  | { ok: false; reason: string };
+  { ok: true; rows: CapabilityFlagRow[] } | { ok: false; reason: string };
 
 /** Fill in the flags the main app could not see, from this Worker's env. */
 export function resolveMcpOwnedFlags(
@@ -89,7 +89,9 @@ export async function readCapabilityFlags(
   fetchImpl: typeof fetch = fetch
 ): Promise<CapabilityFlagsRead> {
   const url = `${env.MAIN_APP_URL ?? "https://meetmeatthefair.com"}/api/admin/capability-flags`;
-  const init: RequestInit = { headers: { "X-Internal-Key": env.INTERNAL_API_KEY ?? "" } };
+  const init: RequestInit = {
+    headers: { "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) ?? "" },
+  };
   try {
     const res = env.MAIN_APP
       ? await env.MAIN_APP.fetch(mainAppBindingRequest(url, init))

@@ -14,6 +14,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { withAuth } from "@/lib/api/with-auth";
 import { getCloudflareEnv } from "@/lib/cloudflare";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 const MCP_URL = "https://mcp.meetmeatthefair.com";
 const MAX_BYTES = 10 * 1024 * 1024;
@@ -52,7 +53,7 @@ export const POST = withAuth({ role: "ADMIN" }, async ({ request, session }) => 
   upstreamForm.set("actor", actor);
   const upstream = await fetch(`${MCP_URL}/api/admin/internal/snap-intake`, {
     method: "POST",
-    headers: { "x-internal-key": cfEnv.INTERNAL_API_KEY },
+    headers: { "x-internal-key": internalKeyToSend(cfEnv, cfEnv.INTERNAL_API_KEY) },
     body: upstreamForm,
   });
   const body = (await upstream.json().catch(() => ({}))) as Record<string, unknown>;

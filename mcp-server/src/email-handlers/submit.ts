@@ -31,7 +31,11 @@ import type { HandlerEnv } from "./types.js";
 import { adminActions, inboundEmailEvents, inboundEmails } from "../schema.js";
 import { getDb } from "../db.js";
 import { logError } from "../logger.js";
-import { decideEventGrounding, type EventGroundingDecision } from "@takemetothefair/utils";
+import {
+  decideEventGrounding,
+  type EventGroundingDecision,
+  internalKeyToSend,
+} from "@takemetothefair/utils";
 import { emitExtractionFault } from "../faults/extraction-emitter.js";
 import { stageEnrichOnMatch } from "./enrich-proposal.js";
 
@@ -357,7 +361,9 @@ export async function submitFetch(
   url: string,
   opts: SubmitFetchOptions = {}
 ): Promise<SubmitFetchResult> {
-  const headers: Record<string, string> = { "x-internal-key": env.INTERNAL_API_KEY };
+  const headers: Record<string, string> = {
+    "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+  };
   if (opts.sender) {
     headers["X-MMATF-Entrypoint"] = "workflow";
     headers["X-MMATF-Sender"] = await senderMeterKey(opts.sender);
@@ -453,10 +459,7 @@ export async function submitFetch(
  * unattended callers are the ones a longer limit would be for.
  */
 export type ExtractCaller =
-  | "email-workflow"
-  | "email-free-text"
-  | "holdout-sampler"
-  | "photo-intake";
+  "email-workflow" | "email-free-text" | "holdout-sampler" | "photo-intake";
 
 export async function submitExtract(
   env: HandlerEnv,
@@ -468,7 +471,10 @@ export async function submitExtract(
   try {
     res = await fetch(`${env.MAIN_APP_URL}/api/admin/import-url/extract`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-internal-key": env.INTERNAL_API_KEY },
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+      },
       body: JSON.stringify({
         content: fetched.content,
         url: fetched.url,
@@ -583,7 +589,10 @@ export async function submitFreeTextExtract(
   try {
     res = await fetch(`${env.MAIN_APP_URL}/api/admin/import-url/extract`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-internal-key": env.INTERNAL_API_KEY },
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+      },
       body: JSON.stringify({
         content: stripped,
         // No URL — extractor handles missing url gracefully (skip
@@ -711,7 +720,7 @@ export async function submitCheckDuplicate(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-internal-key": env.INTERNAL_API_KEY,
+        "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
       },
       body: JSON.stringify(body),
     });
@@ -1061,7 +1070,10 @@ export async function submitEvent(
     }
     res = await fetch(`${env.MAIN_APP_URL}/api/suggest-event/submit`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-internal-key": env.INTERNAL_API_KEY },
+      headers: {
+        "Content-Type": "application/json",
+        "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+      },
       body: JSON.stringify(submitBody),
     });
   } catch (err) {

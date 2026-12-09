@@ -46,6 +46,7 @@ import { eq } from "drizzle-orm";
 import { recommendationScanState } from "@takemetothefair/db-schema";
 import { logError } from "../logger.js";
 import { getDb } from "../db.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 /** Override knobs (forward-compat for ops triage; cron passes empty payload). */
 export type RecommendationsScanParams = {
@@ -155,7 +156,7 @@ export class RecommendationsScanWorkflow extends WorkflowEntrypoint<
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-Internal-Key": this.env.INTERNAL_API_KEY,
+                "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY),
               },
             };
             const response = this.env.MAIN_APP
@@ -285,7 +286,7 @@ export class RecommendationsScanWorkflow extends WorkflowEntrypoint<
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "X-Internal-Key": this.env.INTERNAL_API_KEY,
+            "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY),
           },
         };
         const response = this.env.MAIN_APP

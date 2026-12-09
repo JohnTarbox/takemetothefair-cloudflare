@@ -28,6 +28,7 @@
  */
 
 import { mainAppBindingRequest } from "../main-app-fetch.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 export interface GeneralPhoto {
   /** R2 key under inbound-attachments/... */
@@ -107,7 +108,7 @@ export async function attachGeneralPhotos(
       const url = `${env.MAIN_APP_URL}/api/admin/upload-image-bytes`;
       const init: RequestInit = {
         method: "POST",
-        headers: { "X-Internal-Key": env.INTERNAL_API_KEY },
+        headers: { "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY) },
         body: formData,
       };
       const res = env.MAIN_APP

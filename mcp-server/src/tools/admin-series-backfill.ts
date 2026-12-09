@@ -14,6 +14,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 interface Env {
   MAIN_APP_URL?: string;
@@ -68,7 +69,7 @@ export function registerSeriesBackfillTools(server: McpServer, auth: AuthContext
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-internal-key": env.INTERNAL_API_KEY,
+          "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
         },
         body: JSON.stringify({
           dry_run: params.dry_run ?? true,

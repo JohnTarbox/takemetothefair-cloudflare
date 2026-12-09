@@ -30,6 +30,7 @@ import {
   captureSourceAgreementDisagreements,
   type SourceDisagreementFinding,
 } from "../goodwill/source-agreement-capture.js";
+import { internalKeyToSend } from "@takemetothefair/utils";
 
 export type EventDateDriftParams = {
   maxChunks?: number;
@@ -93,7 +94,7 @@ export class EventDateDriftWorkflow extends WorkflowEntrypoint<Env, EventDateDri
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-Internal-Key": this.env.INTERNAL_API_KEY,
+                "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY),
               },
             };
             const response = this.env.MAIN_APP
@@ -175,7 +176,7 @@ export class EventDateDriftWorkflow extends WorkflowEntrypoint<Env, EventDateDri
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-Internal-Key": this.env.INTERNAL_API_KEY,
+                "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY),
               },
             };
             const r = this.env.MAIN_APP
@@ -230,7 +231,7 @@ export class EventDateDriftWorkflow extends WorkflowEntrypoint<Env, EventDateDri
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-Internal-Key": this.env.INTERNAL_API_KEY,
+                "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY),
               },
             };
             const r = this.env.MAIN_APP
@@ -369,7 +370,7 @@ export class EventDateDriftWorkflow extends WorkflowEntrypoint<Env, EventDateDri
               method: "POST",
               headers: {
                 "Content-Type": "application/json",
-                "X-Internal-Key": this.env.INTERNAL_API_KEY,
+                "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY),
               },
             };
             const r = this.env.MAIN_APP

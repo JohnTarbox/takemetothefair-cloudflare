@@ -28,7 +28,11 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { sanitizeEmailSubject, sanitizeNewsletterHtml } from "@takemetothefair/utils";
+import {
+  sanitizeEmailSubject,
+  sanitizeNewsletterHtml,
+  internalKeyToSend,
+} from "@takemetothefair/utils";
 import { jsonContent } from "../helpers.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
@@ -141,7 +145,7 @@ export function registerSendNewsletterBroadcastTool(
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-internal-key": env.INTERNAL_API_KEY,
+          "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
         },
         body: JSON.stringify({
           audience: params.audience,
