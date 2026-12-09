@@ -1922,21 +1922,63 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     // fortnight or sleeps through a dead path. A dormant probe never
     // false-fires.
     //
-    // ARMED 2026-10-20 (OPE-1034, drizzle/0382), window MEASURED: 19 `sent`
-    // notices 2026-09-17 → 10-17, 18 gaps; p90 (nearest rank, 17th of 18) =
-    // 124.1h, largest 255.4h. 3 × p90 = 372h, ~1.46× the largest gap seen.
+    // ARMED 2026-10-20 (OPE-1034, drizzle/0382) on a wall-clock window (372h
+    // = 3 × the measured p90 gap between notices).
+    //
+    // OPE-1755 — DEMAND-CONDITIONED. The wall clock measured how often
+    // customers answer a person, not whether the notice works: human sends fell
+    // from ~17/week (Sept) to 1–3/week (late Nov), so the probe went red 16 days
+    // after the last notice with nothing owed. Demand is now the rule itself,
+    // recomputed from stored rows: an inbound that (a) replies to OUR message
+    // (In-Reply-To/References name `@…meetmeatthefair.com>`, the
+    // `isReplyToOurThread` test) and (b) whose newest SENT ledger row on its
+    // thread before it arrived is a person's (`reply:manual*`,
+    // `isHumanSendSource`); replay-suppressed and closed-by-sender rows are
+    // exempt, as in the workflow. Only rows after the newest notice (floored at
+    // enabled_at) are candidates, so the scan is a handful of rows. No candidate
+    // reads healthy; the oldest one starts the clock.
+    //
+    // Window MEASURED 2026-12-09 by running this rule over prod since 09-14:
+    // 25 qualifying rows; 23 got their notice 11–19 s later; the 2 without are
+    // the 09-14 specimens that predate the fix. 2h is ~380× the worst lag.
+    //
+    // Known blind spot: the notice ledger row carries no inbound id, so if A's
+    // notice fails and a later B's succeeds, B's notice hides A.
     name: "owed-human-notice",
     ownerOpe: "OPE-1018",
     label: "Operator notice: a customer answered a human's email",
     priority: "P1",
-    expectedWindowHours: 372,
-    lastEvidenceAt: (db) =>
-      maxTs(
-        db,
-        emailSendLedger,
-        emailSendLedger.sentAt,
-        eq(emailSendLedger.source, "operator-owed-human-notice")
-      ),
+    expectedWindowHours: 2,
+    lastEvidenceAt: async (db) => {
+      const prevSendSource = sql`(select l.source from ${emailSendLedger} l
+          join ${inboundEmails} j on j.id = l.inbound_email_id
+          where j.thread_id = ${inboundEmails.threadId}
+            and l.inbound_email_id <> ${inboundEmails.id}
+            and l.status = 'sent'
+            and l.sent_at < ${inboundEmails.receivedAt}
+          order by l.sent_at desc limit 1)`;
+      const floor = sql`max(
+          coalesce((select max(n.sent_at) from ${emailSendLedger} n
+                    where n.source = 'operator-owed-human-notice'), 0),
+          coalesce((select ${heartbeatProbes.enabledAt} from ${heartbeatProbes}
+                    where ${heartbeatProbes.probeName} = 'owed-human-notice'), 4102444800))`;
+      const [r] = await db
+        .select({ t: sql<number | null>`min(${inboundEmails.receivedAt})` })
+        .from(inboundEmails)
+        .where(
+          and(
+            sql`${inboundEmails.receivedAt} > ${floor}`,
+            isNotNull(inboundEmails.threadId),
+            sql`(${inboundEmails.inReplyTo} like '%@%meetmeatthefair.com>%'
+                 or ${inboundEmails.emailReferences} like '%@%meetmeatthefair.com>%')`,
+            isNull(inboundEmails.repliesSuppressedReason),
+            sql`coalesce(${inboundEmails.status}, '') <> 'closed_by_sender'`,
+            sql`${prevSendSource} like 'reply:manual%'`
+          )
+        );
+      const demand = r?.t != null ? new Date(Number(r.t) * 1000) : null;
+      return demandConditionalEvidence(demand, null, new Date());
+    },
   },
   {
     name: "promoter-enrichment",
