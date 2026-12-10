@@ -87,6 +87,19 @@ describe("06:xx schedule (source-asserted)", () => {
     expect(batch).not.toContain("runScheduledFullDuplicateSweep(env)");
   });
 
+  it("the recommendations scan runs alone at 06:55, not in the batch (12-10 rework)", () => {
+    const recsStart = SRC.indexOf('if (controller.cron === "55 6 * * *") {');
+    const recsBranch = SRC.slice(recsStart, SRC.indexOf("return;", recsStart));
+    expect(crons).toContain("55 6 * * *");
+    expect(recsStart).toBeGreaterThan(-1);
+    expect(recsStart).toBeLessThan(SRC.indexOf("// Default daily branch"));
+    expect(recsBranch).toContain("env.RECOMMENDATIONS_SCAN.create(");
+    expect(batch).not.toContain("RECOMMENDATIONS_SCAN");
+    // Landmark: the batch still holds its other Workflow, so the negative
+    // assertion above is reading the right slice.
+    expect(batch).toContain("env.EVENT_DATE_DRIFT");
+  });
+
   it("no two 06:xx daily triggers share a minute with the */10 or hourly fires", () => {
     const sixes = crons.filter((c) => / 6 \* \* \*$/.test(c)).map((c) => Number(c.split(" ")[0]));
     expect(sixes.length).toBeGreaterThanOrEqual(4);
