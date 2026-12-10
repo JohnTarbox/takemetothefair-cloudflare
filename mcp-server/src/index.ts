@@ -2016,6 +2016,23 @@ export default {
       return;
     }
 
+    if (controller.cron === "55 6 * * *") {
+      // OPE-1690 — the recommendations scan, on its own. As task 1 of the 06:05
+      // batch it issued ~27k single-row refresh UPDATEs (~54k rows written) on
+      // alternate mornings, in the 06:05–06:06 minutes — the same minute as the
+      // 06:06:30 D1 overloads. D1 query analytics, 11-25 → 12-09: overloads on
+      // 5 of 8 heavy-scan mornings vs 1 of 8 light ones. 06:55 is clear of the
+      // 06:45 sweep (~35 s), the */10 fires (06:50, 07:00) and the 07:00 sweep.
+      ctx.waitUntil(
+        createWorkflowOrLog(env, "recommendations-scan", () =>
+          env.RECOMMENDATIONS_SCAN.create({
+            retention: { successRetention: "7 days", errorRetention: "7 days" },
+          })
+        ).then(() => undefined)
+      );
+      return;
+    }
+
     if (controller.cron === "45 6 * * *") {
       // OPE-1690 — the full duplicate sweep, on its own. In the 06:00 batch its
       // multi-row pair inserts failed on D1 overload on 11-16, 11-18 and 11-19,
@@ -2112,8 +2129,8 @@ export default {
       return;
     }
     // Default daily branch (covers "5 6 * * *" and any future daily crons).
-    // Two of the sweeps are now Workflows (recommendations-scan,
-    // event-date-drift) — we fire them via .create() and the workflow
+    // One sweep here is a Workflow (event-date-drift; recommendations-scan
+    // moved to its own 06:55 trigger, OPE-1690) — fired via .create() and the workflow
     // runs durably in the background, surviving Worker restarts and
     // recovering per-chunk failures via step.do retry. The remaining
     // three are single-call sweeps via runMainAppSweep (low score in
@@ -2131,15 +2148,8 @@ export default {
         env.DB,
         controller.cron,
         [
-          [
-            "recommendations-scan",
-            () =>
-              createWorkflowOrLog(env, "recommendations-scan", () =>
-                env.RECOMMENDATIONS_SCAN.create({
-                  retention: { successRetention: "7 days", errorRetention: "7 days" },
-                })
-              ),
-          ],
+          // OPE-1690 — recommendations-scan moved OUT of this batch to its own
+          // 06:55 trigger (below the 06:45 branch). Do not add it back here.
           ["gsc-sweep", () => runScheduledGscSweep(env)],
           ["bing-inspection-sweep", () => runScheduledBingInspectionSweep(env)],
           ["site-health-refresh", () => runScheduledSiteHealthRefresh(env)],
