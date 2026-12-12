@@ -57,6 +57,7 @@ import {
   type CaptureMeta,
 } from "../photo/snap-intake.js";
 import { recordGpsMissSignal } from "../photo/gps-miss-signal.js";
+import { checkVisionFailureRate } from "../photo/vision-failure-alarm.js";
 import {
   resolveOccurrence,
   expandEventDates,
@@ -1452,6 +1453,9 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
           },
         });
       }
+      // OPE-1780 — one failed photo per run is invisible as a pattern; this
+      // reads the whole UTC day and goes to `error` when most photos failed.
+      if (visionFailures.length > 0) await checkVisionFailureRate(env.DB);
     }
 
     return {
@@ -1612,6 +1616,8 @@ async function runCardsOnly(
   // OPE-1709 — recorded whatever the outcome: the first real card snap took the
   // hold path here and left no trace of why.
   await recordClassifyStep(db, step.instanceId, rowId, CARDS_ONLY_STEP, r, { pass: step.pass });
+  // OPE-1780 — a card read that failed counts toward the day's vision failure rate.
+  if ((r?.visionFailures ?? []).length > 0) await checkVisionFailureRate(env.DB);
   if (!r || r.disabledReason || (r.notCards ?? 0) > 0 || (r.cardsHandled ?? 0) === 0) return null;
   await db.update(inboundEmails).set({ photosStored: 0 }).where(eq(inboundEmails.id, rowId));
   return r;

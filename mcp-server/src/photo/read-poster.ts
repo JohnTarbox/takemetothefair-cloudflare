@@ -13,7 +13,7 @@
  * model, so a reading is a LEAD to cite (with the image URL), never a value to
  * write unreviewed. Nothing here touches the database.
  */
-import { VISION_MODEL } from "./vision.js";
+import { VISION_MODEL, unwrapAiReply } from "./vision.js";
 import { extractJsonValue } from "../model-json.js";
 
 export const POSTER_PROMPT = `You are looking at an EVENT POSTER or flyer (a fair, festival, bazaar, market, show).
@@ -35,17 +35,20 @@ Reply with ONLY a JSON object, no prose, no markdown fence:
 export const POSTER_RESPONSE_FORMAT = {
   type: "json_schema",
   json_schema: {
-    type: "object",
-    properties: {
-      event_name: { type: ["string", "null"] },
-      dates: { type: "array", items: { type: "string" } },
-      hours: { type: ["string", "null"] },
-      price: { type: ["string", "null"] },
-      location: { type: ["string", "null"] },
-      raw_text: { type: "string" },
-      confidence: { type: "number" },
+    name: "event_poster_read",
+    schema: {
+      type: "object",
+      properties: {
+        event_name: { type: ["string", "null"] },
+        dates: { type: "array", items: { type: "string" } },
+        hours: { type: ["string", "null"] },
+        price: { type: ["string", "null"] },
+        location: { type: ["string", "null"] },
+        raw_text: { type: "string" },
+        confidence: { type: "number" },
+      },
+      required: ["event_name", "dates", "hours", "price", "location", "raw_text", "confidence"],
     },
-    required: ["event_name", "dates", "hours", "price", "location", "raw_text", "confidence"],
   },
 } as const;
 
@@ -85,7 +88,8 @@ function str(v: unknown, max = 300): string | null {
 }
 
 /** Pure + total: whatever the model returned becomes a PosterReading. */
-export function parsePosterReply(raw: unknown): PosterReading {
+export function parsePosterReply(reply: unknown): PosterReading {
+  const raw = unwrapAiReply(reply);
   let obj: unknown = raw;
   if (raw && typeof raw === "object" && "response" in raw)
     obj = (raw as { response: unknown }).response;

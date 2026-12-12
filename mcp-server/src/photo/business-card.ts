@@ -47,7 +47,7 @@ import {
 } from "@takemetothefair/db-schema/field-history";
 import { and, eq, isNull } from "drizzle-orm";
 import { extractJsonObject } from "../model-json.js";
-import { VISION_MODEL, cleanWebsite, type VisionAi } from "./vision.js";
+import { VISION_MODEL, cleanWebsite, unwrapAiReply, type VisionAi } from "./vision.js";
 import { isGenericSignName } from "./sign-words.js";
 import { vendors, vendorEnrichmentCandidates } from "../schema.js";
 import type { Db } from "../db.js";
@@ -76,38 +76,41 @@ const FIELD = {
 export const CARD_RESPONSE_FORMAT = {
   type: "json_schema",
   json_schema: {
-    type: "object",
-    properties: {
-      business_name: FIELD,
-      contact_name: FIELD,
-      phone: FIELD,
-      email: FIELD,
-      website: FIELD,
-      social: {
-        type: "object",
-        properties: {
-          value: { type: "array", items: { type: "string" }, maxItems: 6 },
-          confidence: { type: "number" },
+    name: "business_card_read",
+    schema: {
+      type: "object",
+      properties: {
+        business_name: FIELD,
+        contact_name: FIELD,
+        phone: FIELD,
+        email: FIELD,
+        website: FIELD,
+        social: {
+          type: "object",
+          properties: {
+            value: { type: "array", items: { type: "string" }, maxItems: 6 },
+            confidence: { type: "number" },
+          },
+          required: ["value", "confidence"],
         },
-        required: ["value", "confidence"],
+        street: FIELD,
+        city: FIELD,
+        state: FIELD,
+        zip: FIELD,
       },
-      street: FIELD,
-      city: FIELD,
-      state: FIELD,
-      zip: FIELD,
+      required: [
+        "business_name",
+        "contact_name",
+        "phone",
+        "email",
+        "website",
+        "social",
+        "street",
+        "city",
+        "state",
+        "zip",
+      ],
     },
-    required: [
-      "business_name",
-      "contact_name",
-      "phone",
-      "email",
-      "website",
-      "social",
-      "street",
-      "city",
-      "state",
-      "zip",
-    ],
   },
 } as const;
 
@@ -208,7 +211,7 @@ export function parseSocialEntry(raw: string): [string, string] | null {
  * and a reply with no object at all carries `failureReason` (→ the card stages).
  */
 export function parseCardReply(raw: unknown): CardReading {
-  const resp = (raw as { response?: unknown })?.response ?? raw;
+  const resp = (unwrapAiReply(raw) as { response?: unknown })?.response ?? raw;
   const obj: unknown = typeof resp === "string" ? extractJsonObject(resp) : resp;
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
     return { failureReason: `card-reply-unreadable shape=${typeof resp}` };
