@@ -50,6 +50,23 @@ export interface QueuedShot {
   createdAt: number;
   /** Set by the service worker when the server refused the shot (4xx). */
   rejectedStatus?: number;
+  /** OPE-1781 — set by the service worker on a transient failure: why, when, how many tries. */
+  lastError?: string;
+  lastTryAt?: number;
+  tries?: number;
+}
+
+/**
+ * OPE-1781 — how long the page waits before asking the worker to retry, given
+ * how many retries in a row have failed. 30 s, doubling, capped at 5 min, and it
+ * never gives up while a shot is still on the phone (Background Sync does: Chrome
+ * abandons a sync after a few failed attempts, which is how photos sat for 8 h).
+ */
+export const RETRY_BASE_MS = 30_000;
+export const RETRY_MAX_MS = 5 * 60_000;
+export function retryDelayMs(failStreak: number): number {
+  const n = Math.max(0, Math.min(20, Math.floor(failStreak)));
+  return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** n);
 }
 
 function openDb(): Promise<IDBDatabase> {

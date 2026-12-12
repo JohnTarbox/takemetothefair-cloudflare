@@ -16,6 +16,7 @@ import {
   prepareImage,
   queue,
   SNAP_SYNC_TAG,
+  retryDelayMs,
   type QueuedShot,
 } from "./snap-queue";
 import { LOCATION_BLOCKED_HELP, locationLine, type GeoState } from "@/lib/snap/location-status";
@@ -119,6 +120,10 @@ export function SnapCapture() {
   const [statuses, setStatuses] = useState<Record<string, SnapStatus>>({});
   const [busy, setBusy] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  // OPE-1781 — the worker's last transient failure, and how many retries in a row failed.
+  const [lastError, setLastError] = useState<string | null>(null);
+  const [failStreak, setFailStreak] = useState(0);
+  const [retryTick, setRetryTick] = useState(0);
 
   const refreshQueue = useCallback(async () => {
     try {
@@ -132,7 +137,7 @@ export function SnapCapture() {
   const flush = useCallback(async () => {
     if (!("serviceWorker" in navigator)) return;
     const reg = await navigator.serviceWorker.ready;
-    reg.active?.postMessage({ type: "snap-flush" });
+    (navigator.serviceWorker.controller ?? reg.active)?.postMessage({ type: "snap-flush" });
     try {
       await (
         reg as ServiceWorkerRegistration & { sync?: { register(tag: string): Promise<void> } }
@@ -176,7 +181,12 @@ export function SnapCapture() {
         .then(() => flush())
         .catch(() => setBanner("Offline queue unavailable (service worker did not register)."));
       const onMessage = (e: MessageEvent) => {
-        const m = e.data as { type?: string };
+        const m = e.data as { type?: string; remaining?: number; lastError?: string | null };
+        if (m?.type === "snap-uploaded") setFailStreak(0);
+        if (m?.type === "snap-queue") {
+          setLastError(m.remaining ? (m.lastError ?? null) : null);
+          if (m.remaining && m.lastError) setFailStreak((n) => n + 1);
+        }
         if (
           m?.type === "snap-uploaded" ||
           m?.type === "snap-rejected" ||
@@ -190,9 +200,18 @@ export function SnapCapture() {
       navigator.serviceWorker.addEventListener("message", onMessage);
       const onOnline = () => void flush();
       window.addEventListener("online", onOnline);
+      // OPE-1781 — reopening the app from the background is an "open" too.
+      const onVisible = () => {
+        if (document.visibilityState === "visible") {
+          void refreshQueue();
+          void flush();
+        }
+      };
+      document.addEventListener("visibilitychange", onVisible);
       return () => {
         navigator.serviceWorker.removeEventListener("message", onMessage);
         window.removeEventListener("online", onOnline);
+        document.removeEventListener("visibilitychange", onVisible);
       };
     }
     setBanner("This browser has no service worker; photos upload only while this page is open.");
@@ -433,6 +452,31 @@ export function SnapCapture() {
   }, [sent, queued, statuses]);
 
   const waiting = queued.filter((q) => !q.rejectedStatus).length;
+
+  // OPE-1781 — while anything waits and the page is visible, retry on a backoff
+  // timer. Re-arms itself (retryTick), so it keeps going even if the worker never
+  // answers; it never stops while a shot is still on the phone.
+  useEffect(() => {
+    if (waiting === 0) return;
+    const t = setTimeout(() => {
+      if (typeof document === "undefined" || document.visibilityState === "visible") void flush();
+      setRetryTick((n) => n + 1);
+    }, retryDelayMs(failStreak));
+    return () => clearTimeout(t);
+  }, [waiting, failStreak, retryTick, flush]);
+
+  // After a reopen the worker has not reported yet; the shots carry their own last failure.
+  const shownError =
+    lastError ??
+    queued
+      .filter((q) => !q.rejectedStatus && q.lastError)
+      .sort((a, b) => (b.lastTryAt ?? 0) - (a.lastTryAt ?? 0))[0]?.lastError ??
+    null;
+
+  const sendNow = () => {
+    setFailStreak(0);
+    void flush();
+  };
   const rejected = new Map(
     queued.filter((q) => q.rejectedStatus).map((q) => [q.clientId, q.rejectedStatus!])
   );
@@ -464,6 +508,21 @@ export function SnapCapture() {
           {waiting ? `${waiting} waiting to send` : "All sent"}
         </span>
       </header>
+      {waiting > 0 && (
+        <div className="flex items-center gap-3 px-4 pb-2 text-sm" data-testid="snap-queue-status">
+          <span className={shownError ? "text-red-300" : "text-gray-300"}>
+            {shownError ? `Last try failed: ${shownError}` : "Sending when the connection allows…"}
+          </span>
+          <button
+            type="button"
+            data-testid="snap-send-now"
+            onClick={sendNow}
+            className="ml-auto rounded-full bg-amber-500 px-3 py-1 text-black"
+          >
+            Send now
+          </button>
+        </div>
+      )}
 
       <section className="px-4 pb-3" aria-label="Which fair">
         <button

@@ -11,6 +11,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 const { put } = vi.hoisted(() => ({ put: vi.fn(async (_shot: unknown) => undefined) }));
 vi.mock("../snap-queue", () => ({
   SNAP_SYNC_TAG: "snap-flush",
+  retryDelayMs: () => 30_000,
   localDate: () => "2026-11-01",
   newClientId: () => "client-1",
   prepareImage: async () => ({ blob: new Blob(["x"]), thumb: "" }),
