@@ -162,7 +162,9 @@ describe("identifyBooth prefers a clean retry, then a named salvage (OPE-1339)",
 
 describe("output budget (OPE-1339)", () => {
   it("caps products in the schema and asks for more tokens than the truncated reply used", async () => {
-    expect(VISION_RESPONSE_FORMAT.json_schema.properties.products).toMatchObject({ maxItems: 8 });
+    expect(VISION_RESPONSE_FORMAT.json_schema.schema.properties.products).toMatchObject({
+      maxItems: 8,
+    });
     const run = vi.fn().mockResolvedValue({ response: { kind: "unclear" } });
     await identifyBooth({ run }, new Uint8Array([1]));
     expect(run.mock.calls[0][1].max_tokens).toBeGreaterThanOrEqual(768);

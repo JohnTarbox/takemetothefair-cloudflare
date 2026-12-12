@@ -179,6 +179,23 @@ export function unidentified(failureReason: string): BoothIdentification {
 
 /** A compact description of an unexpected reply, for the failure reason.
  *  Never the full body — a vision reply can be hundreds of tokens of prose. */
+/**
+ * OPE-1780 — normalise a Workers AI reply to the `{ response }` shape the
+ * parsers below read. On 2026-12-12 `@cf/meta/llama-3.2-11b-vision-instruct`
+ * began answering in the OpenAI `chat.completion` shape
+ * (`choices[0].message.content`), measured over the REST API with and without
+ * `response_format`. The binding may still return `{ response }`, so both are
+ * accepted; anything else passes through untouched for the parsers to classify.
+ */
+export function unwrapAiReply(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  if ("response" in (raw as object)) return raw;
+  const choices = (raw as { choices?: unknown }).choices;
+  if (!Array.isArray(choices) || choices.length === 0) return raw;
+  const content = (choices[0] as { message?: { content?: unknown } } | null)?.message?.content;
+  return content === undefined || content === null ? raw : { response: content };
+}
+
 export function describeRawShape(raw: unknown): string {
   if (raw === null) return "null";
   if (typeof raw === "string") return `string(${raw.length})`;
@@ -243,28 +260,31 @@ Reply with ONLY a JSON object, no prose, no markdown fence:
 export const VISION_RESPONSE_FORMAT = {
   type: "json_schema",
   json_schema: {
-    type: "object",
-    properties: {
-      kind: {
-        type: "string",
-        enum: ["booth", "performer", "scenery", "signage", "business_card", "unclear"],
+    name: "booth_photo_read",
+    schema: {
+      type: "object",
+      properties: {
+        kind: {
+          type: "string",
+          enum: ["booth", "performer", "scenery", "signage", "business_card", "unclear"],
+        },
+        name: { type: ["string", "null"] },
+        website: { type: ["string", "null"] },
+        products: { type: "array", items: { type: "string" }, maxItems: MAX_PRODUCTS },
+        confidence: { type: "number" },
+        rationale: { type: "string" },
+        identifiable_minor: { type: "boolean" },
       },
-      name: { type: ["string", "null"] },
-      website: { type: ["string", "null"] },
-      products: { type: "array", items: { type: "string" }, maxItems: MAX_PRODUCTS },
-      confidence: { type: "number" },
-      rationale: { type: "string" },
-      identifiable_minor: { type: "boolean" },
+      required: [
+        "kind",
+        "name",
+        "website",
+        "products",
+        "confidence",
+        "rationale",
+        "identifiable_minor",
+      ],
     },
-    required: [
-      "kind",
-      "name",
-      "website",
-      "products",
-      "confidence",
-      "rationale",
-      "identifiable_minor",
-    ],
   },
 } as const;
 
@@ -430,7 +450,8 @@ function withSalvage(failure: BoothIdentification, text: string): BoothIdentific
  * AI binding, and so a garbage reply degrades to UNIDENTIFIED (→ staged for
  * review) instead of throwing inside the inbound workflow.
  */
-export function parseVisionReply(raw: unknown): BoothIdentification {
+export function parseVisionReply(reply: unknown): BoothIdentification {
+  const raw = unwrapAiReply(reply);
   // Workers AI response shape varies by model: some return a string, some
   // { response: string }, and a non-string `.response` once crashed the email
   // entrypoint outright (OPE-189). Coerce defensively, exactly as
@@ -810,7 +831,7 @@ export function presencePrompt(name: string): string {
 
 /** Parse the presence reply. Anything that is not exactly one of SIGN_MOUNTS is null. */
 export function parsePresenceReply(raw: unknown): SignMount | null {
-  const resp = (raw as { response?: unknown })?.response ?? raw;
+  const resp = (unwrapAiReply(raw) as { response?: unknown })?.response ?? raw;
   let obj: unknown = resp;
   if (typeof resp === "string") obj = extractJsonObject(resp);
   const v = (obj as { mounted_on?: unknown } | null)?.mounted_on;
@@ -873,7 +894,7 @@ export const CARD_SUBJECT_PROMPT =
 
 /** Parse the card-subject reply. Anything that is not exactly one of CARD_SUBJECTS is null. */
 export function parseCardSubjectReply(raw: unknown): CardSubject | null {
-  const resp = (raw as { response?: unknown })?.response ?? raw;
+  const resp = (unwrapAiReply(raw) as { response?: unknown })?.response ?? raw;
   let obj: unknown = resp;
   if (typeof resp === "string") obj = extractJsonObject(resp);
   const v = (obj as { main_subject?: unknown } | null)?.main_subject;
