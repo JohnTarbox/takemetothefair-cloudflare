@@ -296,6 +296,8 @@ export interface VisionAi {
       image: number[];
       prompt: string;
       max_tokens?: number;
+      /** OPE-1780 — pinned to 0 on every photo read so a re-read is repeatable. */
+      temperature?: number;
       response_format?: typeof VISION_RESPONSE_FORMAT;
     }
   ): Promise<unknown>;
@@ -547,6 +549,8 @@ async function runOnce(ai: VisionAi, bytes: number[]): Promise<BoothIdentificati
       image: bytes,
       prompt: VISION_PROMPT,
       max_tokens: MAX_TOKENS,
+      // OPE-1780 — repeatable reads: a replay must reach the verdict it previewed.
+      temperature: 0,
       response_format: VISION_RESPONSE_FORMAT,
     });
     return parseVisionReply(raw);
@@ -670,6 +674,11 @@ export type StageKind =
    * than one same-day fair and nobody PICKED this one. Staged for a person.
    */
   | "event_choice_ambiguous"
+  /**
+   * OPE-1780 — would have auto-written, but this is a stage-only replay: the
+   * proposal is read back from D1 before anyone approves it.
+   */
+  | "replay_stage_only"
   | "performer_unnamed"
   | "performer_unmatched"
   | "performer_not_on_roster"
@@ -851,6 +860,7 @@ export async function checkBoothPresence(
       image: Array.from(bytes),
       prompt: presencePrompt(name),
       max_tokens: 60,
+      temperature: 0,
     });
     return parsePresenceReply(raw);
   } catch {
@@ -913,6 +923,7 @@ export async function checkCardSubject(
       image: Array.from(bytes),
       prompt: CARD_SUBJECT_PROMPT,
       max_tokens: 60,
+      temperature: 0,
     });
     return parseCardSubjectReply(raw);
   } catch {

@@ -287,6 +287,8 @@ export async function readBusinessCard(ai: VisionAi, bytes: Uint8Array): Promise
         image,
         prompt: CARD_PROMPT,
         max_tokens: 512,
+        // OPE-1780 — repeatable reads, as identifyBooth.
+        temperature: 0,
         response_format: CARD_RESPONSE_FORMAT as never,
       });
       last = parseCardReply(raw);
