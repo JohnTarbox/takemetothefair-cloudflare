@@ -238,7 +238,9 @@ PHOTO_AUTOWRITE_ENABLED = "true"
 # CCEMA commit and wiped by the next deploy. To commit a replay, edit THIS line
 # to "true", deploy, run it, and set it back — a dashboard edit is reverted by
 # the next `wrangler deploy` (OPE-284/OPE-509).
-REPLAY_COMMIT_ENABLED = "false"
+# OPE-1780 (John, 2026-12-13, Q2 A): TEMPORARILY "true" for the stage-first
+# Augusta re-run. A follow-up PR sets it back to "false".
+REPLAY_COMMIT_ENABLED = "true"
 # OPE-1617 — scheduled organizer-feed polling (hourly cron; each feed's own
 # interval, default 6h). A scheduled read WRITES feed items and organizer_feed
 # discrepancies but SENDS nothing (questions go out only as operator drafts John
