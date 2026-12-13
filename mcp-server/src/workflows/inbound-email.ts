@@ -243,6 +243,10 @@ import { issueToken } from "../feedback-tokens.js";
 import { issueCorrectionToken } from "../correction-tokens.js";
 import { seedDiscoveryCandidate } from "../goodwill/seed-discovery.js";
 import { sendEmailJob } from "../email-jobs.js";
+import { guardedFetch } from "@takemetothefair/site-fetch";
+
+/** OPE-1787 — RFC 9309 §2.5: a crawler may parse only the first 500 KiB. */
+const ROBOTS_MAX_BYTES = 500 * 1024;
 
 export type InboundEmailParams = {
   messageRowId: string;
@@ -5283,10 +5287,16 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
           },
           fetchRobots: async (robotsUrl: string) => {
             try {
-              const res = await fetch(robotsUrl, {
+              // OPE-1787 — the host came from an inbound email, so the read
+              // goes through the OPE-1370 guard (each redirect hop checked,
+              // body streamed). A prefix of ROBOTS_MAX_BYTES, never a failure:
+              // RFC 9309 §2.5 lets a crawler parse only the first 500 KiB.
+              const res = await guardedFetch(robotsUrl, {
+                maxBytes: ROBOTS_MAX_BYTES,
+                timeoutMs: 10_000,
                 headers: { "user-agent": CRAWL_USER_AGENT },
               });
-              return { status: res.status, body: await res.text() };
+              return { status: res.status, body: await res.textPrefix(ROBOTS_MAX_BYTES) };
             } catch {
               return null;
             }

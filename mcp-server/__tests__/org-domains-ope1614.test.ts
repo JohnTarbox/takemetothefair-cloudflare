@@ -251,14 +251,58 @@ describe("acceptance 3 — what may NOT add a domain", () => {
     ]);
   });
 
-  it("a site page that redirected off the org's own domain is not its own site", async () => {
+  it("OPE-1787: a site page that redirects to an internal host is not read, and that hop is never requested", async () => {
     promoter(OHTM, "https://owlshead.org");
-    const impl: FetchLike = async () => {
-      const r = new Response("contact: someone@unrelated.org", { status: 200 });
-      Object.defineProperty(r, "url", { value: "https://unrelated.org/" });
-      return r;
+    const web = fakeWeb({
+      "https://owlshead.org/": [302, "http://10.0.0.5/contact"],
+      "http://10.0.0.5/contact": [200, "contact: admin@internal-only.org"],
+    });
+    const r = await discoverOrgDomains(db, "promoter", OHTM, web.impl, { now: NOW });
+    expect(web.fetched).not.toContain("http://10.0.0.5/contact");
+    expect(r.pagesRead).not.toContain("https://owlshead.org/");
+    expect(r.added).toEqual([]);
+  });
+
+  it("OPE-1787: an oversized site page is read only up to the cap, not drained", async () => {
+    promoter(OHTM, "https://owlshead.org");
+    const CHUNK = new TextEncoder().encode("<p>Lorem ipsum dolor sit amet.</p>\n".repeat(1872)); // ~64 KB of HTML
+    const TOTAL = 64; // 4 MB offered; the read cap is 1 MB
+    let pulled = 0;
+    const impl: FetchLike = async (url) => {
+      if (url !== "https://owlshead.org/") return new Response("", { status: 404 });
+      const head = new TextEncoder().encode("write to events@ohtm.org ");
+      let sentHead = false;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(c) {
+            if (!sentHead) {
+              sentHead = true;
+              return c.enqueue(head);
+            }
+            if (pulled >= TOTAL) return c.close();
+            pulled++;
+            c.enqueue(CHUNK);
+          },
+        }),
+        { status: 200 }
+      );
     };
     const r = await discoverOrgDomains(db, "promoter", OHTM, impl, { now: NOW });
+    expect(pulled).toBeLessThan(TOTAL);
+    // landmark: the prefix was still scanned — the address near the top counts.
+    expect(r.added.map((a) => a.domain)).toContain("ohtm.org");
+  });
+
+  it("a site page that redirected off the org's own domain is not its own site", async () => {
+    promoter(OHTM, "https://owlshead.org");
+    // OPE-1787 — the read follows redirects itself (guard-checked per hop), so
+    // the off-domain landing is a real 302, not a faked `res.url`.
+    const web = fakeWeb({
+      "https://owlshead.org/": [302, "https://unrelated.org/"],
+      "https://unrelated.org/": [200, "contact: someone@unrelated.org"],
+    });
+    const r = await discoverOrgDomains(db, "promoter", OHTM, web.impl, { now: NOW });
+    expect(web.fetched).toContain("https://unrelated.org/"); // landmark: it did land there
     expect(r.added).toEqual([]);
   });
 });
