@@ -27,6 +27,11 @@ import {
 import { buildEventSnapshot, type SyndicationChangeMessage } from "@takemetothefair/utils";
 import { getDb, type Db } from "../db.js";
 import { logError } from "../logger.js";
+import { guardedFetch } from "@takemetothefair/site-fetch";
+
+/** Only the status of a subscriber's reply is read. */
+const CALLBACK_RESPONSE_MAX_BYTES = 64 * 1024;
+const CALLBACK_TIMEOUT_MS = 15_000;
 
 const MAX_ROWS_PER_ENTITY = 200;
 
@@ -188,7 +193,13 @@ async function deliverEvent(db: Db, eventId: string): Promise<void> {
   for (const sub of subs) {
     try {
       const signature = await hmacSha256Hex(sub.signingSecret, body);
-      const res = await fetch(sub.callbackUrl, {
+      // OPE-1787 — callbackUrl is a stored URL; the POST goes through the
+      // OPE-1370 guard so a redirect can't point it at an internal host. The
+      // redirect budget and 301/302/303 → GET rewrite match plain fetch, so a
+      // working subscriber sees no change. Only the status is read.
+      const res = await guardedFetch(sub.callbackUrl, {
+        maxBytes: CALLBACK_RESPONSE_MAX_BYTES,
+        timeoutMs: CALLBACK_TIMEOUT_MS,
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -198,6 +209,7 @@ async function deliverEvent(db: Db, eventId: string): Promise<void> {
         },
         body,
       });
+      res.cancel();
       if (!res.ok) failures.push(`${sub.callbackUrl} → HTTP ${res.status}`);
     } catch (e) {
       failures.push(`${sub.callbackUrl} → ${e instanceof Error ? e.message : String(e)}`);

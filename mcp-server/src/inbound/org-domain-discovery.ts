@@ -16,6 +16,13 @@
  *
  * Only `https://<registrable domain>/` is ever fetched, with redirects
  * followed by hand so each hop is recorded and capped. Nothing here sends.
+ *
+ * OPE-1787 — the domains are third-party-derived (a pending contact's sender
+ * domain, a candidate an operator pastes), so both reads sit behind the
+ * OPE-1370 guard: the redirect probe runs `assertFetchableUrl` on EVERY hop
+ * before requesting it (a public domain can no longer 302 us to an internal
+ * host), and the site-page read goes through `guardedFetch` — per-hop check,
+ * streamed body capped at `PAGE_READ_MAX_BYTES`, timeout through the body.
  */
 import {
   addOrgDomain,
@@ -24,6 +31,7 @@ import {
   ownableOrgDomain,
   type OrgDomainEntityType,
 } from "@takemetothefair/db-schema";
+import { assertFetchableUrl, guardedFetch } from "@takemetothefair/site-fetch";
 import type { Db } from "../db.js";
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
@@ -31,6 +39,8 @@ export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 const MAX_HOPS = 5;
 const FETCH_TIMEOUT_MS = 8000;
 const MAX_BODY_CHARS = 400_000;
+/** Bytes read from a site page; the email scan only looks at MAX_BODY_CHARS. */
+const PAGE_READ_MAX_BYTES = 1024 * 1024;
 export const DISCOVERY_ACTOR = "system:org-domain-discovery";
 
 export interface RedirectProbe {
@@ -48,12 +58,15 @@ export async function probeRedirect(domain: string, fetchImpl: FetchLike): Promi
   try {
     for (let hop = 0; hop <= MAX_HOPS; hop++) {
       chain.push(url);
+      // OPE-1787 — refuse an internal/private hop BEFORE requesting it.
+      assertFetchableUrl(new URL(url));
       const res = await fetchImpl(url, {
         redirect: "manual",
         signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
         headers: { "user-agent": "MeetMeAtTheFair-DomainCheck/1.0" },
       });
       const loc = res.headers.get("location");
+      await res.body?.cancel().catch(() => {});
       if (res.status < 300 || res.status >= 400 || !loc) break;
       const next = new URL(loc, url);
       if (next.protocol !== "https:" && next.protocol !== "http:") break;
@@ -151,11 +164,23 @@ export async function discoverOrgDomains(
       const url = `https://${own}${path}`;
       let html: string;
       try {
-        const res = await fetchImpl(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-        if (!res.ok) continue;
+        const res = await guardedFetch(url, {
+          maxBytes: PAGE_READ_MAX_BYTES,
+          timeoutMs: FETCH_TIMEOUT_MS,
+          fetchImpl: fetchImpl as unknown as typeof fetch,
+        });
+        if (!res.ok) {
+          res.cancel();
+          continue;
+        }
         // Only a page still on the org's own domain counts as "its own site".
-        if (res.url && ownableOrgDomain(res.url) && ownableOrgDomain(res.url) !== own) continue;
-        html = await res.text();
+        // `res.url` is the end of the guard-checked redirect chain.
+        if (ownableOrgDomain(res.url) && ownableOrgDomain(res.url) !== own) {
+          res.cancel();
+          continue;
+        }
+        // A prefix, never a too_large failure: the scan reads MAX_BODY_CHARS.
+        html = await res.textPrefix(PAGE_READ_MAX_BYTES);
       } catch {
         continue;
       }

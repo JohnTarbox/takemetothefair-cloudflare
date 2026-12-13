@@ -162,6 +162,27 @@ describe("processSyndicationEntity — venue fan-out", () => {
   });
 });
 
+describe("processSyndicationEntity — callback goes through the OPE-1370 guard (OPE-1787)", () => {
+  it("a callback that redirects to an internal host fails delivery; the internal hop is never requested", async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url === "https://consumer.example/webhook"
+        ? new Response(null, { status: 307, headers: { location: "http://127.0.0.1:8787/x" } })
+        : new Response("ok", { status: 200 })
+    );
+    db.insert(syndicationSubscriptions)
+      .values({ id: "ss-1", subscriberId: SUB_ID, eventId: E1, createdAt: new Date() })
+      .run();
+    seedVenueOutbox();
+
+    await expect(
+      processSyndicationEntity(db, { entityType: "venue", entityId: VENUE_ID })
+    ).rejects.toThrow(/delivery failed.*Blocked internal host/);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(["https://consumer.example/webhook"]);
+    const row = db.select().from(syndicationOutbox).where(eq(syndicationOutbox.id, "ob-1")).get();
+    expect(row?.processedAt).toBeNull();
+  });
+});
+
 describe("processSyndicationEntity — signed sentAt (OPE-1493)", () => {
   afterEach(() => {
     vi.useRealTimers();
