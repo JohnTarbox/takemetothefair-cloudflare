@@ -295,6 +295,16 @@ export interface BoothPipelineOptions {
    */
   holdAutoWriteReason?: string | null;
   /**
+   * OPE-1780 — replay only: STAGE every photo, write nothing public. Every
+   * would-write becomes a proposal (stage kind `replay_stage_only`,
+   * `would_auto_write: true`) and no gallery photo is attached, whatever
+   * PHOTO_AUTOWRITE_ENABLED says. It exists so a re-run can create its review
+   * rows, have them read back from D1, and only THEN be approved — the order
+   * John's 2026-12-13 ruling requires after a committed replay auto-wrote
+   * names its dry run had staged.
+   */
+  stageOnly?: boolean;
+  /**
    * OPE-1705 slice 3 — what the photographer said about a card. `addAsVendor`:
    * an unmatched, legibly-named card creates a vendor (still behind
    * PHOTO_AUTOWRITE_ENABLED and any hold). `metAtEventId`: "Met them at…", the
@@ -463,7 +473,12 @@ export async function runBoothPipeline(
     /** OPE-1694 — what the sign's domain matched, when it carried one. */
     domainMatch?: DomainVendorMatch;
   };
-  const holdReason = options.holdAutoWriteReason ?? null;
+  const stageOnly = options.stageOnly === true;
+  const holdReason =
+    options.holdAutoWriteReason ??
+    (stageOnly
+      ? "stage-only replay: staged for review first, approved only after the row is read back (OPE-1780)"
+      : null);
   const autoWriteOn = env.PHOTO_AUTOWRITE_ENABLED === "true" && !holdReason;
   const staged: Staged[] = [];
   const confirmed: Array<{
@@ -646,7 +661,11 @@ export async function runBoothPipeline(
           photo: r.photo,
           id: d.identification,
           action: BOOTH_PROPOSED_ACTION,
-          stageKind: holdReason ? "event_choice_ambiguous" : null,
+          stageKind: options.holdAutoWriteReason
+            ? "event_choice_ambiguous"
+            : stageOnly
+              ? "replay_stage_only"
+              : null,
           reason: holdReason,
           wouldAutoWrite: true,
           domainMatch: domainMatches.get(r.photo.key),
@@ -987,7 +1006,18 @@ export async function runBoothPipeline(
   // OPE-969 — every audit row below is written once per (action, email, photo).
   // A replayed email re-classifies the same photo; it must not re-propose it.
   const record = async (action: string, photo: PipelinePhoto, payload: Record<string, unknown>) => {
-    if (await alreadyLogged(db, action, inboundEmailId, photo.key)) return;
+    // OPE-1780 — a FAILED earlier read (its row carries a failure_reason) does
+    // not count as "already proposed": the 2026-12-12 Augusta photos all failed
+    // on a platform change, and the no-re-propose guard then refused every
+    // replay's real verdict. A failure on top of an earlier row is still skipped,
+    // so a photo that keeps failing doesn't pile up rows.
+    const newIsFailure = Boolean(payload.failure_reason);
+    if (
+      await alreadyLogged(db, action, inboundEmailId, photo.key, {
+        ignoreFailedRows: !newIsFailure,
+      })
+    )
+      return;
     await db.insert(adminActions).values({
       action,
       actorUserId: null,
@@ -1315,6 +1345,9 @@ export async function runBoothPipeline(
       // OPE-1697 — a public gallery photo on a guessed fair is the same harm
       // as a guessed vendor link. Recorded, not attached.
       gallery.held += 1;
+      // OPE-1780 — a stage-only replay records nothing here: a "held" row would
+      // make alreadyLogged() refuse the real attach on a later live replay.
+      if (stageOnly) continue;
       if (!confirmedKeys.has(p.key)) {
         await record(GALLERY_ATTACHED_ACTION, p, {
           photo_class: "scenery",
@@ -1385,12 +1418,20 @@ function cardFieldsPayload(card: CardReading): Record<string, unknown> {
   return out;
 }
 
-/** OPE-969 — has this exact (action, email, photo) already been recorded? */
-async function alreadyLogged(
+/**
+ * OPE-969 — has this exact (action, email, photo) already been recorded?
+ *
+ * OPE-1780 — `ignoreFailedRows`: count only rows whose payload has no
+ * `failure_reason`, so a photo whose only proposal is a failed read can be
+ * proposed again with a real verdict. A row with no `failure_reason` key at all
+ * (every pre-OPE-403 row) counts as a real verdict.
+ */
+export async function alreadyLogged(
   db: Db,
   action: string,
   inboundEmailId: string,
-  photoKey: string
+  photoKey: string,
+  opts: { ignoreFailedRows?: boolean } = {}
 ): Promise<boolean> {
   const rows = await db
     .select({ id: adminActions.id })
@@ -1399,7 +1440,10 @@ async function alreadyLogged(
       and(
         eq(adminActions.action, action),
         eq(adminActions.targetId, inboundEmailId),
-        sql`json_extract(${adminActions.payloadJson}, '$.photo_key') = ${photoKey}`
+        sql`json_extract(${adminActions.payloadJson}, '$.photo_key') = ${photoKey}`,
+        ...(opts.ignoreFailedRows
+          ? [sql`coalesce(json_extract(${adminActions.payloadJson}, '$.failure_reason'), '') = ''`]
+          : [])
       )
     )
     .limit(1);

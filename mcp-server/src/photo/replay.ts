@@ -68,6 +68,12 @@ export interface ReplayOptions {
    * environment as well — see `commitBlockedReason`.
    */
   commit?: boolean;
+  /**
+   * OPE-1780 — with `commit`, stage every photo and write nothing public: no
+   * auto-write, no vendor link, no gallery attach. The proposals it creates are
+   * read back, then approved one by one. Ignored on a dry run.
+   */
+  stageOnly?: boolean;
 }
 
 export interface ReplayReport {
@@ -259,7 +265,7 @@ export async function replayInboundAttachment(
       row.id,
       null,
       selected.map((r) => ({ key: r.key, name: r.name })),
-      { dryRun, cardIntent }
+      { dryRun, cardIntent, stageOnly: options.stageOnly === true }
     );
   } else if (resolution.status === "resolved") {
     vision = await runBoothPipeline(
@@ -268,7 +274,7 @@ export async function replayInboundAttachment(
       row.id,
       resolution.eventId,
       selected.map((r) => ({ key: r.key, name: r.name })),
-      { dryRun }
+      { dryRun, stageOnly: options.stageOnly === true }
     );
   }
 

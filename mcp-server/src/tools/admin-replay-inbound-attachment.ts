@@ -58,6 +58,14 @@ export function registerReplayInboundAttachmentTool(
           "Write the outcome for real. Also requires REPLAY_COMMIT_ENABLED='true'; " +
             "without it the call still runs and the report says why nothing was written."
         ),
+      stage_only: z
+        .boolean()
+        .optional()
+        .describe(
+          "With commit: STAGE every photo as a review proposal and write nothing public — " +
+            "no auto-write, no vendor link, no gallery attach. Read the new proposals back, " +
+            "then approve them with review_photo_proposal (OPE-1780)."
+        ),
     },
     async (params) => {
       if (!env?.VENDOR_ASSETS) {
@@ -78,6 +86,7 @@ export function registerReplayInboundAttachmentTool(
           inboundEmailId: params.inbound_email_id,
           attachmentIndex: params.attachment_index,
           commit: params.commit,
+          stageOnly: params.stage_only,
         });
         return { content: [jsonContent(report)] };
       } catch (e) {
