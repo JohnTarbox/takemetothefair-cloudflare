@@ -27,6 +27,11 @@
  * for a site whose robots.txt merely TIMED OUT, and that row was a clean match.
  * So every outcome is a distinct status, and a fetch failure says so.
  */
+import {
+  GUARDED_HTML_MAX_BYTES,
+  guardedFetch,
+  isGuardedFetchError,
+} from "@takemetothefair/site-fetch";
 
 export type StructuredDataStatus =
   /** The proposed value is in the page's JSON-LD. */
@@ -177,40 +182,59 @@ export function checkAgainstHtml(
 /**
  * Fetch `sourceUrl` and check. Bounded by a timeout; a failure of any kind is
  * `fetch_failed` with the cause, never `not_found`.
+ *
+ * OPE-1786 — `source_url` is the page an enrichment candidate was extracted
+ * from, so a third party chose it. The read goes through the OPE-1370
+ * `guardedFetch`, as the feed reader's does since OPE-1648: every redirect hop
+ * is re-checked against the SSRF host list (a public page can no longer 302 us
+ * to an internal host), the body is STREAMED and aborted at
+ * `GUARDED_HTML_MAX_BYTES` instead of read whole, and the timeout stays armed
+ * through the body. A refused hop or an oversized page is still "could not
+ * look" — `fetch_failed`, with the guard's code in `detail`.
  */
 export async function checkCandidateStructuredData(
   sourceUrl: string,
   field: string,
   proposed: string,
-  opts: { fetchImpl?: typeof fetch; timeoutMs?: number; userAgent?: string } = {}
+  opts: {
+    fetchImpl?: typeof fetch;
+    timeoutMs?: number;
+    userAgent?: string;
+    /** Test seam; defaults to GUARDED_HTML_MAX_BYTES. */
+    maxBytes?: number;
+  } = {}
 ): Promise<StructuredDataCheck> {
   if (!FIELD_KEYS[field]) {
     return { status: "not_applicable", values: [], detail: `no structured-data key for ${field}` };
   }
-  const f = opts.fetchImpl ?? fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 10_000);
   try {
-    const res = await f(sourceUrl, {
-      redirect: "follow",
-      signal: controller.signal,
+    const res = await guardedFetch(sourceUrl, {
+      maxBytes: opts.maxBytes ?? GUARDED_HTML_MAX_BYTES,
+      timeoutMs: opts.timeoutMs ?? 10_000,
       headers: opts.userAgent ? { "User-Agent": opts.userAgent } : undefined,
+      fetchImpl: opts.fetchImpl,
     });
     if (!res.ok) {
+      res.cancel();
       return { status: "fetch_failed", values: [], detail: `HTTP ${res.status} from source_url` };
     }
     return checkAgainstHtml(field, proposed, await res.text());
   } catch (err) {
-    const aborted = err instanceof Error && err.name === "AbortError";
+    if (isGuardedFetchError(err)) {
+      return {
+        status: "fetch_failed",
+        values: [],
+        detail:
+          err.code === "timeout"
+            ? "timed out reading source_url"
+            : `fetch guard refused source_url (${err.code}): ${err.message.slice(0, 120)}`,
+      };
+    }
     return {
       status: "fetch_failed",
       values: [],
-      detail: aborted
-        ? "timed out reading source_url"
-        : `fetch threw: ${String(err).slice(0, 120)}`,
+      detail: `fetch threw: ${String(err).slice(0, 120)}`,
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
