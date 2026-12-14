@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import * as schema from "../../db/schema";
-import { captureServerRenderError } from "../capture-render-error";
+import { captureServerRenderError, userAgentFromHeaders } from "../capture-render-error";
 
 // Minimal error_logs table mirroring the OPE-80 columns the core writes.
 const SCHEMA_SQL = `
@@ -46,6 +46,7 @@ function allRows() {
     url: string | null;
     stack_trace: string | null;
     context: string | null;
+    user_agent: string | null;
   }>;
 }
 
@@ -190,5 +191,47 @@ describe("OPE-1601 — one failure, one row", () => {
     await captureServerRenderError(db, { error: "boom" });
     await captureServerRenderError(db, { error: "boom" });
     expect(values).toHaveBeenCalledTimes(2);
+  });
+});
+
+// OPE-1738 — a server-render row must name its sender, or a version-skew tail
+// (stale tabs on an old build) is indistinguishable from a current-client fault.
+describe("captureServerRenderError — user agent (OPE-1738)", () => {
+  const UA =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+
+  it("persists the request's user-agent header on the row", async () => {
+    await captureServerRenderError(db as never, {
+      error: new Error("The router state header was sent but could not be parsed."),
+      request: {
+        path: "/blog?_rsc=abc",
+        method: "GET",
+        headers: { "user-agent": UA, cookie: "session=secret", authorization: "Bearer x" },
+      },
+    });
+    const rows = allRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].user_agent).toBe(UA);
+    // Only the UA is read: no other header reaches any column.
+    expect(JSON.stringify(rows[0])).not.toContain("secret");
+    expect(JSON.stringify(rows[0])).not.toContain("Bearer");
+  });
+
+  it("writes NULL when there are no headers (old call shape still works)", async () => {
+    await captureServerRenderError(db as never, {
+      error: new Error("boom"),
+      request: { path: "/", method: "GET" },
+    });
+    expect(allRows()[0].user_agent).toBeNull();
+  });
+
+  it("userAgentFromHeaders: array value, empty value, and the length cap", () => {
+    expect(userAgentFromHeaders({ "user-agent": [UA, "other"] })).toBe(UA);
+    expect(userAgentFromHeaders({ "user-agent": "" })).toBeNull();
+    expect(userAgentFromHeaders(undefined)).toBeNull();
+    const long = userAgentFromHeaders({ "user-agent": "x".repeat(2_000) });
+    expect(long).not.toBeNull();
+    expect(long!.length).toBeLessThan(600);
+    expect(long!.endsWith("…[truncated]")).toBe(true);
   });
 });

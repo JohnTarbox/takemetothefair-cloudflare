@@ -12,7 +12,11 @@
  */
 export async function onRequestError(
   error: unknown,
-  request: { path?: string; method?: string },
+  request: {
+    path?: string;
+    method?: string;
+    headers?: Record<string, string | string[] | undefined>;
+  },
   context?: { routerKind?: string; routeType?: string; routePath?: string }
 ): Promise<void> {
   try {
