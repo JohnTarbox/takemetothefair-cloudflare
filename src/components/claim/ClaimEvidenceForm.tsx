@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { CheckCircle2, AlertCircle } from "lucide-react";
 import { trackClaimStep } from "@/lib/analytics";
@@ -31,7 +32,7 @@ export function ClaimEvidenceForm({ entityType, slug, entityName, inWizard = fal
   const startedTracked = useRef(false);
   const submittedTracked = useRef(false);
   const [evidence, setEvidence] = useState("");
-  const [status, setStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
+  const [status, setStatus] = useState<"idle" | "sending" | "sent" | "owned" | "error">("idle");
   const [message, setMessage] = useState<string | null>(null);
 
   async function handleSubmit(e: React.FormEvent) {
@@ -55,7 +56,16 @@ export function ClaimEvidenceForm({ entityType, slug, entityName, inWizard = fal
         body: JSON.stringify({ entityType, slug, evidence: evidence.trim() }),
       });
       if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          alreadyYours?: boolean;
+        };
+        // OPE-1792 — the server refuses a claim from the listing's owner (e.g.
+        // this page was left open while the verification link approved them).
+        if (res.status === 409 && body.alreadyYours) {
+          setStatus("owned");
+          return;
+        }
         setStatus("error");
         setMessage(body.error ?? "Something went wrong. Please try again.");
         return;
@@ -65,6 +75,31 @@ export function ClaimEvidenceForm({ entityType, slug, entityName, inWizard = fal
       setStatus("error");
       setMessage(`Network error: ${(err as Error).message}`);
     }
+  }
+
+  if (status === "owned") {
+    const manageHref =
+      entityType === "VENDOR"
+        ? "/vendor/profile"
+        : entityType === "PROMOTER"
+          ? "/promoter/events"
+          : "/dashboard/claims";
+    return (
+      <div className="rounded-lg border border-sage-300 bg-sage-50 p-4 flex items-start gap-3">
+        <CheckCircle2 className="w-5 h-5 text-sage-700 flex-shrink-0 mt-0.5" aria-hidden />
+        <div>
+          <p className="text-sm font-semibold text-stone-900">This listing is already yours.</p>
+          <p className="mt-1 text-sm text-stone-600">
+            You already manage {entityName}, so there&apos;s nothing more to submit.
+          </p>
+          <div className="mt-3">
+            <Link href={manageHref}>
+              <Button size="sm">Manage your listing</Button>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (status === "sent") {
