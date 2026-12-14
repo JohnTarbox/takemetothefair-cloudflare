@@ -263,7 +263,9 @@ export async function findBoothForCard(
       website: s(p.website) ?? s(p.matched_domain),
       products: Array.isArray(p.products) ? p.products.filter((x) => typeof x === "string") : [],
       stageKind: s(p.stage_kind),
-      vendorId: s(p.vendor_id) ?? s(p.matched_vendor_id),
+      // OPE-1790 — a "name" match is a reviewer hint on a staged read, not
+      // evidence the booth IS that vendor, so it never routes a card's fields.
+      vendorId: s(p.vendor_id) ?? (p.match_basis === "name" ? null : s(p.matched_vendor_id)),
       resolved: false,
       at,
       index,
