@@ -516,6 +516,15 @@ export type CardStageKind =
   | "card_name_generic"
   | "card_domain_ambiguous"
   | "card_match_check_failed"
+  /**
+   * OPE-1790 — "Add as vendor" was ticked but the card read gave ONLY a name
+   * (no website, email, phone or address). A real card nearly always carries
+   * one of them; a name alone at confidence 1.0 was a blurred misread ("Kuppa
+   * Jones LLC" for Rapha Salves and Craftings, Augusta 2026-12-13).
+   */
+  | "card_name_only"
+  /** OPE-1790 — would create, but the fair's roster has a vendor sharing its name words. */
+  | "card_roster_lookalike"
   /** Readable, but no existing vendor matches — the "Add as vendor" lane decides (OPE-1705 slice 3). */
   | "card_unmatched";
 
@@ -526,6 +535,16 @@ export function cardNameProblem(card: CardReading): CardStageKind | null {
   if (!n || n.confidence < CARD_FIELD_CONFIDENCE) return "card_name_unreadable";
   if (isGenericSignName(n.value)) return "card_name_generic";
   return null;
+}
+
+/**
+ * OPE-1790 — does the card carry anything besides its business name that a
+ * new vendor could be checked against? Name-only reads never create.
+ */
+export function cardHasCorroboration(card: CardReading): boolean {
+  return Boolean(
+    card.website || card.email || card.phone || card.social || card.street || card.city || card.zip
+  );
 }
 
 /** The domains a card offers for an OPE-1694 match, best first: its website, then its email's host. */

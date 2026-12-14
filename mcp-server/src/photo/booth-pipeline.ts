@@ -52,9 +52,16 @@ import { autoWriteBooths, type AutoWriteOutcome } from "./auto-write.js";
 import { matchRosterPerformer, resolvePerformerPhoto } from "./performer-photos.js";
 import { hasIndependentProducts } from "./sign-words.js";
 import {
+  loadEventRoster,
+  lookalikeReason,
+  rosterLookalikes,
+  type RosterVendor,
+} from "./roster-lookalike.js";
+import {
   applyCardPlan,
   cardDomainCandidates,
   cardNameProblem,
+  cardHasCorroboration,
   planCardFields,
   readBusinessCard,
   type CardApplyResult,
@@ -491,6 +498,9 @@ export async function runBoothPipeline(
   const toAutoWrite: typeof results = [];
   /** OPE-1694 — per photo key, the domain match of a booth whose sign carried one. */
   const domainMatches = new Map<string, DomainVendorMatch>();
+  /** OPE-1790 — this fair's roster, read once, only when a photo would create a vendor. */
+  let rosterCache: Promise<RosterVendor[]> | null = null;
+  const eventRoster = (id: string) => (rosterCache ??= loadEventRoster(db, id));
 
   for (const r of results) {
     let d: Disposition = r.d;
@@ -593,6 +603,22 @@ export async function runBoothPipeline(
               reason: `would create new vendor "${name}" with nothing but its name to back it (no web address, no products)`,
               stageKind: "booth_new_vendor_uncorroborated",
             };
+          }
+          // OPE-1790 — a create on a fair whose roster already holds a vendor
+          // sharing its product or name words stages for a person to pick.
+          if (!existing && d.action === "write") {
+            const hits = rosterLookalikes(
+              { name, products: id.products ?? [] },
+              await eventRoster(fairId)
+            );
+            if (hits.length > 0) {
+              d = {
+                action: "stage",
+                identification: id,
+                reason: lookalikeReason(name, hits),
+                stageKind: "booth_new_vendor_roster_lookalike",
+              };
+            }
           }
         } catch (e) {
           d = {
@@ -801,12 +827,32 @@ export async function runBoothPipeline(
           // OPE-1705 slice 3 — John ticked "Add as vendor": his say-so is the
           // evidence OPE-1695 asks a new vendor for. Only this hold is lifted —
           // an unreadable or generic name staged above, before reaching here.
-          cardOutcomes.push({
-            kind: "create",
-            photo: r.photo,
-            card,
-            businessName: card.businessName.value,
-          });
+          // OPE-1790 — but not for a read that is ONLY a name, and not when the
+          // fair's roster already has a vendor sharing its name words.
+          const lookalikes = cardLinkEventId
+            ? rosterLookalikes(
+                { name: card.businessName.value, products: [] },
+                await eventRoster(cardLinkEventId)
+              )
+            : [];
+          if (!cardHasCorroboration(card)) {
+            stage(
+              "card_name_only",
+              `"Add as vendor" was ticked, but the card read gave only a name ("${card.businessName.value}") — no website, email, phone or address to back a new vendor. Retake the card, or approve to create`.slice(
+                0,
+                300
+              )
+            );
+          } else if (lookalikes.length > 0) {
+            stage("card_roster_lookalike", lookalikeReason(card.businessName.value, lookalikes));
+          } else {
+            cardOutcomes.push({
+              kind: "create",
+              photo: r.photo,
+              card,
+              businessName: card.businessName.value,
+            });
+          }
         } else {
           stage(
             "card_unmatched",
@@ -1037,6 +1083,24 @@ export async function runBoothPipeline(
 
   for (const x of staged) {
     const id = x.id;
+    // OPE-1790 — a staged booth whose name is EXACTLY an existing vendor's
+    // (strict dedup, the same match approve runs) shows that vendor, so the
+    // reviewer is not told "no match" for 3Breeze Prints or Kevin Wood Do It.
+    // Display only: approve re-runs strict dedup itself, and card pairing
+    // ignores match_basis "name" (it is not evidence the booth IS that vendor).
+    let nameMatch: { id: string; businessName: string } | null = null;
+    if (
+      id.kind === "booth" &&
+      id.businessName &&
+      x.action === BOOTH_PROPOSED_ACTION &&
+      x.domainMatch?.kind !== "one"
+    ) {
+      try {
+        nameMatch = await findStrictMatch(db as unknown as VendorLinkDb, id.businessName);
+      } catch {
+        nameMatch = null; // a display hint; its failure never blocks the record
+      }
+    }
     await record(x.action, x.photo, {
       // OPE-969 — what the photo IS, and a closed reason vocabulary, so "a
       // booth whose name is unreadable" and "not a booth" never share a label.
@@ -1075,6 +1139,13 @@ export async function runBoothPipeline(
             matched_vendor_name: x.domainMatch.kind === "one" ? x.domainMatch.businessName : null,
             domain_candidates:
               x.domainMatch.kind === "ambiguous" ? x.domainMatch.candidates : undefined,
+          }
+        : {}),
+      ...(nameMatch
+        ? {
+            match_basis: "name",
+            matched_vendor_id: nameMatch.id,
+            matched_vendor_name: nameMatch.businessName,
           }
         : {}),
     });

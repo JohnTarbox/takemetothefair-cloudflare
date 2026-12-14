@@ -657,6 +657,11 @@ export type StageKind =
   | "booth_name_echo"
   /** OPE-1695 — a brand-new vendor with nothing beyond its name to back it. */
   | "booth_new_vendor_uncorroborated"
+  /**
+   * OPE-1790 — a would-create that shares a product or name word with a vendor
+   * already on this fair's roster ("Tree of Life" vs Rapha, Augusta 2026-12-13).
+   */
+  | "booth_new_vendor_roster_lookalike"
   /** OPE-1695 — the existing-vendor name lookup threw; not written unchecked. */
   | "booth_vendor_check_failed"
   /** OPE-1694 — the sign's domain is on more than one vendor; a person picks. */
