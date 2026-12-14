@@ -13,8 +13,10 @@
  * Invariants:
  *   - DEFENSIVE: the whole body is wrapped so a logging failure NEVER throws —
  *     a broken log write must not compound the render failure that triggered it.
- *   - SECURITY: only message / stack / digest / route / method are persisted.
- *     NEVER request bodies, cookies, query strings, or auth headers.
+ *   - SECURITY: only message / stack / digest / route / method / user-agent are
+ *     persisted. NEVER request bodies, cookies, or auth headers. The UA is the
+ *     one header read (OPE-1738): without it a server-render row cannot say
+ *     whether its sender is a current client or a stale tab on an old build.
  */
 import { errorLogs } from "@/lib/db/schema";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
@@ -27,12 +29,27 @@ import { isReadOnlyDb } from "@/lib/test-submission/read-only-db";
 const MAX_MESSAGE_CHARS = 4_000;
 const MAX_STACK_CHARS = 8_000;
 const MAX_DIGEST_CHARS = 256;
+const MAX_USER_AGENT_CHARS = 512;
+
+/** Next passes request headers as a plain record (Node IncomingHttpHeaders shape). */
+type RequestHeaders = Record<string, string | string[] | undefined>;
+
+/**
+ * OPE-1738 — read the request's User-Agent, and only that header. Next's
+ * `onRequestError` hands us `request.headers`; a header value may be an array.
+ */
+export function userAgentFromHeaders(headers: RequestHeaders | undefined): string | null {
+  if (!headers || typeof headers !== "object") return null;
+  const value = headers["user-agent"];
+  const ua = Array.isArray(value) ? value[0] : value;
+  return typeof ua === "string" && ua.length > 0 ? truncate(ua, MAX_USER_AGENT_CHARS) : null;
+}
 
 export interface CaptureServerRenderErrorArgs {
   /** The thrown value from `onRequestError` — usually an Error, but not guaranteed. */
   error: unknown;
-  /** The Next `onRequestError` request descriptor (path + method only are read). */
-  request?: { path?: string; method?: string };
+  /** The Next `onRequestError` request descriptor (path, method and the user-agent header are read). */
+  request?: { path?: string; method?: string; headers?: RequestHeaders };
   /** The Next `onRequestError` context descriptor. */
   context?: { routePath?: string; routerKind?: string; routeType?: string };
 }
@@ -100,6 +117,7 @@ export async function captureServerRenderError(
 
     const route = request?.path ?? context?.routePath ?? null;
     const method = request?.method ?? null;
+    const userAgent = userAgentFromHeaders(request?.headers);
 
     // Always surface to `wrangler tail` regardless of whether the D1 write lands.
     console.error(
@@ -118,6 +136,7 @@ export async function captureServerRenderError(
       digest,
       route,
       method,
+      userAgent,
       // Mirror route into `url` so existing url-based error queries also find it.
       url: route,
       // SECURITY: context holds only routing metadata — no bodies/cookies/headers.
