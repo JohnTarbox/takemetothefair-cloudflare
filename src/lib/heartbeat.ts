@@ -392,38 +392,49 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     // silently stops is the OPE-246 class; a writer of public rows that
     // silently stops is that class on the surface that matters most.
     //
-    // ⚠️ SHIPS DORMANT — `enabled_at = NULL` in migration 0275, deliberately.
+    // OPE-848 — armed as an OWED-WORK probe, not an inter-arrival window.
     //
-    // The emitting population is "submissions whose site publishes a parseable
-    // roster". The crawl that produces it shipped TODAY (OPE-837) and has
-    // produced zero rows, so there is no inter-arrival distribution to size a
-    // window from. Every number I could put here would be an analogy — and a
-    // window chosen by analogy is exactly what produced the wrong 72h figure
-    // on OPE-830. CLAUDE.md explicitly permits a dormant seed for this reason:
-    // a dormant probe never false-fires, whereas a guessed window either cries
-    // wolf and gets muted, or sleeps through a real outage.
+    // It shipped dormant (0275) because no roster had ever been crawled. Measured
+    // in prod on 2026-12-14: 25 `secondary-page-crawl` rows in 81 days, and ONE
+    // with `roster_names > 0` (2026-12-01). One hit is not a distribution. At
+    // that rate a window sized from hit gaps would be months long, so it could
+    // not tell a dead linker from a quiet week. That is the v3.8 failure the
+    // 720h placeholder was standing in for.
     //
-    // ARMING CONDITION — do not skip this, or the probe is coverage-shaped and
-    // covers nothing: once `secondary-page-crawl` has produced enough rows to
-    // measure (a) the fraction of crawls that find a roster and (b) the gaps
-    // between them, set `enabled_at` and replace the placeholder window with
-    // the measured one. Tracked as its own ticket, not left implicit.
+    // So the probe asks the precise question instead. Every crawl that found a
+    // roster, for a submission that resolved to an event, must be followed by a
+    // `roster-vendor-link` row for the same inbound email. `linkRosterBestEffort`
+    // records one on every non-empty path: `ok`, a `skipped` decline
+    // (OPE-1731's untied-page gate), or zero links. Evidence is the OLDEST hit
+    // still owed a link row, so the probe goes red `expectedWindowHours` after
+    // that hit. With nothing owed it reports now, because nothing is late.
     //
-    // The 720h below is NOT a measurement and must not be read as one. It is a
-    // deliberately loose placeholder that only takes effect the day someone
-    // arms the probe, and that person is expected to replace it.
+    // It does NOT cover "the crawl stopped running". `submit-secondary-page-crawl`
+    // (OPE-837) owns that. The link row lands seconds after the crawl (10s on
+    // 12-01), so 6h is pure grace for a slow workflow.
     name: "roster-vendor-link",
     ownerOpe: "OPE-847",
-    label: "submit@ roster → vendor linking (public writes)",
+    label: "submit@ roster → vendor linking (public writes): no crawled roster left unlinked",
     priority: "P1",
-    expectedWindowHours: 720,
-    lastEvidenceAt: (db) =>
-      maxTs(
-        db,
-        workflowRunSteps,
-        workflowRunSteps.recordedAt,
-        eq(workflowRunSteps.stepName, "roster-vendor-link")
-      ),
+    expectedWindowHours: 6,
+    lastEvidenceAt: async (db) => {
+      const [owed] = await db
+        .select({ t: workflowRunSteps.recordedAt })
+        .from(workflowRunSteps)
+        .innerJoin(inboundEmails, eq(inboundEmails.id, workflowRunSteps.inboundEmailId))
+        .where(
+          and(
+            eq(workflowRunSteps.stepName, "secondary-page-crawl"),
+            eq(workflowRunSteps.status, "ok"),
+            sql`CAST(json_extract(${workflowRunSteps.detail}, '$.roster_names') AS INTEGER) > 0`,
+            isNotNull(inboundEmails.resultingEventId),
+            sql`NOT EXISTS (SELECT 1 FROM workflow_run_steps l WHERE l.step_name = 'roster-vendor-link' AND l.inbound_email_id = ${workflowRunSteps.inboundEmailId})`
+          )
+        )
+        .orderBy(workflowRunSteps.recordedAt)
+        .limit(1);
+      return owed ? owed.t : new Date();
+    },
   },
   {
     // OPE-1580 — a person posted a blank vendor form to an event page. DORMANT
