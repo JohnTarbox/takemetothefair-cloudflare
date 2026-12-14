@@ -179,7 +179,7 @@ describe("OPE-975 — every probe's window is pinned", () => {
       // a day is a writer that skipped the repoint. Dormant until the backfill.
       "inbound-follows-duplicate-keeper": 24,
       "extract-context-telemetry": 240,
-      "roster-vendor-link": 720,
+      "roster-vendor-link": 6,
       "submit-secondary-page-crawl": 576,
       "spam-event-triple-detector": 504,
       "entity-write-log-writer": 336,
