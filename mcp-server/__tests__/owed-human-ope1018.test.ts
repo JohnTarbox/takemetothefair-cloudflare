@@ -158,16 +158,32 @@ describe("the operator notice", () => {
     expect(OWED_HUMAN_NOTICE_SOURCE.startsWith("reply:")).toBe(false);
   });
 
+  const VERDICT = {
+    owed: true,
+    threadId: "t-peter",
+    previousSendSource: "reply:manual",
+    previousSendAt: "2026-09-14T16:55:23.000Z",
+    fromAddress: "userelm1@gmail.com",
+    subject: "Re: listing",
+    excerpt: "Yes - please add us to the directory",
+    receivedAt: "2026-09-14T16:59:40.000Z",
+  };
+
+  // OPE-1816 — inbound ad7c2e25: the lane sends no ack, and the notice said one went.
+  it("claims an automatic reply only when one was sent, and names that one", () => {
+    const text = (sent: string | null, suppressed: string | null) =>
+      buildOwedHumanNotice("ad7c2e25", "promoter_onboarding", VERDICT, { sent, suppressed }).text;
+    expect(text("support-ack", null)).toContain("They got an automatic reply (support-ack)");
+    expect(text("support-ack", null)).not.toContain("received nothing");
+    expect(text(null, null)).toContain("received nothing: no automatic reply was sent.");
+    expect(text(null, null)).not.toContain("They got");
+    expect(text(null, "recent-human-reply")).toContain("(suppressed: recent-human-reply)");
+  });
+
   it("names the row, the sender and how to answer", () => {
-    const n = buildOwedHumanNotice("57c3a91d", "claim_request", {
-      owed: true,
-      threadId: "t-peter",
-      previousSendSource: "reply:manual",
-      previousSendAt: "2026-09-14T16:55:23.000Z",
-      fromAddress: "userelm1@gmail.com",
-      subject: "Re: listing",
-      excerpt: "Yes - please add us to the directory",
-      receivedAt: "2026-09-14T16:59:40.000Z",
+    const n = buildOwedHumanNotice("57c3a91d", "claim_request", VERDICT, {
+      sent: null,
+      suppressed: null,
     });
     expect(n.subject).toContain("userelm1@gmail.com");
     expect(n.text).toContain("57c3a91d");
@@ -195,6 +211,14 @@ describe("workflow wiring (source-level: the fix is an ordering and a gate)", ()
       at("const needsAdminDecision =") + 300
     );
     expect(gate).toContain("!isOwedHuman");
+  });
+
+  it("the notice's ack comes from the send step's return value and nowhere else (OPE-1816)", () => {
+    const assigned = SRC.match(/\backSent = [^;]+;/g);
+    expect(assigned).toEqual(["ackSent = sentKind;"]);
+    expect(at("let ackSent: string | null = null;")).toBeLessThan(at('"send-reply"'));
+    expect(at("ackSent = sentKind;")).toBeGreaterThan(at('"send-reply"'));
+    expect(at("ackSent = sentKind;")).toBeLessThan(at('"notify/owed-human"'));
   });
 
   it("mark-done writes the owed-human status, and the notice step sends on its source", () => {
