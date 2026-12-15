@@ -95,7 +95,7 @@ export async function POST(request: NextRequest) {
 
     // Find this user's existing PENDING claim for the entity, else create one.
     const [existing] = await db
-      .select({ id: entityClaims.id })
+      .select({ id: entityClaims.id, method: entityClaims.method })
       .from(entityClaims)
       .where(
         and(
@@ -108,9 +108,18 @@ export async function POST(request: NextRequest) {
       .limit(1);
 
     if (existing) {
+      // OPE-1793 — attach the evidence, but never DOWNGRADE an automatic
+      // method. A signup EMAIL_MATCH (or wizard DOMAIN_MATCH) claim is waiting
+      // for the verification link, and the verify callbacks select ONLY their
+      // own method (`approvePendingEmailMatchClaims`: method = 'EMAIL_MATCH').
+      // Rewriting it to EVIDENCE here made a user who typed into the "verify
+      // another way" box before clicking the link fall out of auto-approval
+      // and wait for a human. Evidence is still recorded for the reviewer.
+      const keepsAutomaticMethod =
+        existing.method === "EMAIL_MATCH" || existing.method === "DOMAIN_MATCH";
       await db
         .update(entityClaims)
-        .set({ evidence, method: "EVIDENCE" })
+        .set(keepsAutomaticMethod ? { evidence } : { evidence, method: "EVIDENCE" })
         .where(eq(entityClaims.id, existing.id));
     } else {
       await db.insert(entityClaims).values({
