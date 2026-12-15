@@ -128,6 +128,7 @@ async function readItems(
     etag: opts.dryRun ? null : feed.httpEtag,
     lastModified: opts.dryRun ? null : feed.httpLastModified,
     fetchImpl: opts.fetchImpl,
+    retryTransient: true,
   });
   if (cond.status === "not_modified") return cond;
   const websub = discoverHub({
@@ -190,9 +191,13 @@ async function readItems(
   };
 }
 
-/** "HTTP 503" → 503; anything else (timeout, parse error) has no status. */
+/**
+ * "HTTP 503" (fetch-feed) or "feed HTTP 503 on page 1" (tec) → 503; anything
+ * else (timeout, parse error) has no status. Until OPE-1809 the tec form did
+ * not match, so every TEC read error was logged with a null http_status.
+ */
 function httpStatusOf(message: string): number | null {
-  const m = /^HTTP (\d{3})\b/.exec(message);
+  const m = /^(?:feed )?HTTP (\d{3})\b/.exec(message);
   return m ? Number(m[1]) : null;
 }
 

@@ -360,7 +360,7 @@ describe("304 Not Modified", () => {
 
 describe("auto-disable after repeated failures", () => {
   it(`${FEED_AUTO_DISABLE_AFTER} consecutive failures switch the feed off and write one fault row`, async () => {
-    w.setRespond(() => new Response("down", { status: 503 }));
+    w.setRespond(() => new Response("down", { status: 503, headers: { "retry-after": "120" } }));
     let t = T0;
     for (let i = 1; i <= FEED_AUTO_DISABLE_AFTER; i++) {
       const s = await pollDueFeeds(w.db as never, {

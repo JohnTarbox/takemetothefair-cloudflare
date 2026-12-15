@@ -16,9 +16,8 @@
  * there, and the read is reported partial so drop detection does not mistake
  * the unread pages for removed events.
  */
-import { guardedFetch } from "@takemetothefair/site-fetch";
 import { parseTecPage, tecEventsUrl, type FeedEvent } from "@takemetothefair/utils/feeds";
-import { FEED_USER_AGENT } from "./fetch-feed.js";
+import { FEED_USER_AGENT, guardedFetchOnceMore } from "./fetch-feed.js";
 
 /** Same 5 MB cap as the calendar read in fetch-feed.ts. */
 const TEC_PAGE_MAX_BYTES = 5 * 1024 * 1024;
@@ -73,7 +72,7 @@ export async function readTecFeed(
   const home = new URL(first);
   let next: string | null = first;
   while (next && pages < maxPages) {
-    const res = await guardedFetch(next, {
+    const res = await guardedFetchOnceMore(next, {
       accept: "application/json",
       headers: { "User-Agent": FEED_USER_AGENT },
       maxBytes: TEC_PAGE_MAX_BYTES,

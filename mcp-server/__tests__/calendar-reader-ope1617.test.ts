@@ -827,7 +827,7 @@ describe("ingest through the OPE-1613 pipeline", () => {
     expect(nextReadDelayMs(6, 2)).toBe(24 * 3_600_000);
     expect(nextReadDelayMs(6, 10)).toBe(7 * 86_400_000);
     const feedId = await registerIcal();
-    respond = () => new Response("down", { status: 503 });
+    respond = () => new Response("down", { status: 503, headers: { "retry-after": "120" } });
     const r = await ingest(feedId);
     expect(r.isError).toBe(true);
     const feed = one<{

@@ -16,9 +16,14 @@
  * fetches them.
  *
  * ── Detector sources (read 2026-11-26) ────────────────────────────────────
- *   feed-fetch-failed       promoter_feed_reads.outcome = 'error' (OPE-1626). The
- *                           read log keeps the newest FEED_READ_LOG_KEEP (200) rows
- *                           per feed, so a very old week can undercount.
+ *   feed-fetch-failed       promoter_feed_reads.outcome = 'error' (OPE-1626), but only
+ *                           once the feed has been failing, with no good read in
+ *                           between, for FEED_FETCH_FAILED_MIN_HOURS (OPE-1809). A
+ *                           blip that recovers by the next read is reported as
+ *                           `not_counted_window` and never moves the family toward
+ *                           its file threshold. The read log keeps the newest
+ *                           FEED_READ_LOG_KEEP (200) rows per feed, so a very old
+ *                           week can undercount.
  *   feed-format-drift       feed_health_flags.check_name = 'format_drift' (OPE-1633),
  *                           counted when the flag OPENS (first_seen_at).
  *   feed-false-drop         feed_item_labels.label = 'false_drop' (OPE-1634 analyst).
@@ -42,12 +47,26 @@ type Db = DrizzleD1Database<typeof schema>;
 const DAY_MS = 86_400_000;
 const WEEK_MS = 7 * DAY_MS;
 
+/**
+ * OPE-1809 — how long a feed must have been failing, with no good read in
+ * between, before its read errors count as a fault. Measured on 2026-12-15: the
+ * family reached its threshold of 3 on three origin 5xx blips, each a single
+ * failure with a good read right before and right after it.
+ *
+ * Elapsed time, not "the 2nd error in a row": a ping or an operator's re-read
+ * can hit one outage several times within minutes. 3h is below the first
+ * backoff of every poll interval from 2h up, and at the 1h minimum (errors at
+ * 0, 2, 6, 14, 30h) three errors still count. So a broken feed always reaches
+ * FEED_FAULT_FILE_THRESHOLD by the time the reader switches it off (5 failures).
+ */
+export const FEED_FETCH_FAILED_MIN_HOURS = 3;
+
 export const FEED_FAULT_FAMILIES = [
   {
     id: "feed-fetch-failed",
     title: "Feed fetch failed",
     owner: "developer-claude-code",
-    detector: "promoter_feed_reads WHERE outcome = 'error', at started_at",
+    detector: `promoter_feed_reads WHERE outcome = 'error' and the feed had been failing for ${FEED_FETCH_FAILED_MIN_HOURS}h+ with no good read in between, at started_at; isolated errors are in not_counted_window`,
   },
   {
     id: "feed-format-drift",
@@ -103,6 +122,8 @@ export interface FeedFaultEvent {
   at: Date;
   feedId: string | null;
   ref: string;
+  /** OPE-1809 — false = seen but not a fault (an isolated read error). Absent = counted. */
+  counted?: boolean;
 }
 
 export interface FeedFaultFamilyReport {
@@ -112,6 +133,8 @@ export interface FeedFaultFamilyReport {
   detector: string;
   /** Occurrences in the last `window_days`. */
   count_window: number;
+  /** OPE-1809 — seen in the window but not counted: isolated read errors that recovered. */
+  not_counted_window: number;
   /** Occurrences per UTC week (Monday start), oldest first, `weeks` entries. */
   weekly: Array<{ week_start: string; count: number }>;
   feeds_affected: number;
@@ -154,7 +177,8 @@ export function buildFeedFaultFamilies(
   const weekStarts = Array.from({ length: weeks }, (_, i) => thisWeek - (weeks - 1 - i) * WEEK_MS);
 
   const families = FEED_FAULT_FAMILIES.map((f): FeedFaultFamilyReport => {
-    const mine = events.filter((e) => e.family === f.id && e.at.getTime() <= nowMs);
+    const seen = events.filter((e) => e.family === f.id && e.at.getTime() <= nowMs);
+    const mine = seen.filter((e) => e.counted !== false);
     const weekly = weekStarts.map((ws) => ({
       week_start: iso(ws).slice(0, 10),
       count: mine.filter((e) => weekStartUtc(e.at.getTime()) === ws).length,
@@ -166,6 +190,8 @@ export function buildFeedFaultFamilies(
       owner_lane: f.owner,
       detector: f.detector,
       count_window: mine.filter((e) => e.at.getTime() >= windowStart).length,
+      not_counted_window: seen.filter((e) => e.counted === false && e.at.getTime() >= windowStart)
+        .length,
       weekly,
       feeds_affected: new Set(mine.map((e) => e.feedId).filter(Boolean)).size,
       first_seen_at: times.length ? iso(Math.min(...times)) : null,
@@ -203,6 +229,8 @@ interface Row {
   at: number;
   feed_id: string | null;
   ref: string;
+  /** 0 / 1; only the fetch-failed detector selects it. */
+  counted?: number;
 }
 
 /**
@@ -218,8 +246,22 @@ export async function loadFeedFaultEvents(db: Db, since: Date): Promise<FeedFaul
     WHERE a.action IN ('feed_item.approve', 'feed_item.approve_as_occurrence')
       AND json_extract(a.payload_json, '$.event_id') IS NOT NULL`;
   const queries = [
-    sql`SELECT 'feed-fetch-failed' AS family, started_at AS at, feed_id, id AS ref
-      FROM promoter_feed_reads WHERE outcome = 'error' AND started_at >= ${s}`,
+    // `run` numbers the stretches between good reads, so the first error in a
+    // run is when that feed started failing. 'skipped' rows are not reads. The
+    // since-filter is outside, so a run that began before it keeps its start.
+    sql`SELECT 'feed-fetch-failed' AS family, started_at AS at, feed_id, id AS ref,
+        started_at - failing_since >= ${FEED_FETCH_FAILED_MIN_HOURS * 3600} AS counted
+      FROM (
+        SELECT id, feed_id, started_at, outcome,
+          MIN(CASE WHEN outcome = 'error' THEN started_at END)
+            OVER (PARTITION BY feed_id, run) AS failing_since
+        FROM (
+          SELECT id, feed_id, started_at, outcome,
+            SUM(outcome <> 'error') OVER (PARTITION BY feed_id ORDER BY started_at, id) AS run
+          FROM promoter_feed_reads WHERE outcome IN ('ok', 'not_modified', 'error')
+        )
+      )
+      WHERE outcome = 'error' AND started_at >= ${s}`,
     sql`SELECT 'feed-format-drift' AS family, first_seen_at AS at, feed_id, id AS ref
       FROM feed_health_flags WHERE check_name = 'format_drift' AND first_seen_at >= ${s}`,
     sql`SELECT CASE label WHEN 'false_drop' THEN 'feed-false-drop'
@@ -247,6 +289,7 @@ export async function loadFeedFaultEvents(db: Db, since: Date): Promise<FeedFaul
         at: new Date(Number(r.at) * 1000),
         feedId: r.feed_id ?? null,
         ref: String(r.ref),
+        ...(r.counted == null ? {} : { counted: Number(r.counted) === 1 }),
       });
     }
   }
@@ -353,7 +396,9 @@ export function feedRetroSection(
   );
   for (const f of faults.families) {
     L.push(
-      `- ${f.id}: ${f.count_window} [${f.weekly.map((w) => w.count).join(" ")}] · owner ${f.owner_lane}`
+      `- ${f.id}: ${f.count_window} [${f.weekly.map((w) => w.count).join(" ")}] · owner ${f.owner_lane}${
+        f.not_counted_window ? ` · ${f.not_counted_window} isolated, not counted` : ""
+      }`
     );
   }
   if (!faults.top) {
