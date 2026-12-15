@@ -9,6 +9,7 @@ import { vendorLinkIsPublicallyVisible } from "@takemetothefair/db-schema";
 import {
   EVENT_VENDOR_STATUS,
   PUBLIC_VENDOR_STATUSES,
+  PUBLIC_DISPLAY_VENDOR_STATUSES,
   PAYMENT_STATUS,
   type EventVendorStatus,
   type PaymentStatus,
@@ -51,6 +52,30 @@ export function isPubliclyVisibleVendorLink() {
   return and(isPublicVendorStatus(), vendorLinkIsPublicallyVisible());
 }
 
+/**
+ * OPE-1805 — the ROSTER boundary: isPubliclyVisibleVendorLink() widened to
+ * include TENTATIVE links. Use it ONLY where every row it returns is rendered
+ * with its status, so a tentative exhibitor shows its "Tentative" marker: the
+ * event page lineup, the event's all-vendors list, and the vendor page's
+ * event list. Counts, facets, exports and schema.org keep
+ * isPubliclyVisibleVendorLink(), which means "confirmed".
+ */
+export function isPublicDisplayVendorLink() {
+  return and(
+    inArray(eventVendors.status, [...PUBLIC_DISPLAY_VENDOR_STATUSES]),
+    vendorLinkIsPublicallyVisible()
+  );
+}
+
+/** OPE-1805 — true for a link shown publicly as expected but unconfirmed. */
+export function isTentativeVendorLink(status: string | null | undefined): boolean {
+  return status === EVENT_VENDOR_STATUS.TENTATIVE;
+}
+
+/** OPE-1805 — the one-line explanation rendered beside tentative exhibitors. */
+export const TENTATIVE_VENDOR_NOTE =
+  "Tentative: listed by the organizer but not yet confirmed for this year.";
+
 // ---------------------------------------------------------------------------
 // State-machine transitions
 // ---------------------------------------------------------------------------
@@ -59,12 +84,14 @@ export const VALID_TRANSITIONS: Record<EventVendorStatus, EventVendorStatus[]> =
   [EVENT_VENDOR_STATUS.INVITED]: [
     EVENT_VENDOR_STATUS.INTERESTED,
     EVENT_VENDOR_STATUS.APPLIED,
+    EVENT_VENDOR_STATUS.TENTATIVE,
     EVENT_VENDOR_STATUS.REJECTED,
     EVENT_VENDOR_STATUS.WITHDRAWN,
     EVENT_VENDOR_STATUS.CANCELLED,
   ],
   [EVENT_VENDOR_STATUS.INTERESTED]: [
     EVENT_VENDOR_STATUS.APPLIED,
+    EVENT_VENDOR_STATUS.TENTATIVE,
     EVENT_VENDOR_STATUS.WITHDRAWN,
     EVENT_VENDOR_STATUS.CANCELLED,
   ],
@@ -92,6 +119,12 @@ export const VALID_TRANSITIONS: Record<EventVendorStatus, EventVendorStatus[]> =
   [EVENT_VENDOR_STATUS.REJECTED]: [EVENT_VENDOR_STATUS.APPLIED, EVENT_VENDOR_STATUS.INVITED],
   [EVENT_VENDOR_STATUS.WITHDRAWN]: [EVENT_VENDOR_STATUS.APPLIED, EVENT_VENDOR_STATUS.INTERESTED],
   [EVENT_VENDOR_STATUS.CANCELLED]: [EVENT_VENDOR_STATUS.INVITED],
+  [EVENT_VENDOR_STATUS.TENTATIVE]: [
+    EVENT_VENDOR_STATUS.CONFIRMED,
+    EVENT_VENDOR_STATUS.APPROVED,
+    EVENT_VENDOR_STATUS.WITHDRAWN,
+    EVENT_VENDOR_STATUS.CANCELLED,
+  ],
 };
 
 /** Returns true when transitioning from `from` to `to` is allowed. */
@@ -114,6 +147,7 @@ export const STATUS_LABELS: Record<EventVendorStatus, string> = {
   [EVENT_VENDOR_STATUS.REJECTED]: "Rejected",
   [EVENT_VENDOR_STATUS.WITHDRAWN]: "Withdrawn",
   [EVENT_VENDOR_STATUS.CANCELLED]: "Cancelled",
+  [EVENT_VENDOR_STATUS.TENTATIVE]: "Tentative",
 };
 
 export const STATUS_BADGE_VARIANTS: Record<
@@ -129,6 +163,7 @@ export const STATUS_BADGE_VARIANTS: Record<
   [EVENT_VENDOR_STATUS.REJECTED]: "danger",
   [EVENT_VENDOR_STATUS.WITHDRAWN]: "default",
   [EVENT_VENDOR_STATUS.CANCELLED]: "danger",
+  [EVENT_VENDOR_STATUS.TENTATIVE]: "info",
 };
 
 export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {

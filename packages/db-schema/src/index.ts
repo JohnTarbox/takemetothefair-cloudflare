@@ -1989,6 +1989,9 @@ export const eventVendors = sqliteTable(
         "REJECTED",
         "WITHDRAWN",
         "CANCELLED",
+        // OPE-1805 — shown publicly with a "Tentative" marker. A TS-only enum
+        // (SQLite has no CHECK on this column), so no migration.
+        "TENTATIVE",
       ],
     })
       .default("APPLIED")

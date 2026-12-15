@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getCloudflareDb } from "@/lib/cloudflare";
 import { events, eventVendors, vendors } from "@/lib/db/schema";
 import { eq, and, inArray, isNull } from "drizzle-orm";
-import { isPubliclyVisibleVendorLink } from "@/lib/vendor-status";
+import { isPublicDisplayVendorLink, isTentativeVendorLink } from "@/lib/vendor-status";
 import { isPublicEventStatus } from "@/lib/event-status";
 import { logError } from "@/lib/logger";
 import { unsafeSlug } from "@/lib/utils";
@@ -47,20 +47,31 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
         aliasOfVendorId: vendors.aliasOfVendorId,
         displayOverridePermitted: vendors.displayOverridePermitted,
         displayMode: vendors.displayMode,
+        // OPE-1805 — the client marks TENTATIVE rows.
+        linkStatus: eventVendors.status,
       })
       .from(eventVendors)
       .leftJoin(vendors, eq(eventVendors.vendorId, vendors.id))
       .where(
         and(
           eq(eventVendors.eventId, event.id),
-          isPubliclyVisibleVendorLink(),
+          // OPE-1805 — roster boundary: confirmed + TENTATIVE (marked).
+          isPublicDisplayVendorLink(),
           // OPE-1396 (API6) — same filter the event page applies
           // (event-detail-data.ts); a deleted vendor's page is 301/410.
           isNull(vendors.deletedAt)
         )
       );
 
-    const liveVendors = vendorResults.filter((v): v is typeof v & { id: string } => v.id !== null);
+    // OPE-1805 — confirmed links first, so when one vendor (or two offices of
+    // one brand) holds both a confirmed and a tentative link, the dedupe
+    // below keeps the confirmed one.
+    const liveVendors = vendorResults
+      .filter((v): v is typeof v & { id: string } => v.id !== null)
+      .sort(
+        (a, b) =>
+          Number(isTentativeVendorLink(a.linkStatus)) - Number(isTentativeVendorLink(b.linkStatus))
+      );
 
     // EH2 brand_parent collapse — load brand/operator parents and resolve each
     // vendor's public display target. brand_parent offices (LeafFilter) surface
@@ -122,6 +133,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
           description: v.description,
           verified: v.verified,
           products: parseProducts(v.products),
+          tentative: isTentativeVendorLink(v.linkStatus),
         };
       }),
       (v) => v.slug
@@ -145,12 +157,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ slug
     // localeCompare with sensitivity:"base" gives the case-insensitive ordering
     // `COLLATE NOCASE` would have, and additionally sorts accented names where a
     // byte comparison would strand them after "Z".
-    resolved.sort((a, b) =>
-      (a.displayName ?? a.businessName ?? "").localeCompare(
-        b.displayName ?? b.businessName ?? "",
-        "en",
-        { sensitivity: "base" }
-      )
+    //
+    // OPE-1805 — tentative exhibitors sort after confirmed ones, each half
+    // alphabetical.
+    resolved.sort(
+      (a, b) =>
+        Number(a.tentative) - Number(b.tentative) ||
+        (a.displayName ?? a.businessName ?? "").localeCompare(
+          b.displayName ?? b.businessName ?? "",
+          "en",
+          { sensitivity: "base" }
+        )
     );
 
     return NextResponse.json({

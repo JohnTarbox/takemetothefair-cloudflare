@@ -544,6 +544,9 @@ const ACTIVE_VENDOR_STATUSES = [
   "WAITLISTED",
   "APPROVED",
   "CONFIRMED",
+  // OPE-1805 — a tentative link is shown on a public event page, so it is
+  // active participation for the purge guard.
+  "TENTATIVE",
 ] as const;
 
 // DELETE — dual auth (admin session OR X-Internal-Key) via withAuthorized, so

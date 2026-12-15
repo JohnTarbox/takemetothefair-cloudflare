@@ -28,7 +28,7 @@ import {
 import { unsafeSlug } from "@/lib/utils";
 import { eventJoinProjection } from "@/lib/db/event-join-projection";
 import { isPublicEventStatus } from "@/lib/event-status";
-import { isPubliclyVisibleVendorLink } from "@/lib/vendor-status";
+import { isPublicDisplayVendorLink } from "@/lib/vendor-status";
 import { resolveEventVendorTarget } from "@/lib/event-vendor-display";
 import { logError } from "@/lib/logger";
 import { buildEventTitle, buildEventMetaDescription } from "@/lib/seo-utils";
@@ -107,7 +107,10 @@ async function getEventOnce(slug: string) {
       .where(
         and(
           eq(eventVendors.eventId, eventData.events.id),
-          isPubliclyVisibleVendorLink(),
+          // OPE-1805 — the roster boundary, which includes TENTATIVE links.
+          // Every row carries its `status`; page.tsx marks tentative ones and
+          // keeps them out of JSON-LD and the confirmed count.
+          isPublicDisplayVendorLink(),
           isNull(vendors.deletedAt)
         )
       )

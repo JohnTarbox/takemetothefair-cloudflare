@@ -46,7 +46,9 @@ const ADMIN_SURFACES = ["src/lib/analytics-overview/catalog.ts"];
 describe("OPE-316 — hidden participation never renders publicly", () => {
   it.each(PUBLIC_SURFACES)("%s filters on link visibility", (file) => {
     const src = read(file);
-    expect(src).toContain("isPubliclyVisibleVendorLink");
+    // OPE-1805 — the roster surfaces use isPublicDisplayVendorLink (confirmed +
+    // TENTATIVE). It carries the same visibility half; pinned below.
+    expect(src).toMatch(/\bisPubliclyVisibleVendorLink\b|\bisPublicDisplayVendorLink\b/);
     // The status-only predicate must not survive on a public surface — that's
     // exactly the shape of the leak: right-looking filter, wrong question.
     expect(src).not.toMatch(/\bisPublicVendorStatus\s*\(/);
@@ -76,6 +78,32 @@ describe("OPE-316 — hidden participation never renders publicly", () => {
 
     const shared = read("packages/db-schema/src/vendor-link-visibility.ts");
     expect(shared).toContain("eventVendors.publicVisible");
+  });
+
+  it("OPE-1805 — the roster predicate also requires visibility", () => {
+    const src = read("src/lib/vendor-status.ts");
+    const fn = src.slice(src.indexOf("export function isPublicDisplayVendorLink"));
+    expect(fn.slice(0, fn.indexOf("\n}\n"))).toMatch(/vendorLinkIsPublicallyVisible\s*\(/);
+  });
+
+  it("OPE-1805 — only roster renderers widen to TENTATIVE; counts/facets stay confirmed", () => {
+    // loader → the file that renders its rows (where the marker must be).
+    const ROSTER = new Map([
+      ["src/app/events/[slug]/event-detail-data.ts", "src/app/events/[slug]/page.tsx"],
+      ["src/app/vendors/[slug]/page.tsx", "src/app/vendors/[slug]/page.tsx"],
+      ["src/app/api/events/[slug]/vendors/route.ts", "src/app/api/events/[slug]/vendors/route.ts"],
+      ["src/lib/vendors/vendor-events.ts", "src/lib/vendors/vendor-events.ts"],
+    ]);
+    let examined = 0;
+    for (const file of PUBLIC_SURFACES) {
+      examined++;
+      const src = read(file);
+      const renderer = ROSTER.get(file);
+      if (renderer) expect(read(renderer), renderer).toContain("isTentativeVendorLink");
+      else expect(src, file).not.toContain("isPublicDisplayVendorLink");
+    }
+    expect(examined).toBe(PUBLIC_SURFACES.length);
+    expect(ROSTER.size).toBe(4);
   });
 
   it("the MCP public reader applies the same visibility half", () => {

@@ -19,7 +19,13 @@ interface Vendor {
   description: string | null;
   verified: boolean;
   products: string[];
+  /** OPE-1805 — listed by the organizer, not yet confirmed for this edition. */
+  tentative?: boolean;
 }
+
+// Kept in sync with TENTATIVE_VENDOR_NOTE in src/lib/vendor-status.ts (that
+// module imports server-only Drizzle code, so this client page can't import it).
+const TENTATIVE_NOTE = "Tentative: listed by the organizer but not yet confirmed for this year.";
 
 interface EventInfo {
   id: string;
@@ -95,15 +101,19 @@ export default function EventVendorsPage() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
-      {eventInfo && vendors.length > 0 && (
+      {eventInfo && vendors.some((v) => !v.tentative) && (
         <ItemListSchema
           name={`Vendors at ${eventInfo.name}`}
           description={`Vendors participating in ${eventInfo.name}`}
-          items={vendors.map((vendor) => ({
-            name: vendor.displayName ?? vendor.businessName,
-            url: `https://meetmeatthefair.com/vendors/${vendor.slug}`,
-            image: vendor.logoUrl,
-          }))}
+          // OPE-1805 — tentative exhibitors are shown, but never asserted
+          // as participants in structured data.
+          items={vendors
+            .filter((vendor) => !vendor.tentative)
+            .map((vendor) => ({
+              name: vendor.displayName ?? vendor.businessName,
+              url: `https://meetmeatthefair.com/vendors/${vendor.slug}`,
+              image: vendor.logoUrl,
+            }))}
         />
       )}
       {/* Header */}
@@ -121,6 +131,9 @@ export default function EventVendorsPage() {
         <p className="mt-2 text-muted-foreground">
           {vendors.length} vendor{vendors.length !== 1 ? "s" : ""} participating
         </p>
+        {vendors.some((v) => v.tentative) && (
+          <p className="mt-1 text-sm text-muted-foreground">{TENTATIVE_NOTE}</p>
+        )}
       </div>
 
       {/* Filters */}
@@ -210,6 +223,7 @@ export default function EventVendorsPage() {
                         {vendor.verified && (
                           <CheckCircle className="w-4 h-4 text-royal flex-shrink-0" />
                         )}
+                        {vendor.tentative && <Badge variant="info">Tentative</Badge>}
                       </div>
                       {vendor.vendorType && (
                         <Badge variant="default" className="mt-1">
@@ -268,6 +282,7 @@ export default function EventVendorsPage() {
                         {vendor.displayName ?? vendor.businessName}
                       </h3>
                       {vendor.verified && <CheckCircle className="w-4 h-4 text-royal" />}
+                      {vendor.tentative && <Badge variant="info">Tentative</Badge>}
                       {vendor.vendorType && <Badge variant="default">{vendor.vendorType}</Badge>}
                     </div>
                     {vendor.description && (
