@@ -8,6 +8,10 @@ import { vendors, promoters } from "@/lib/db/schema";
 import { unsafeSlug, decodeHtmlEntities } from "@/lib/utils";
 import { Card, CardContent } from "@/components/ui/card";
 import { ClaimEvidenceForm } from "@/components/claim/ClaimEvidenceForm";
+import Link from "next/link";
+import { Button } from "@/components/ui/button";
+import { auth } from "@/lib/auth";
+import { userAlreadyOwnsEntity } from "@/lib/claims/already-owns";
 
 // This is a post-signup, logged-in-user surface — keep it out of the index.
 export const metadata: Metadata = {
@@ -22,22 +26,25 @@ interface Props {
 
 type EntityType = "VENDOR" | "PROMOTER";
 
-async function lookup(type: EntityType, slug: string): Promise<string | null> {
+async function lookup(
+  type: EntityType,
+  slug: string
+): Promise<{ id: string; name: string } | null> {
   const db = getCloudflareDb();
   if (type === "VENDOR") {
     const [row] = await db
-      .select({ name: vendors.businessName })
+      .select({ id: vendors.id, name: vendors.businessName })
       .from(vendors)
       .where(eq(vendors.slug, unsafeSlug(slug)))
       .limit(1);
-    return row?.name ?? null;
+    return row ?? null;
   }
   const [row] = await db
-    .select({ name: promoters.companyName })
+    .select({ id: promoters.id, name: promoters.companyName })
     .from(promoters)
     .where(eq(promoters.slug, unsafeSlug(slug)))
     .limit(1);
-  return row?.name ?? null;
+  return row ?? null;
 }
 
 export default async function ClaimVerifyPage({ params, searchParams }: Props) {
@@ -53,11 +60,39 @@ export default async function ClaimVerifyPage({ params, searchParams }: Props) {
   }
   const entityType: EntityType = normalized === "vendor" ? "VENDOR" : "PROMOTER";
 
-  const rawName = await lookup(entityType, slug);
-  if (rawName === null) {
+  const entity = await lookup(entityType, slug);
+  if (entity === null) {
     notFound();
   }
-  const entityName = decodeHtmlEntities(rawName);
+  const entityName = decodeHtmlEntities(entity.name);
+
+  // OPE-1792 — this page is where the CAMalot duplicate came from: it was left
+  // open under "Almost there — verify your email", the verification link
+  // approved the claim in another tab, and the evidence form here then filed a
+  // second claim. An owner (on load or reload) sees "already yours" instead of
+  // the form; the evidence route refuses the stale-tab case server-side.
+  const session = await auth();
+  const owned = session?.user?.id
+    ? await userAlreadyOwnsEntity(getCloudflareDb(), entityType, entity.id, session.user.id)
+    : false;
+  if (owned) {
+    return (
+      <div className="mx-auto max-w-2xl px-4 sm:px-6 py-12">
+        <Card>
+          <CardContent className="p-6 space-y-4">
+            <h1 className="text-2xl font-bold text-foreground">This listing is already yours</h1>
+            <p className="text-muted-foreground">
+              You already manage <strong>{entityName}</strong>, so there&apos;s nothing more to
+              verify.
+            </p>
+            <Link href={entityType === "VENDOR" ? "/vendor/profile" : "/promoter/events"}>
+              <Button size="sm">Manage your listing</Button>
+            </Link>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="mx-auto max-w-2xl px-4 sm:px-6 py-12">

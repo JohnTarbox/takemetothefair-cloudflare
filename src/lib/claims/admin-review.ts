@@ -42,6 +42,7 @@ import { enqueueEmail } from "@/lib/queues/producers";
 import { claimDecisionTemplate } from "@/lib/email/templates";
 import { getSiteUrl } from "@/lib/email/send";
 import { insertClaimApprovedNotification } from "@/lib/claims/notify-approved";
+import { userAlreadyOwnsEntity } from "@/lib/claims/already-owns";
 
 /** OPE-318 — PERFORMER joins the reviewable set. Widening this type is the
  *  point of the change: the queue filter below is what decides whether a claim
@@ -65,6 +66,12 @@ export interface ReviewableClaim {
   createdAt: Date | null;
   /** How many entity_claims rows exist for this (entityType, entityId). */
   attemptCount: number;
+  /**
+   * OPE-1792 — the claimant already owns this entity (`user_id` = claimant and
+   * `claimed` = 1), so this row is a duplicate of a claim that already
+   * succeeded. Rejecting it sends no email.
+   */
+  claimantAlreadyOwns: boolean;
 }
 
 export interface ApproveResult {
@@ -91,6 +98,15 @@ export interface RejectResult {
   claimantUserId?: string;
   claimantEmail?: string | null;
   rejectReason?: string;
+  /**
+   * OPE-1792 — whether a rejection email was queued. FALSE when the claimant
+   * already owns the entity: the rejected row is a duplicate of a claim that
+   * already succeeded, and "your claim was rejected" would tell an owner they
+   * lost a listing they hold.
+   */
+  claimantNotified?: boolean;
+  /** OPE-1792 — true when the claimant already owns the entity (duplicate claim). */
+  claimantAlreadyOwns?: boolean;
 }
 
 // D1 caps a statement at 100 bound parameters; chunk any id IN(...) under it.
@@ -99,6 +115,13 @@ function chunk<T>(arr: T[]): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < arr.length; i += CHUNK) out.push(arr.slice(i, i + CHUNK));
   return out;
+}
+
+interface OwnedEntityRow {
+  name: string;
+  slug: string;
+  userId: string | null;
+  claimed: boolean;
 }
 
 /**
@@ -142,36 +165,52 @@ export async function listReviewableClaims(db: Database): Promise<ReviewableClai
   ];
   const userIds = [...new Set(claims.map((c) => c.claimantUserId))];
 
-  const vendorById = new Map<string, { name: string; slug: string }>();
+  const vendorById = new Map<string, OwnedEntityRow>();
   for (const ids of chunk(vendorIds)) {
     if (ids.length === 0) continue;
     const rows = await db
-      .select({ id: vendors.id, name: vendors.businessName, slug: vendors.slug })
+      .select({
+        id: vendors.id,
+        name: vendors.businessName,
+        slug: vendors.slug,
+        userId: vendors.userId,
+        claimed: vendors.claimed,
+      })
       .from(vendors)
       .where(inArray(vendors.id, ids));
-    for (const r of rows) vendorById.set(r.id, { name: r.name, slug: r.slug as unknown as string });
+    for (const r of rows) vendorById.set(r.id, { ...r, slug: r.slug as unknown as string });
   }
 
-  const promoterById = new Map<string, { name: string; slug: string }>();
+  const promoterById = new Map<string, OwnedEntityRow>();
   for (const ids of chunk(promoterIds)) {
     if (ids.length === 0) continue;
     const rows = await db
-      .select({ id: promoters.id, name: promoters.companyName, slug: promoters.slug })
+      .select({
+        id: promoters.id,
+        name: promoters.companyName,
+        slug: promoters.slug,
+        userId: promoters.userId,
+        claimed: promoters.claimed,
+      })
       .from(promoters)
       .where(inArray(promoters.id, ids));
-    for (const r of rows)
-      promoterById.set(r.id, { name: r.name, slug: r.slug as unknown as string });
+    for (const r of rows) promoterById.set(r.id, { ...r, slug: r.slug as unknown as string });
   }
 
-  const performerById = new Map<string, { name: string; slug: string }>();
+  const performerById = new Map<string, OwnedEntityRow>();
   for (const ids of chunk(performerIds)) {
     if (ids.length === 0) continue;
     const rows = await db
-      .select({ id: performers.id, name: performers.name, slug: performers.slug })
+      .select({
+        id: performers.id,
+        name: performers.name,
+        slug: performers.slug,
+        userId: performers.userId,
+        claimed: performers.claimed,
+      })
       .from(performers)
       .where(inArray(performers.id, ids));
-    for (const r of rows)
-      performerById.set(r.id, { name: r.name, slug: r.slug as unknown as string });
+    for (const r of rows) performerById.set(r.id, { ...r, slug: r.slug as unknown as string });
   }
 
   const userById = new Map<string, { email: string; name: string | null }>();
@@ -224,6 +263,7 @@ export async function listReviewableClaims(db: Database): Promise<ReviewableClai
       evidence: c.evidence,
       createdAt: c.createdAt,
       attemptCount: attemptCounts.get(`${entityType}:${c.entityId}`) ?? 1,
+      claimantAlreadyOwns: Boolean(entity?.claimed && entity.userId === c.claimantUserId),
     };
   });
 }
@@ -529,6 +569,16 @@ export async function rejectClaim(
   }
   const entityType = claim.entityType;
 
+  // OPE-1792 — read BEFORE the write: is the claimant already the owner? Then
+  // this row is a duplicate of a claim that already succeeded, and the decision
+  // is "closed as duplicate", not news to send the owner.
+  const claimantAlreadyOwns = await userAlreadyOwnsEntity(
+    db,
+    entityType,
+    claim.entityId,
+    claim.userId
+  );
+
   // Mark REJECTED. Ownership untouched.
   await db
     .update(entityClaims)
@@ -545,7 +595,12 @@ export async function rejectClaim(
     actorUserId,
     targetType: entityType.toLowerCase(),
     targetId: claim.entityId,
-    payloadJson: JSON.stringify({ via: "admin/claims", claimId, reason }),
+    payloadJson: JSON.stringify({
+      via: "admin/claims",
+      claimId,
+      reason,
+      ...(claimantAlreadyOwns ? { claimantAlreadyOwns: true, emailSuppressed: true } : {}),
+    }),
     createdAt: now,
   });
 
@@ -553,14 +608,17 @@ export async function rejectClaim(
   const entityName = entity ? decodeHtmlEntities(entity.name) : null;
   const claimantEmail = await lookupClaimantEmail(db, claim.userId);
 
-  await sendDecisionEmailBestEffort({
-    to: claimantEmail,
-    entityName,
-    decision: "rejected",
-    reason,
-    entityType,
-    entitySlug: entity?.slug ?? null,
-  });
+  const claimantNotified = !claimantAlreadyOwns && Boolean(claimantEmail);
+  if (claimantNotified) {
+    await sendDecisionEmailBestEffort({
+      to: claimantEmail,
+      entityName,
+      decision: "rejected",
+      reason,
+      entityType,
+      entitySlug: entity?.slug ?? null,
+    });
+  }
 
   return {
     ok: true,
@@ -570,5 +628,7 @@ export async function rejectClaim(
     claimantUserId: claim.userId,
     claimantEmail,
     rejectReason: reason,
+    claimantNotified,
+    claimantAlreadyOwns,
   };
 }

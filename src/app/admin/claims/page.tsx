@@ -179,6 +179,14 @@ export default async function AdminClaimsPage() {
                           >
                             {c.status}
                           </span>
+                          {c.claimantAlreadyOwns && (
+                            <span
+                              className="ml-1 inline-block px-2 py-0.5 rounded text-[10px] font-medium border border-sage-300 bg-sage-50 text-sage-700"
+                              title="The claimant already owns this listing — a duplicate claim. Rejecting it sends no email (OPE-1792)."
+                            >
+                              ALREADY OWNER
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-xs text-muted-foreground max-w-[220px]">
                           {c.evidence ? (

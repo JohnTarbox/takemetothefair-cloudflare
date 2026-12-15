@@ -9,6 +9,7 @@ import { unsafeSlug } from "@/lib/utils";
 import { parseGaClientId } from "@/lib/ga4-measurement-protocol";
 import { trackClaimVerificationAttemptedServer } from "@/lib/analytics/claim-funnel";
 import { logError } from "@/lib/logger";
+import { userAlreadyOwnsEntity } from "@/lib/claims/already-owns";
 
 /**
  * "Verify another way" evidence intake — OPE-59.
@@ -75,6 +76,19 @@ export async function POST(request: NextRequest) {
     }
     if (!entityId) {
       return NextResponse.json({ error: "Listing not found" }, { status: 404 });
+    }
+
+    // OPE-1792 — an owner never files a claim. Without this, a stale evidence
+    // form (e.g. the /claim/verify tab left open while the user clicked the
+    // verification link that auto-approved them) found no PENDING row below and
+    // inserted a fresh PENDING EVIDENCE claim, which an operator then rejected —
+    // emailing the owner a "claim rejected" notice. 409, not 200: nothing was
+    // recorded, and the form shows "already yours" from `alreadyYours`.
+    if (await userAlreadyOwnsEntity(db, entityType, entityId, userId)) {
+      return NextResponse.json(
+        { error: "This listing is already yours.", alreadyYours: true },
+        { status: 409 }
+      );
     }
 
     const now = new Date();
