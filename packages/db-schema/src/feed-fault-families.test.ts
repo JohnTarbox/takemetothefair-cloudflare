@@ -72,6 +72,20 @@ describe("buildFeedFaultFamilies", () => {
     expect(FEED_FAULT_FILE_THRESHOLD).toBe(3);
   });
 
+  it("OPE-1809: a not-counted occurrence shows beside the count and never makes the family top", () => {
+    const r = buildFeedFaultFamilies(
+      ["2026-11-20", "2026-11-21", "2026-11-22"].map((d) => ({
+        ...ev("feed-fetch-failed", `${d}T00:00:00Z`),
+        counted: false,
+      })),
+      { now: NOW }
+    );
+    const f = r.families.find((x) => x.id === "feed-fetch-failed")!;
+    expect(f).toMatchObject({ count_window: 0, not_counted_window: 3, first_seen_at: null });
+    expect(r.occurrences_examined).toBe(3);
+    expect(r.top).toBeNull();
+  });
+
   it("ignores an occurrence stamped after now", () => {
     const r = buildFeedFaultFamilies([ev("feed-false-drop", "2026-11-27T00:00:00Z")], { now: NOW });
     expect(r.top).toBeNull();
