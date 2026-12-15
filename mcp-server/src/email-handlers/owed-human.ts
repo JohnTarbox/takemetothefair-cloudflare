@@ -149,18 +149,18 @@ export function buildOwedHumanNotice(
   messageRowId: string,
   intent: string | null,
   v: OwedHumanVerdict,
-  opts: { ackSuppressed?: string | null } = {}
+  /** OPE-1816 — the reply kind the send step really sent, or null. Required, so a
+   *  caller cannot leave the notice to assume one went. */
+  ack: { sent: string | null; suppressed: string | null }
 ): { subject: string; text: string; html: string } {
   const who = v.fromAddress ?? "(no sender)";
   const subject = `[MMATF] ${who} answered your email — waiting on you`;
   const lines = [
     `${who} replied on a thread where the last thing we sent was written by a person` +
       ` (${v.previousSendSource ?? "?"} at ${v.previousSendAt ?? "?"}).`,
-    // OPE-1163 — the ack is now withheld when a person here replied recently,
-    // so this line must not claim it went.
-    opts.ackSuppressed
-      ? `No automatic ack was sent (suppressed: ${opts.ackSuppressed}). This notice is the only thing that has happened.`
-      : `They got the automatic "it has gone to the person you've been corresponding with" ack. Nobody else has seen it.`,
+    ack.sent
+      ? `They got an automatic reply (${ack.sent}). No person has answered them yet.`
+      : `They have received nothing: no automatic reply was sent${ack.suppressed ? ` (suppressed: ${ack.suppressed})` : ""}. This notice is the only thing that has happened.`,
     ``,
     `Subject: ${v.subject ?? "(no subject)"}`,
     `Received: ${v.receivedAt ?? "?"}`,

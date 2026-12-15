@@ -325,7 +325,7 @@ describe("workflow wiring", () => {
 
   it("the operator notice is told when the ack was withheld", () => {
     expect(wf).toMatch(
-      /buildOwedHumanNotice\(messageRowId, intent, verdict, \{\s*ackSuppressed: threadAckSuppressed,/
+      /buildOwedHumanNotice\(messageRowId, intent, verdict, \{\s*sent: ackSent,\s*suppressed: threadAckSuppressed,/
     );
   });
 });

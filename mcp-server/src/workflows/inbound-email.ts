@@ -1553,6 +1553,9 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       );
     }
 
+    // OPE-1816 — set only from what the send step returned, so the operator notice
+    // never reports an ack that was withheld, held, failed or never chosen.
+    let ackSent: string | null = null;
     if (result.replyKind !== null && !result.suppressReply) {
       // OPE-453 — `let`, not `const`: the invariant guard immediately before the
       // send may downgrade `no-url` to `unfetchable-url` when parsed_url is set.
@@ -1949,6 +1952,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             return replyKind;
           }
         );
+        if (typeof sentKind === "string") ackSent = sentKind;
         if (typeof sentKind === "string" && sentKind !== result.replyKind) {
           result = { ...result, replyKind: sentKind };
         }
@@ -2310,7 +2314,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
               return;
             }
             const notice = buildOwedHumanNotice(messageRowId, intent, verdict, {
-              ackSuppressed: threadAckSuppressed,
+              sent: ackSent,
+              suppressed: threadAckSuppressed,
             });
             await sendEmailJob(this.env.EMAIL_JOBS, this.env.DB, {
               to,
