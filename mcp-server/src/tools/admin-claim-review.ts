@@ -244,7 +244,7 @@ export function registerClaimReviewTools(
   // ── reject_claim ───────────────────────────────────────────────────────
   server.tool(
     "reject_claim",
-    "Reject a PENDING/DISPUTED vendor or promoter claim by claim_id (OPE-67). Marks the claim REJECTED (decidedAt/decidedBy) and writes an admin_actions audit row with the reason. Ownership is NEVER touched. Mirrors src/lib/claims/admin-review.ts. Admin only.",
+    "Reject a PENDING/DISPUTED vendor or promoter claim by claim_id (OPE-67). Marks the claim REJECTED (decidedAt/decidedBy) and writes an admin_actions audit row with the reason. Ownership is NEVER touched. Emails the claimant a rejection notice UNLESS the claimant already owns the listing (a duplicate of a claim that already succeeded — OPE-1792): then no email is sent, claimantNotified is null and claimantAlreadyOwns is true. Mirrors src/lib/claims/admin-review.ts. Admin only.",
     {
       claim_id: z.string().min(1).describe("entity_claims.id to reject."),
       reason: z
@@ -269,7 +269,11 @@ export function registerClaimReviewTools(
             entityType: data.entityType,
             entityId: data.entitySlug,
             rejectReason: reason,
-            claimantNotified: data.claimantEmail ?? null,
+            // OPE-1792 — the main app skips the rejection email when the
+            // claimant already owns the listing (a duplicate of a claim that
+            // succeeded). Report the address only when an email was queued.
+            claimantNotified: data.claimantNotified === false ? null : (data.claimantEmail ?? null),
+            claimantAlreadyOwns: data.claimantAlreadyOwns === true,
           }),
         ],
       };

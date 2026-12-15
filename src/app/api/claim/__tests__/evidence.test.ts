@@ -20,6 +20,8 @@ const SCHEMA_SQL = `
     user_id TEXT NOT NULL,
     business_name TEXT NOT NULL,
     slug TEXT NOT NULL,
+    -- OPE-1792 — the route now refuses a claim from the listing's owner.
+    claimed INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER
   );
   CREATE TABLE promoters (
@@ -27,6 +29,7 @@ const SCHEMA_SQL = `
     user_id TEXT,
     company_name TEXT NOT NULL,
     slug TEXT NOT NULL,
+    claimed INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER
   );
   CREATE TABLE entity_claims (
