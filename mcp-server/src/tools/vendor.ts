@@ -492,7 +492,7 @@ export function registerVendorTools(
 
       await db
         .update(eventVendors)
-        .set({ status: "WITHDRAWN" })
+        .set({ status: "WITHDRAWN", updatedAt: new Date() }) // OPE-1807
         .where(eq(eventVendors.id, application[0].id));
 
       return {

@@ -299,6 +299,9 @@ export function registerPromoterTools(server: McpServer, db: Db, auth: AuthConte
           };
         }
         updates.status = params.status;
+        // OPE-1807 — decision time, read by the app's promoter-stats.ts. Status
+        // changes only: stamping other edits would fake a slow response.
+        updates.updatedAt = new Date();
         result.previousStatus = record.status;
         result.newStatus = params.status;
       }

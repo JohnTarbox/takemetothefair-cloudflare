@@ -4092,6 +4092,9 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
         }
 
         updates.status = params.status;
+        // OPE-1807 — decision time, read by the app's promoter-stats.ts. Status
+        // changes only: stamping other edits would fake a slow response.
+        updates.updatedAt = new Date();
         result.previousStatus = record.status;
         result.newStatus = params.status;
       }

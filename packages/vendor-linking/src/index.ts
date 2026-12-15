@@ -1127,6 +1127,9 @@ export async function createOrLinkVendor(
         };
       }
       updates.status = status;
+      // OPE-1807 — decision time, read by the app's promoter-stats.ts. Status
+      // changes only: a booth or payment edit is not a decision.
+      updates.updatedAt = new Date();
       statusChanged = true;
     }
     // Only update payment/participation when EXPLICITLY provided and different,
