@@ -286,6 +286,7 @@ export function registerVendorTools(
           "REJECTED",
           "WITHDRAWN",
           "CANCELLED",
+          "TENTATIVE", // OPE-1805
         ])
         .optional()
         .describe("Filter by application status"),
@@ -475,6 +476,7 @@ export function registerVendorTools(
         "WAITLISTED",
         "INTERESTED",
         "INVITED",
+        "TENTATIVE", // OPE-1805 — TENTATIVE → WITHDRAWN is a valid transition
       ];
       if (!withdrawable.includes(application[0].status)) {
         return {
@@ -607,6 +609,7 @@ export function registerVendorTools(
         "WAITLISTED",
         "APPROVED",
         "CONFIRMED",
+        "TENTATIVE", // OPE-1805 — shown publicly as expected at that event
       ]);
 
       const eStart = checkStart.getTime();

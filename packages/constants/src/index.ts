@@ -535,6 +535,11 @@ export const EVENT_VENDOR_STATUS = {
   REJECTED: "REJECTED",
   WITHDRAWN: "WITHDRAWN",
   CANCELLED: "CANCELLED",
+  // OPE-1805 — "expected, not yet confirmed": the organizer lists the business
+  // for this edition (often last year's roster carried forward), but nobody has
+  // confirmed it. Shown publicly WITH a "Tentative" marker; never counted as
+  // confirmed. See PUBLIC_DISPLAY_VENDOR_STATUSES.
+  TENTATIVE: "TENTATIVE",
 } as const;
 export type EventVendorStatus = (typeof EVENT_VENDOR_STATUS)[keyof typeof EVENT_VENDOR_STATUS];
 
@@ -543,10 +548,26 @@ export const EVENT_VENDOR_STATUS_VALUES = Object.values(
   EVENT_VENDOR_STATUS
 ) as readonly EventVendorStatus[];
 
-/** Statuses visible to the public (vendor list on event pages). */
+/**
+ * CONFIRMED participation: the statuses that assert, as fact, that the vendor
+ * will be at the event. Counts, stats, exports, JSON-LD and IndexNow triggers
+ * read this list. It deliberately does NOT include TENTATIVE (OPE-1805).
+ */
 export const PUBLIC_VENDOR_STATUSES = [
   EVENT_VENDOR_STATUS.APPROVED,
   EVENT_VENDOR_STATUS.CONFIRMED,
+] as const;
+
+/**
+ * OPE-1805 — what the public ROSTER renders: confirmed participation plus
+ * TENTATIVE, which renders with a visible "Tentative" marker. Only the roster
+ * renderers (event page lineup, the event's all-vendors list, the vendor
+ * page's event list) read this; anything that means "confirmed" keeps
+ * PUBLIC_VENDOR_STATUSES so a tentative link never silently counts as one.
+ */
+export const PUBLIC_DISPLAY_VENDOR_STATUSES = [
+  ...PUBLIC_VENDOR_STATUSES,
+  EVENT_VENDOR_STATUS.TENTATIVE,
 ] as const;
 
 // ── Payment statuses (orthogonal to application status) ───────────
@@ -991,8 +1012,8 @@ export type PublicAccess = (typeof PUBLIC_ACCESS)[number];
 // drift between the two write paths.
 
 export const VENDOR_STATUS_TRANSITIONS: Record<EventVendorStatus, EventVendorStatus[]> = {
-  INVITED: ["INTERESTED", "APPLIED", "REJECTED", "WITHDRAWN", "CANCELLED"],
-  INTERESTED: ["APPLIED", "WITHDRAWN", "CANCELLED"],
+  INVITED: ["INTERESTED", "APPLIED", "TENTATIVE", "REJECTED", "WITHDRAWN", "CANCELLED"],
+  INTERESTED: ["APPLIED", "TENTATIVE", "WITHDRAWN", "CANCELLED"],
   APPLIED: ["WAITLISTED", "APPROVED", "CONFIRMED", "REJECTED", "WITHDRAWN"],
   WAITLISTED: ["APPROVED", "CONFIRMED", "REJECTED", "WITHDRAWN", "CANCELLED"],
   APPROVED: ["CONFIRMED", "REJECTED", "WITHDRAWN", "CANCELLED"],
@@ -1000,6 +1021,8 @@ export const VENDOR_STATUS_TRANSITIONS: Record<EventVendorStatus, EventVendorSta
   REJECTED: ["APPLIED", "INVITED"],
   WITHDRAWN: ["APPLIED", "INTERESTED"],
   CANCELLED: ["INVITED"],
+  // OPE-1805 — an expected exhibitor is confirmed, or drops off the list.
+  TENTATIVE: ["CONFIRMED", "APPROVED", "WITHDRAWN", "CANCELLED"],
 };
 
 // ── OPE-35 promoter-enrichment rails ──────────────────────────────

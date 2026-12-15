@@ -68,15 +68,19 @@ export function VendorEventsClient({
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
-      {vendor && events.length > 0 && (
+      {/* OPE-1805 — tentative events are shown (marked) but never asserted
+          in structured data. */}
+      {vendor && events.some((e) => !e.tentative) && (
         <ItemListSchema
           name={`${vendor.displayName ?? vendor.businessName}'s Events`}
           description={`Events featuring ${vendor.displayName ?? vendor.businessName}`}
-          items={events.map((event) => ({
-            name: event.name,
-            url: `https://meetmeatthefair.com/events/${event.slug}`,
-            image: event.imageUrl,
-          }))}
+          items={events
+            .filter((event) => !event.tentative)
+            .map((event) => ({
+              name: event.name,
+              url: `https://meetmeatthefair.com/events/${event.slug}`,
+              image: event.imageUrl,
+            }))}
         />
       )}
       {/* Header */}
@@ -183,6 +187,7 @@ export function VendorEventsClient({
                   </div>
                   <CardContent className="p-4">
                     <h3 className="font-semibold text-foreground line-clamp-2">{event.name}</h3>
+                    {event.tentative && <Badge variant="info">Tentative</Badge>}
                     <div className="mt-2 space-y-1 text-sm text-muted-foreground">
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-1">
@@ -247,6 +252,7 @@ export function VendorEventsClient({
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2">
                         <h3 className="font-semibold text-foreground">{event.name}</h3>
+                        {event.tentative && <Badge variant="info">Tentative</Badge>}
                         {isPast && <Badge variant="default">Past</Badge>}
                       </div>
                       <div className="mt-1 flex items-center gap-4 text-sm text-muted-foreground">

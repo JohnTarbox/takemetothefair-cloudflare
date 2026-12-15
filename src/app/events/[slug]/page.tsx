@@ -49,7 +49,11 @@ import {
 } from "@/lib/db/schema";
 import { eq, and, ne, desc } from "drizzle-orm";
 import { dedupeByResolvedSlug } from "@/lib/event-vendor-display";
-import { STATUS_BADGE_VARIANTS } from "@/lib/vendor-status";
+import {
+  STATUS_BADGE_VARIANTS,
+  TENTATIVE_VENDOR_NOTE,
+  isTentativeVendorLink,
+} from "@/lib/vendor-status";
 import type { EventVendorStatus } from "@/lib/constants";
 import { isPublicEventStatus } from "@/lib/event-status";
 import { upcomingEndPredicate } from "@/lib/event-dates";
@@ -536,7 +540,13 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
     vendorInfo && !vendorInfo.existingApplication && event.promoterId
       ? await getPromoterResponseStats(event.promoterId)
       : null;
-  const confirmedVendorsCount = event.eventVendors.length;
+  // OPE-1805 — the roster includes TENTATIVE links (shown, marked). Anything
+  // that asserts participation as fact — the confirmed count and the
+  // schema.org performer/sponsor arrays — reads the confirmed subset only.
+  const confirmedEventVendors = event.eventVendors.filter(
+    (ev) => !isTentativeVendorLink(ev.status)
+  );
+  const confirmedVendorsCount = confirmedEventVendors.length;
   // Compute distance from vendor home base to venue
   const vendorDistance =
     vendorInfo?.vendor.latitude &&
@@ -723,7 +733,7 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
           previousStartDate={event.previousStartDate}
           previousEndDate={event.previousEndDate}
           eventDays={event.eventDays}
-          vendors={dedupeByResolvedSlug(event.eventVendors, (ev) => ev.displayTarget.slug)
+          vendors={dedupeByResolvedSlug(confirmedEventVendors, (ev) => ev.displayTarget.slug)
             .slice(0, 10)
             .map((ev) => ({
               // EH2 — structured-data name/url use the resolved display target
@@ -1144,8 +1154,20 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
                   ev.participationType === "SPONSOR_ONLY" ||
                   ev.participationType === "SPONSOR_AND_EXHIBITOR";
 
-                const exhibitors = event.eventVendors.filter(isExhib);
-                const sponsors = event.eventVendors.filter(isSponsor);
+                // OPE-1805 — tentative links sort after confirmed ones. The
+                // sort is stable, so each half keeps the query's alphabetical
+                // order.
+                const confirmedFirst = [...event.eventVendors].sort(
+                  (a, b) =>
+                    Number(isTentativeVendorLink(a.status)) -
+                    Number(isTentativeVendorLink(b.status))
+                );
+                const exhibitors = confirmedFirst.filter(isExhib);
+                const sponsors = confirmedFirst.filter(isSponsor);
+                const hasTentative = confirmedFirst.some((ev) => isTentativeVendorLink(ev.status));
+                const tentativeNote = hasTentative ? (
+                  <p className="mb-4 text-sm text-muted-foreground">{TENTATIVE_VENDOR_NOTE}</p>
+                ) : null;
 
                 const exhibitorGroups = groupVendorsByDay(exhibitors, event.eventDays);
                 const sponsorGroups = groupVendorsByDay(sponsors, event.eventDays);
@@ -1188,6 +1210,9 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-amber-light text-amber-bg-fg">
                             Sponsor
                           </span>
+                        )}
+                        {isTentativeVendorLink(ev.status) && (
+                          <Badge variant="info">Tentative</Badge>
                         )}
                       </p>
                       {ev.vendor.vendorType && (
@@ -1252,6 +1277,8 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
                           </div>
                         </CardHeader>
                         <CardContent>
+                          {exhibitors.some((ev) => isTentativeVendorLink(ev.status)) &&
+                            tentativeNote}
                           {exhibitorGroups.length === 1 && exhibitorGroups[0].heading === "" ? (
                             // Pre-K18 / single-day path -- render flat, exactly as before.
                             renderGroupBody(
@@ -1296,6 +1323,7 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
                           </h2>
                         </CardHeader>
                         <CardContent>
+                          {sponsors.some((ev) => isTentativeVendorLink(ev.status)) && tentativeNote}
                           {sponsorGroups.length === 1 && sponsorGroups[0].heading === "" ? (
                             renderGroupBody(sponsorGroups[0], () => false, 8)
                           ) : (

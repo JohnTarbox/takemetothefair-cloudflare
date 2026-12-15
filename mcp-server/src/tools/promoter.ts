@@ -130,6 +130,7 @@ export function registerPromoterTools(server: McpServer, db: Db, auth: AuthConte
           "REJECTED",
           "WITHDRAWN",
           "CANCELLED",
+          "TENTATIVE", // OPE-1805
         ])
         .optional()
         .describe("Filter by application status"),

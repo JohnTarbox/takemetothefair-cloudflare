@@ -43,7 +43,12 @@ import { DegradedPanel } from "@/components/layout/degraded-panel";
 import { VendorGallery, type GalleryImage } from "@/components/vendors/VendorGallery";
 import { VendorContactForm } from "@/components/vendors/VendorContactForm";
 import { VendorMonogramLogo } from "@/components/vendors/VendorMonogramLogo";
-import { isPubliclyVisibleVendorLink } from "@/lib/vendor-status";
+import {
+  isPublicDisplayVendorLink,
+  isPubliclyVisibleVendorLink,
+  isTentativeVendorLink,
+  TENTATIVE_VENDOR_NOTE,
+} from "@/lib/vendor-status";
 import { parseVendorSocialLinks } from "@/lib/vendor-social";
 import { isVendorIndexable } from "@/lib/vendor-quality";
 import { parseJsonArray } from "@/types";
@@ -247,7 +252,9 @@ async function getVendorOnce(slug: string) {
       .leftJoin(events, eq(eventVendors.eventId, events.id))
       .leftJoin(venues, eq(events.venueId, venues.id))
       .leftJoin(eventDays, eq(eventVendors.eventDayId, eventDays.id))
-      .where(and(eq(eventVendors.vendorId, vendor.vendors.id), isPubliclyVisibleVendorLink()))
+      // OPE-1805 — roster boundary: confirmed + TENTATIVE. A tentative event
+      // renders with a "Tentative" marker (see `tentative` below).
+      .where(and(eq(eventVendors.vendorId, vendor.vendors.id), isPublicDisplayVendorLink()))
       .orderBy(asc(events.startDate));
 
     // Aggregate by event.id: collapse multiple (event, vendor) links
@@ -268,6 +275,9 @@ async function getVendorOnce(slug: string) {
       occurrenceDates: string[];
       /** True when ANY link for this (event, vendor) is series-wide. */
       hasSeriesWide: boolean;
+      /** OPE-1805 — true only when EVERY link for this (event, vendor) is
+       *  TENTATIVE; one confirmed link makes the event confirmed. */
+      tentative: boolean;
     }
     const byEventId = new Map<string, VendorEventEntry>();
     for (const row of eventVendorResults) {
@@ -275,6 +285,7 @@ async function getVendorOnce(slug: string) {
       const eid = row.events.id;
       const existing = byEventId.get(eid);
       if (existing) {
+        if (!isTentativeVendorLink(row.event_vendors.status)) existing.tentative = false;
         if (row.event_vendors.eventDayId == null) {
           existing.hasSeriesWide = true;
         } else if (row.eventDayDate && !existing.occurrenceDates.includes(row.eventDayDate)) {
@@ -287,6 +298,7 @@ async function getVendorOnce(slug: string) {
           event_vendors: row.event_vendors,
           occurrenceDates: !isSeriesWide && row.eventDayDate ? [row.eventDayDate] : [],
           hasSeriesWide: isSeriesWide,
+          tentative: isTentativeVendorLink(row.event_vendors.status),
         });
       }
     }
@@ -296,6 +308,7 @@ async function getVendorOnce(slug: string) {
         event: e.event,
         occurrenceDates: [...e.occurrenceDates].sort((a, b) => a.localeCompare(b)),
         hasSeriesWide: e.hasSeriesWide,
+        tentative: e.tentative,
       }))
       .sort((a, b) => {
         const aTime = a.event.startDate ? new Date(a.event.startDate).getTime() : 0;
@@ -333,20 +346,24 @@ async function getVendorOnce(slug: string) {
           editionMode: s.editionMode,
         });
     }
+    // OPE-1805 — "Shows by year" asserts the vendor returned that year, so a
+    // tentative edition does not count toward it.
     const seriesShows = groupVendorShows(
-      vendorEvents.map((ve) => {
-        const ref = ve.event.seriesId ? seriesRefById.get(ve.event.seriesId) : undefined;
-        return {
-          seriesId: ve.event.seriesId ?? null,
-          seriesSlug: ref?.canonicalSlug ?? null,
-          seriesName: ref?.name ?? null,
-          editionMode: ref?.editionMode ?? null,
-          editionKey: ve.event.editionKey ?? null,
-          eventSlug: ve.event.slug,
-          eventName: ve.event.name,
-          startDate: ve.event.startDate ?? null,
-        };
-      })
+      vendorEvents
+        .filter((ve) => !ve.tentative)
+        .map((ve) => {
+          const ref = ve.event.seriesId ? seriesRefById.get(ve.event.seriesId) : undefined;
+          return {
+            seriesId: ve.event.seriesId ?? null,
+            seriesSlug: ref?.canonicalSlug ?? null,
+            seriesName: ref?.name ?? null,
+            editionMode: ref?.editionMode ?? null,
+            editionKey: ve.event.editionKey ?? null,
+            eventSlug: ve.event.slug,
+            eventName: ve.event.name,
+            startDate: ve.event.startDate ?? null,
+          };
+        })
     ).series.filter((s) => s.years.length > 1);
 
     // Status-agnostic counts for the §6.6 SEO predicate. Mirrors the SQL
@@ -1406,11 +1423,20 @@ export default async function VendorDetailPage({ params }: Props) {
                             <Calendar className="w-6 h-6" />
                           </Link>
                           <div className="flex-1">
-                            <Link href={`/events/${event.slug}`}>
+                            <Link
+                              href={`/events/${event.slug}`}
+                              className="inline-flex items-center gap-2"
+                            >
                               <h3 className="font-medium text-foreground hover:text-navy">
                                 {event.name}
                               </h3>
+                              {ve.tentative && <Badge variant="info">Tentative</Badge>}
                             </Link>
+                            {ve.tentative && (
+                              <p className="text-xs text-muted-foreground">
+                                {TENTATIVE_VENDOR_NOTE}
+                              </p>
+                            )}
                             <div className="flex items-center gap-2 text-sm text-muted-foreground">
                               <span>{formatDateRange(event.startDate, event.endDate)}</span>
                               <AddToCalendar
@@ -1478,7 +1504,7 @@ export default async function VendorDetailPage({ params }: Props) {
                   )}
                 </div>
                 <div className="space-y-3">
-                  {pastEvents.slice(0, 5).map(({ event }) => (
+                  {pastEvents.slice(0, 5).map(({ event, tentative }) => (
                     <Link key={event.id} href={`/events/${event.slug}`}>
                       <Card className="hover:shadow-md transition-shadow opacity-75">
                         <CardContent className="p-4 flex items-center gap-4">
@@ -1486,7 +1512,10 @@ export default async function VendorDetailPage({ params }: Props) {
                             <Calendar className="w-6 h-6" />
                           </div>
                           <div className="flex-1">
-                            <h3 className="font-medium text-foreground">{event.name}</h3>
+                            <h3 className="font-medium text-foreground inline-flex items-center gap-2">
+                              {event.name}
+                              {tentative && <Badge variant="info">Tentative</Badge>}
+                            </h3>
                             <p className="text-sm text-muted-foreground">
                               {formatDateRange(event.startDate, event.endDate)}
                             </p>

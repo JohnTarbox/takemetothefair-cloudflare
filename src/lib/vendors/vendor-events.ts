@@ -7,7 +7,7 @@ import type { DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "@/lib/db/schema";
 import { vendors, eventVendors, events, venues } from "@/lib/db/schema";
 import { eq, and, asc } from "drizzle-orm";
-import { isPubliclyVisibleVendorLink } from "@/lib/vendor-status";
+import { isPublicDisplayVendorLink, isTentativeVendorLink } from "@/lib/vendor-status";
 import { isPublicEventStatus } from "@/lib/event-status";
 import { unsafeSlug } from "@/lib/utils";
 
@@ -31,6 +31,8 @@ export interface VendorEventItem {
     zip: string | null;
     timezone: string;
   };
+  /** OPE-1805 — the organizer lists this vendor, but it is not yet confirmed. */
+  tentative: boolean;
 }
 
 export interface VendorEventsData {
@@ -62,9 +64,7 @@ const iso = (d: Date | string | null | undefined): string =>
  * vendor page); the SSR page can only `notFound()`.
  */
 export type VendorEventsLookup =
-  | { kind: "ok"; data: VendorEventsData }
-  | { kind: "gone" }
-  | { kind: "missing" };
+  { kind: "ok"; data: VendorEventsData } | { kind: "gone" } | { kind: "missing" };
 
 /** The vendor + its public events, or null if the vendor doesn't exist or is soft-deleted. */
 export async function getVendorEventsData(db: Db, slug: string): Promise<VendorEventsData | null> {
@@ -105,6 +105,7 @@ export async function lookupVendorEvents(db: Db, slug: string): Promise<VendorEv
       venueAddress: venues.address,
       venueZip: venues.zip,
       venueTimezone: venues.timezone,
+      linkStatus: eventVendors.status,
     })
     .from(eventVendors)
     .leftJoin(events, eq(eventVendors.eventId, events.id))
@@ -112,7 +113,8 @@ export async function lookupVendorEvents(db: Db, slug: string): Promise<VendorEv
     .where(
       and(
         eq(eventVendors.vendorId, vendor.id),
-        isPubliclyVisibleVendorLink(),
+        // OPE-1805 — confirmed + TENTATIVE; each row carries `tentative`.
+        isPublicDisplayVendorLink(),
         isPublicEventStatus()
       )
     )
@@ -137,6 +139,7 @@ export async function lookupVendorEvents(db: Db, slug: string): Promise<VendorEv
         zip: e.venueZip ?? null,
         timezone: e.venueTimezone || "America/New_York",
       },
+      tentative: isTentativeVendorLink(e.linkStatus),
     }));
 
   return {
