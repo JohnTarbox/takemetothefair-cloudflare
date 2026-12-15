@@ -229,6 +229,7 @@ import { detectForwardedMachineNotification } from "../email-handlers/forwarded-
 import { recordWorkflowStep } from "../workflow-run-log.js";
 import { classifyIntent } from "../intent-classifier.js";
 import { senderTextOfReply } from "../email-handlers/claim-ask.js";
+import { keepInVendorLane } from "../inbound/vendor-conversation.js";
 import {
   ACK_AFTER_CLASSIFIER_FAILURE,
   CLASSIFIER_UNAVAILABLE_FAULT,
@@ -2379,7 +2380,11 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       classify: (attempt) =>
         step.do(`classify-retry/attempt-${attempt}`, stepOpts, async () => {
           const [row] = await getDb(this.env.DB)
-            .select({ subject: inboundEmails.subject, bodyText: inboundEmails.bodyText })
+            .select({
+              subject: inboundEmails.subject,
+              bodyText: inboundEmails.bodyText,
+              receivedAt: inboundEmails.receivedAt,
+            })
             .from(inboundEmails)
             .where(eq(inboundEmails.id, messageRowId))
             .limit(1);
@@ -2406,7 +2411,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
               attempts: 0,
             };
           }
-          return classifyIntent(this.env.AI, {
+          const senderText = params.isReplyToOurThread ? senderTextOfReply(body) : body;
+          const verdict = await classifyIntent(this.env.AI, {
             toAddress: params.toAddress,
             fromAddress: params.fromAddress,
             senderTrustTier: params.senderTrustTier,
@@ -2414,8 +2420,16 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             attachmentCount: params.attachmentCount,
             attachmentTypes: params.attachmentTypes,
             subject: row?.subject ?? "",
-            bodyText: params.isReplyToOurThread ? senderTextOfReply(body) : body,
+            bodyText: senderText,
           });
+          // OPE-1812 — the same guard the entrypoint applies to a first-time verdict.
+          const intents = await keepInVendorLane(getDb(this.env.DB), verdict.intents, {
+            isReply: params.isReplyToOurThread,
+            senderText,
+            fromAddress: params.fromAddress,
+            before: row?.receivedAt ?? new Date(),
+          });
+          return { ...verdict, intents };
         }),
       onAttempt: (attempt, route) =>
         step.do(`classify-retry/record-${attempt}`, stepOpts, async () => {

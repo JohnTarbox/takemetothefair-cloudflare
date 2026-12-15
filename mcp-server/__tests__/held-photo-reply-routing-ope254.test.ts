@@ -155,7 +155,7 @@ describe("computeRouting consults it first (source-level)", () => {
   it("the held-photo check runs before the trusted fast-path and before the classifier", () => {
     const body = SRC.slice(bodyAt);
     const held = body.indexOf("await heldPhotoReplyRouting(env.DB,");
-    const fastpath = body.indexOf("const replyChainHeader = isReplyToOurThread(");
+    const fastpath = body.indexOf("const replyChainHeader = isReplyInOurConversation(");
     const classifier = body.indexOf("classifyIntent(");
     expect(held).toBeGreaterThan(-1);
     expect(fastpath).toBeGreaterThan(-1);

@@ -91,7 +91,8 @@ import {
   shouldRecoverSpamRow,
   type TripleResult,
 } from "./email-handlers/spam-event-triple.js";
-import { hasMultiIntentOrSpecialSignal, isReplyToOurThread } from "./intent-fastpath.js";
+import { hasMultiIntentOrSpecialSignal } from "./intent-fastpath.js";
+import { isReplyInOurConversation, keepInVendorLane } from "./inbound/vendor-conversation.js";
 import { isDenylistedHost } from "./url-denylist.js";
 import { resolveSenderIdentity } from "./inbound/resolve-sender-identity.js";
 import { decideSolicitationHold } from "./email-handlers/solicitation-hold.js";
@@ -550,7 +551,21 @@ export async function handleInboundEmail(
     //     gauntlet (one got a support-ack through a classifier timeout). The
     //     trust lookup is hoisted here and reused by the trusted fast-path below.
     const senderTrust = await lookupSenderTrust(env.DB, fromAddr);
-    const solicitation = decideSolicitationHold({ senderTrust, subject, fromAddr });
+    const solicitation = decideSolicitationHold({
+      senderTrust,
+      subject,
+      fromAddr,
+      bodyText,
+      // OPE-1812 — the body rule never holds an answer to our mail or a list issue.
+      expected:
+        isListAddress ||
+        isReplyInOurConversation({
+          inReplyTo: parsed.inReplyTo ?? null,
+          references: parsed.references ?? null,
+          subject,
+          bodyText,
+        }),
+    });
     if (solicitation) {
       try {
         await insertAuditNoopRow(getDb(env.DB), {
@@ -562,7 +577,7 @@ export async function handleInboundEmail(
             routingSource: `solicitation:${solicitation.kind}`,
             // A pattern hold is reviewable in case the shape ever catches a
             // real organizer; an explicit block is the operator's own decision.
-            flagged: solicitation.kind === "list-broker" ? 1 : 0,
+            flagged: solicitation.kind === "blocked-sender" ? 0 : 1,
           },
         });
       } catch (err) {
@@ -1218,10 +1233,12 @@ export async function handleInboundEmail(
                     toAddress: toAddr,
                     fromAddress: fromAddr,
                     senderTrustTier: senderTrust,
-                    isReplyToOurThread: isReplyToOurThread(
-                      parsed.inReplyTo ?? null,
-                      parsed.references ?? null
-                    ),
+                    isReplyToOurThread: isReplyInOurConversation({
+                      inReplyTo: parsed.inReplyTo ?? null,
+                      references: parsed.references ?? null,
+                      subject,
+                      bodyText,
+                    }),
                     attachmentCount,
                     attachmentTypes: effectiveAttachments
                       .map((a) => a.mimeType || "")
@@ -2208,7 +2225,9 @@ async function computeRouting(args: {
   });
   if (heldPhotoReply) return heldPhotoReply;
 
-  const replyChainHeader = isReplyToOurThread(inReplyTo, references);
+  // OPE-1812 — some clients drop the reply headers; our quoted message still
+  // shows it is a reply, and it must not reach the classifier as their words.
+  const replyChainHeader = isReplyInOurConversation({ inReplyTo, references, subject, bodyText });
   // OPE-1369 — only an aligned DMARC pass honours the (spoofable) trusted From.
   // "partial"/"unknown" used to fail open here; they now take the classifier.
   if (senderTrust === "trusted" && emailAuth === "pass" && env.AI) {
@@ -2294,7 +2313,26 @@ async function computeRouting(args: {
   // SIBLING is dropped: a message that is solely a claim is left to the model.
   const claimCheck = dropInferredClaimSibling(rawResult.intents, classifierBody);
   const droppedInferredClaim = claimCheck.dropped;
-  const result = droppedInferredClaim ? { ...rawResult, intents: claimCheck.intents } : rawResult;
+  // OPE-1812 — a reply in a vendor's conversation is not an organizer asking to
+  // be listed. A failed lookup leaves the classifier's verdict as it was.
+  let intents = claimCheck.intents;
+  try {
+    intents = await keepInVendorLane(getDb(env.DB), intents, {
+      isReply: replyChainHeader,
+      senderText: classifierBody,
+      fromAddress: fromAddr,
+      before: new Date(),
+    });
+  } catch (err) {
+    await logError(env.DB, {
+      source: SOURCE,
+      message: "vendor-conversation lookup failed; classifier verdict kept",
+      error: err,
+      sessionId,
+      context: { from: maskEmail(fromAddr) },
+    });
+  }
+  const result = intents === rawResult.intents ? rawResult : { ...rawResult, intents };
   if (droppedInferredClaim) {
     await logError(env.DB, {
       level: "info",

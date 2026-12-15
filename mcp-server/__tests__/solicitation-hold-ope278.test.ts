@@ -106,7 +106,7 @@ describe("OPE-278 — the operator block", () => {
 
 describe("OPE-278 — wiring", () => {
   const handler = read("src/email-handler.ts");
-  const hold = handler.indexOf("decideSolicitationHold({ senderTrust, subject, fromAddr })");
+  const hold = handler.indexOf("const solicitation = decideSolicitationHold({");
 
   it("the hold runs before the rate limit, the classifier and the workflow", () => {
     expect(hold).toBeGreaterThan(-1);

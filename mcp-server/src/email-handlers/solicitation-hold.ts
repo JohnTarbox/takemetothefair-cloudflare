@@ -19,7 +19,9 @@
  * near-miss it must keep missing, so they are pinned in the test.
  */
 
-export type SolicitationHoldKind = "blocked-sender" | "list-broker";
+import { detectDirectoryPitch } from "./directory-pitch.js";
+
+export type SolicitationHoldKind = "blocked-sender" | "list-broker" | "directory-pitch";
 
 export interface SolicitationHold {
   kind: SolicitationHoldKind;
@@ -65,9 +67,16 @@ export function decideSolicitationHold(input: {
   senderTrust: string;
   subject: string | null | undefined;
   fromAddr: string;
+  bodyText: string | null | undefined;
+  /** An answer to our own mail, or an issue we subscribed to: never a cold pitch. */
+  expected: boolean;
 }): SolicitationHold | null {
   if (input.senderTrust === "blocked") {
     return { kind: "blocked-sender", reason: "blocked-sender:trust_status" };
   }
-  return detectListBrokerSolicitation(input);
+  const broker = detectListBrokerSolicitation(input);
+  if (broker) return broker;
+  if (input.expected || input.senderTrust === "trusted") return null;
+  const pitch = detectDirectoryPitch(input);
+  return pitch ? { kind: "directory-pitch", reason: pitch } : null;
 }
