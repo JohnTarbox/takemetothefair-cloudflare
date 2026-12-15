@@ -269,7 +269,7 @@ describe("ACCEPTANCE — no reply path is reachable for these recipients (source
     const body = HANDLER.slice(HANDLER.indexOf("async function computeRouting("));
     const bound = body.indexOf('if (addressIntent === "list_subscription") {');
     expect(bound).toBeGreaterThan(-1);
-    expect(bound).toBeLessThan(body.indexOf("const replyChainHeader = isReplyToOurThread("));
+    expect(bound).toBeLessThan(body.indexOf("const replyChainHeader = isReplyInOurConversation("));
     expect(bound).toBeLessThan(body.indexOf("classifyIntent("));
   });
 

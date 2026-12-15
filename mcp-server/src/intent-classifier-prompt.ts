@@ -40,7 +40,11 @@
  *    subject it pushed plain questions to `correction` at exactly 0.85.
  *    A link to our listing says WHICH event, not that anything is wrong. */
 // v8 (OPE-1608, 2026-11-10): added promoter_onboarding. Numbered past #1721's v7.
-export const CLASSIFIER_VERSION = "c-2026-11-10-v8";
+// v9 (OPE-1812, 2026-12-15): promoter_onboarding had caught 3 sales pitches and 2
+// vendor replies and no organizer. It now excludes people selling to us, other
+// directories, and vendors who want to hear about shows; a pitch goes to `unclear`,
+// which reaches a person and sends no automatic reply.
+export const CLASSIFIER_VERSION = "c-2026-12-15-v9";
 
 /** Default confidence gate. Below this, we fall back to address-based
  *  routing and flag the row for admin review. Tuned per Q1 in spec —
@@ -71,6 +75,8 @@ export const INTENT_TAXONOMY_DOC = `INTENT TAXONOMY (pick exactly one per messag
                       that a published event is incorrect/cancelled.
                       Examples: "the date is wrong"; "appears to be incorrect";
                       a reply to one of our approval-notification emails.
+                      NOT correction: ANOTHER website asking us to confirm or
+                      fix a listing on THEIR site (unclear).
 - claim_request:      Sender is EXPLICITLY claiming ownership/representation
                       of an event listing (organizer or promoter). Requires
                       first-person ownership language about the listing
@@ -87,7 +93,9 @@ export const INTENT_TAXONOMY_DOC = `INTENT TAXONOMY (pick exactly one per messag
                       how to apply to events, or about their vendor profile.
                       Examples: "How do I list my booth?";
                       "I exhibit at fairs and would like to be added";
-                      "How do I sign up to vend?".
+                      "How do I sign up to vend?"; "Can we get on your list
+                      for shows?"; a vendor who wants to hear about or take
+                      part in more shows, or says they made an account.
 - promoter_onboarding: An ORGANIZER (fair, festival, museum, venue, event
                       promoter) asking how to get THEIR events on the site, to
                       set up or get a promoter or organizer account, or about
@@ -97,8 +105,10 @@ export const INTENT_TAXONOMY_DOC = `INTENT TAXONOMY (pick exactly one per messag
                       for organizers?".
                       NOT promoter_onboarding: an email that carries an event
                       (new_event); claiming one existing listing
-                      (claim_request); a vendor asking to sell at events
-                      (vendor_inquiry).
+                      (claim_request); a vendor asking to sell at events or
+                      hear about shows (vendor_inquiry); a company selling a
+                      product, membership or promotion TO US, or wanting to
+                      place its own customers' listings (unclear).
 - support:            General how-to / help / can-you-help questions that
                       don't fit the other buckets.
                       Examples: "How does your site work?";
@@ -115,6 +125,9 @@ export const INTENT_TAXONOMY_DOC = `INTENT TAXONOMY (pick exactly one per messag
                       No New England event context.
 - unclear:            Genuinely ambiguous OR you're below the confidence
                       threshold. Use sparingly — admin will route manually.
+                      Also use this, at confidence 0.9, for a sales pitch to
+                      us, or another directory asking us to confirm, claim or
+                      buy a listing on THEIR site.
 
 SUB-INTENT (for new_event ONLY — null for other intents):
 
