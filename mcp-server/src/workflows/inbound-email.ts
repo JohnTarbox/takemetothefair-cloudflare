@@ -245,6 +245,7 @@ import { issueCorrectionToken } from "../correction-tokens.js";
 import { seedDiscoveryCandidate } from "../goodwill/seed-discovery.js";
 import { sendEmailJob } from "../email-jobs.js";
 import { guardedFetch } from "@takemetothefair/site-fetch";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 /** OPE-1787 — RFC 9309 §2.5: a crawler may parse only the first 500 KiB. */
 const ROBOTS_MAX_BYTES = 500 * 1024;
@@ -4474,11 +4475,15 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
           form.append("file", new Blob([bytes], { type: contentType }), "poster");
           form.append("target_type", "event");
           form.append("target_id", eventId);
-          const res = await fetch(`${this.env.MAIN_APP_URL}/api/admin/upload-image-bytes`, {
-            method: "POST",
-            headers: { "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY) },
-            body: form,
-          });
+          const res = await mainAppFetchUrl(
+            this.env,
+            `${this.env.MAIN_APP_URL}/api/admin/upload-image-bytes`,
+            {
+              method: "POST",
+              headers: { "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY) },
+              body: form,
+            }
+          );
           if (!res.ok) {
             await logError(getDb(this.env.DB), {
               level: "warn",

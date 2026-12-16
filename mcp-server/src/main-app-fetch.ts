@@ -150,3 +150,33 @@ export async function mainAppFetch(
   }
   return fetch(url, init);
 }
+
+/**
+ * OPE-1832 — a drop-in for `fetch(url, init)` on a main-app URL that takes the
+ * service binding when there is one. For call sites that build their own URL,
+ * headers and timeout; new code should use {@link mainAppFetch}.
+ *
+ * If the binding throws, only a read (GET/HEAD) is retried on the public URL. A
+ * write may already have run on the other side, and a second POST could create a
+ * second event or send a newsletter twice, so it throws, as `fetch` would.
+ *
+ * `env` is loosely typed because many tools declare only the fields they read;
+ * the object they are handed at run time is the Worker's whole env.
+ */
+export async function mainAppFetchUrl(
+  env: object | undefined,
+  url: string | URL,
+  init: RequestInit = {}
+): Promise<Response> {
+  const binding = (env as MainAppEnv | undefined)?.MAIN_APP;
+  if (!binding) return fetch(url, init);
+  const request = mainAppBindingRequest(String(url), init);
+  const method = request.method;
+  try {
+    return await binding.fetch(request);
+  } catch (error) {
+    // An abort is the caller's own timeout, not a binding fault.
+    if ((method === "GET" || method === "HEAD") && !init.signal?.aborted) return fetch(url, init);
+    throw error;
+  }
+}

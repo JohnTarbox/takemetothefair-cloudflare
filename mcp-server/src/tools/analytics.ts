@@ -3,7 +3,7 @@ import { z } from "zod";
 import { jsonContent } from "../helpers.js";
 import { buildUtmUrl } from "../utm.js";
 import type { AuthContext } from "../auth.js";
-import { mainAppFetch } from "../main-app-fetch.js";
+import { mainAppFetchUrl, mainAppFetch } from "../main-app-fetch.js";
 import { internalKeyToSend } from "@takemetothefair/utils";
 
 interface Env {
@@ -911,7 +911,8 @@ export function registerAnalyticsTools(server: McpServer, auth: AuthContext, env
         };
       }
       try {
-        const response = await fetch(
+        const response = await mainAppFetchUrl(
+          env,
           `${env.MAIN_APP_URL}/api/admin/analytics/bing/backlinks/import`,
           {
             method: "POST",
@@ -1095,14 +1096,18 @@ export function registerAnalyticsTools(server: McpServer, auth: AuthContext, env
         };
       }
       try {
-        const response = await fetch(`${env.MAIN_APP_URL}/api/admin/site-health/snooze`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
-          },
-          body: JSON.stringify(params),
-        });
+        const response = await mainAppFetchUrl(
+          env,
+          `${env.MAIN_APP_URL}/api/admin/site-health/snooze`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+            },
+            body: JSON.stringify(params),
+          }
+        );
         const data = (await response.json()) as Record<string, unknown>;
         if (!response.ok) {
           return {
@@ -1144,14 +1149,18 @@ export function registerAnalyticsTools(server: McpServer, auth: AuthContext, env
         };
       }
       try {
-        const response = await fetch(`${env.MAIN_APP_URL}/api/admin/site-health/resolve`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
-          },
-          body: JSON.stringify(params),
-        });
+        const response = await mainAppFetchUrl(
+          env,
+          `${env.MAIN_APP_URL}/api/admin/site-health/resolve`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+            },
+            body: JSON.stringify(params),
+          }
+        );
         const data = (await response.json()) as Record<string, unknown>;
         if (!response.ok) {
           return {

@@ -82,6 +82,7 @@ import {
   partitionEventCategories,
 } from "@takemetothefair/constants";
 import { logError } from "../logger.js";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 const COMMUNITY_PROMOTER_ID = "system-community-suggestions";
 
@@ -1267,28 +1268,32 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
                 };
               }
               if (env?.MAIN_APP_URL && env?.INTERNAL_API_KEY) {
-                const occRes = await fetch(`${env.MAIN_APP_URL}/api/admin/occurrences/create`, {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/json",
-                    "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
-                  },
-                  body: JSON.stringify({
-                    series_id: matched.seriesId,
-                    year: startDate.getUTCFullYear(),
-                    edition_key: placement.editionKey,
-                    name: params.name,
-                    venue_id: venueId,
-                    promoter_id: eventPromoterId,
-                    start_date: params.start_date,
-                    end_date: params.end_date,
-                    description: params.description,
-                    source_url: params.source_url ?? null,
-                    source_name: sourceLabel,
-                    ingestion_method: sourceClassification.ingestionMethod,
-                    categories: categoriesToStore,
-                  }),
-                });
+                const occRes = await mainAppFetchUrl(
+                  env,
+                  `${env.MAIN_APP_URL}/api/admin/occurrences/create`,
+                  {
+                    method: "POST",
+                    headers: {
+                      "Content-Type": "application/json",
+                      "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+                    },
+                    body: JSON.stringify({
+                      series_id: matched.seriesId,
+                      year: startDate.getUTCFullYear(),
+                      edition_key: placement.editionKey,
+                      name: params.name,
+                      venue_id: venueId,
+                      promoter_id: eventPromoterId,
+                      start_date: params.start_date,
+                      end_date: params.end_date,
+                      description: params.description,
+                      source_url: params.source_url ?? null,
+                      source_name: sourceLabel,
+                      ingestion_method: sourceClassification.ingestionMethod,
+                      categories: categoriesToStore,
+                    }),
+                  }
+                );
                 const occ = (await occRes.json().catch(() => null)) as Record<
                   string,
                   unknown
@@ -1322,39 +1327,43 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
           });
 
           if (routing.action === "occurrence" && env?.MAIN_APP_URL && env?.INTERNAL_API_KEY) {
-            const occRes = await fetch(`${env.MAIN_APP_URL}/api/admin/occurrences/create`, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/json",
-                "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
-              },
-              body: JSON.stringify({
-                series_id: routing.seriesId,
-                year: routing.year,
-                name: params.name,
-                venue_id: venueId,
-                promoter_id: eventPromoterId,
-                start_date: params.start_date,
-                end_date: params.end_date,
-                description: params.description,
-                // OPE-581 — everything below here used to be dropped. The
-                // occurrence landed with a NULL source_url, `series-occurrence`
-                // /`admin_manual` provenance and empty taxonomy, which made a
-                // discovery-created event look hand-entered and manufactured the
-                // exact empty-categories condition the admin uncategorized queue
-                // exists to catch.
-                source_url: params.source_url ?? null,
-                source_name: sourceLabel,
-                ingestion_method: sourceClassification.ingestionMethod,
-                categories: categoriesToStore,
-                // No `tags` — `suggest_event` has no tags parameter. The plain
-                // path stamps a fixed ["community-suggestion","vendor-submission"]
-                // pair, which would be a false claim on a discovery-created
-                // occurrence, so this route keeps inheriting the series tags.
-                // Deviation from the acceptance's "match the plain path", stated
-                // on the ticket rather than silently resolved either way.
-              }),
-            });
+            const occRes = await mainAppFetchUrl(
+              env,
+              `${env.MAIN_APP_URL}/api/admin/occurrences/create`,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+                },
+                body: JSON.stringify({
+                  series_id: routing.seriesId,
+                  year: routing.year,
+                  name: params.name,
+                  venue_id: venueId,
+                  promoter_id: eventPromoterId,
+                  start_date: params.start_date,
+                  end_date: params.end_date,
+                  description: params.description,
+                  // OPE-581 — everything below here used to be dropped. The
+                  // occurrence landed with a NULL source_url, `series-occurrence`
+                  // /`admin_manual` provenance and empty taxonomy, which made a
+                  // discovery-created event look hand-entered and manufactured the
+                  // exact empty-categories condition the admin uncategorized queue
+                  // exists to catch.
+                  source_url: params.source_url ?? null,
+                  source_name: sourceLabel,
+                  ingestion_method: sourceClassification.ingestionMethod,
+                  categories: categoriesToStore,
+                  // No `tags` — `suggest_event` has no tags parameter. The plain
+                  // path stamps a fixed ["community-suggestion","vendor-submission"]
+                  // pair, which would be a false claim on a discovery-created
+                  // occurrence, so this route keeps inheriting the series tags.
+                  // Deviation from the acceptance's "match the plain path", stated
+                  // on the ticket rather than silently resolved either way.
+                }),
+              }
+            );
             const occ = (await occRes.json().catch(() => null)) as Record<string, unknown> | null;
             if (occRes.ok && occ) {
               return {
