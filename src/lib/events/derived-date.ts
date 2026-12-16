@@ -91,7 +91,7 @@ export const DERIVED_DATE_BADGE = "Projected date";
  * The sentence a reader gets.
  *
  * ⚠️ Written to be true rather than reassuring. It states the origin ("from
- * last year's dates"), the gap ("has not published"), and what to do about it.
+ * last year's event"), the gap ("has not published"), and what to do about it.
  * Compare the copy it replaces, which asserted a submission that never happened.
  *
  * ⚠️ This must render as VISIBLE TEXT, not a `title=` attribute. The old copy
@@ -100,7 +100,7 @@ export const DERIVED_DATE_BADGE = "Projected date";
  * only greps the response would have called that shipped.
  */
 export const DERIVED_DATE_EXPLANATION =
-  "We projected these dates from last year's — the organizer has not published them yet.";
+  "We projected these dates from last year's event — the organizer has not published them yet.";
 
 /** The same fact, compressed for a card where the full sentence will not fit. */
 export const DERIVED_DATE_SHORT = "Projected from last year — not yet published by the organizer";

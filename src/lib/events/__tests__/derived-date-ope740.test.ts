@@ -101,6 +101,13 @@ describe("the copy says what is true", () => {
     expect(DERIVED_DATE_SHORT.toLowerCase()).toContain("projected");
   });
 
+  it('is a complete sentence (OPE-1837: it read "from last year\'s — the organizer")', () => {
+    // The fragment checks above all passed on the sentence with the missing noun.
+    expect(DERIVED_DATE_EXPLANATION).toBe(
+      "We projected these dates from last year's event — the organizer has not published them yet."
+    );
+  });
+
   it("the method list covers every rollover method present in prod", () => {
     // Positive landmark on the list itself: a shrunken list would make the
     // cohort tests above pass vacuously for whatever it still contained.
