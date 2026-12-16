@@ -48,7 +48,22 @@
  * audit of what the consumers actually read.
  */
 
+import { sql } from "drizzle-orm";
 import { events, venues, promoters } from "@/lib/db/schema";
+import { hasDerivedDate, ROLLOVER_INGESTION_METHODS } from "@/lib/events/derived-date";
+
+/**
+ * OPE-1821 — "we projected this event's dates from a prior edition", worked out
+ * in SQL. The OPE-740 notice needs the answer, but its inputs
+ * (`ingestion_method`, `rolled_from_event_id`) are private; leaving them off the
+ * allow-list silently switched the notice off everywhere. Must agree with
+ * `hasDerivedDate`. The method names are inlined constants, not bound
+ * parameters, because callers already sit close to D1's 100-parameter cap.
+ */
+const datesProjected =
+  sql<boolean>`(coalesce(${events.rolledFromEventId}, '') <> '' or coalesce(${events.ingestionMethod}, '') in (${sql.raw(
+    ROLLOVER_INGESTION_METHODS.map((m) => `'${m}'`).join(", ")
+  )}))`.mapWith(Boolean);
 
 /**
  * OPE-1387 — the PUBLIC allow-list of `events` columns.
@@ -132,6 +147,7 @@ export const publicEventColumns = {
   registrationRequired: events.registrationRequired,
   createdAt: events.createdAt,
   updatedAt: events.updatedAt,
+  datesProjected,
 } as const;
 
 type EventRow = typeof events.$inferSelect;
@@ -140,7 +156,12 @@ type EventRow = typeof events.$inferSelect;
  *  may receive. A full `events` row is assignable to it, so prefer
  *  `toPublicEvent(row)` at the server→client boundary to strip the extras at
  *  RUNTIME — TypeScript's structural typing does not. */
-export type PublicEvent = { [K in keyof typeof publicEventColumns]: EventRow[K] };
+export type PublicEvent = {
+  [K in Exclude<keyof typeof publicEventColumns, "datesProjected">]: EventRow[K];
+} & {
+  /** Computed, so absent on a raw `events` row. See `datesProjected` above. */
+  datesProjected?: boolean;
+};
 
 export const PUBLIC_EVENT_KEYS = Object.keys(publicEventColumns) as ReadonlyArray<
   keyof PublicEvent
@@ -150,6 +171,7 @@ export const PUBLIC_EVENT_KEYS = Object.keys(publicEventColumns) as ReadonlyArra
 export function toPublicEvent<T extends PublicEvent>(row: T): PublicEvent {
   const out = {} as Record<string, unknown>;
   for (const k of PUBLIC_EVENT_KEYS) out[k] = row[k];
+  out.datesProjected = hasDerivedDate(row);
   return out as PublicEvent;
 }
 

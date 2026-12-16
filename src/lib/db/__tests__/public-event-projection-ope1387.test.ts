@@ -8,7 +8,7 @@
  * page source. These tests pin the shape so a private column cannot ride back.
  */
 import { describe, it, expect } from "vitest";
-import { getTableColumns } from "drizzle-orm";
+import { Column, getTableColumns, is } from "drizzle-orm";
 import { events } from "@/lib/db/schema";
 import {
   eventJoinProjection,
@@ -54,14 +54,20 @@ describe("OPE-1387 — public event projection", () => {
   });
 
   it("no allow-listed key or SQL column name looks private", () => {
-    const sqlNames = Object.values(publicEventColumns).map((c) => c.name);
+    const sqlNames = Object.values(publicEventColumns).flatMap((c) =>
+      is(c, Column) ? [c.name] : []
+    );
+    expect(sqlNames.length).toBe(PUBLIC_EVENT_KEYS.length - 1); // all but `datesProjected`
     const offenders = [...PUBLIC_EVENT_KEYS, ...sqlNames].filter((n) => PRIVATE_PATTERN.test(n));
     expect(offenders).toEqual([]);
   });
 
   it("is a strict subset of the events table, column for column", () => {
     const cols = getTableColumns(events) as Record<string, unknown>;
-    for (const [k, v] of Object.entries(publicEventColumns)) expect(v).toBe(cols[k]);
+    for (const [k, v] of Object.entries(publicEventColumns)) {
+      // OPE-1821: the one computed value. Everything else is a real column.
+      if (k !== "datesProjected") expect(v).toBe(cols[k]);
+    }
     expect(PUBLIC_EVENT_KEYS.length).toBeLessThan(Object.keys(cols).length);
   });
 

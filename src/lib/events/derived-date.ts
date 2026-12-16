@@ -60,6 +60,9 @@ export const ROLLOVER_INGESTION_METHODS = [
 export interface DerivedDateInput {
   ingestionMethod?: string | null;
   rolledFromEventId?: string | null;
+  /** The same answer precomputed by the public projection, which must not
+   *  expose the two private columns above (OPE-1821). */
+  datesProjected?: boolean | null;
 }
 
 /**
@@ -69,6 +72,7 @@ export interface DerivedDateInput {
  */
 export function hasDerivedDate(event: DerivedDateInput | null | undefined): boolean {
   if (!event) return false;
+  if (event.datesProjected) return true;
   if (event.rolledFromEventId != null && event.rolledFromEventId !== "") return true;
   const m = event.ingestionMethod ?? "";
   return (ROLLOVER_INGESTION_METHODS as readonly string[]).includes(m);
