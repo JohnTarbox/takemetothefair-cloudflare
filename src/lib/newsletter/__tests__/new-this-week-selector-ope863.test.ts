@@ -34,6 +34,7 @@ const SCHEMA_SQL = `
     vendor_eligibility TEXT NOT NULL DEFAULT 'OPEN', vendor_eligibility_org TEXT,
     application_url TEXT, source_url TEXT,
     promoter_id TEXT, possible_duplicate_of TEXT, merged_into TEXT,
+    rolled_from_event_id TEXT, ingestion_method TEXT,
     created_at INTEGER, updated_at INTEGER
   );
   CREATE TABLE promoters (
@@ -70,13 +71,17 @@ function seed(
     start?: string | null;
     dup?: string | null;
     merged?: string | null;
+    confirmed?: 0 | 1 | null;
+    rolledFrom?: string | null;
+    method?: string | null;
   } = {}
 ) {
   raw
     .prepare(
       `INSERT INTO events (id, name, slug, status, lifecycle_status, start_date,
-         dates_confirmed, categories, possible_duplicate_of, merged_into, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,1,'[]',?,?,?,?)`
+         dates_confirmed, categories, possible_duplicate_of, merged_into, rolled_from_event_id,
+         ingestion_method, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,'[]',?,?,?,?,?,?)`
     )
     .run(
       id,
@@ -85,8 +90,11 @@ function seed(
       opts.status ?? "APPROVED",
       opts.lifecycle === undefined ? "SCHEDULED" : opts.lifecycle,
       opts.start === undefined ? T("2026-10-01T12:00:00Z") : opts.start ? T(opts.start) : null,
+      opts.confirmed === undefined ? 1 : opts.confirmed,
       opts.dup ?? null,
       opts.merged ?? null,
+      opts.rolledFrom ?? null,
+      opts.method ?? null,
       CREATED,
       CREATED
     );
@@ -246,5 +254,28 @@ describe("OPE-794 — vendor capacity in the digest selection", () => {
   it("no lanes at all is UNKNOWN and still selected — ~every row today", async () => {
     seed("nolanes");
     await expect(byslug()).resolves.toEqual({ "event-nolanes": "UNKNOWN" });
+  });
+});
+
+describe("OPE-1823 — editions with projected dates stay out until confirmed", () => {
+  const tentative = { status: "TENTATIVE", lifecycle: "TENTATIVE", start: "2027-10-09T12:00:00Z" };
+
+  it("skips an unconfirmed edition, by either mark of a projected date", async () => {
+    seed("by-lineage", { ...tentative, confirmed: 0, rolledFrom: "prior", method: "admin_manual" });
+    seed("by-method", { ...tentative, confirmed: 0, method: "annual_rollover" });
+    // Landmark: an ordinary show beside them is still selected.
+    seed("ordinary");
+    await expect(slugs()).resolves.toEqual(["event-ordinary"]);
+  });
+
+  it("selects the same edition once its dates are confirmed", async () => {
+    seed("confirmed", { ...tentative, confirmed: 1, rolledFrom: "prior" });
+    await expect(slugs()).resolves.toEqual(["event-confirmed"]);
+  });
+
+  it("keeps an unconfirmed show that nobody projected, including with NULL columns", async () => {
+    seed("submitted", { ...tentative, confirmed: 0, method: null });
+    seed("null-confirmed", { confirmed: null, method: null });
+    expect((await slugs()).sort()).toEqual(["event-null-confirmed", "event-submitted"]);
   });
 });

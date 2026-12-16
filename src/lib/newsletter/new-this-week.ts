@@ -10,10 +10,11 @@
  * TENTATIVE events are included — a vendor still wants
  * runway on a show whose dates aren't locked.
  */
-import { and, desc, eq, gte, inArray, isNull, or } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "@takemetothefair/db-schema";
 import { parseJsonArray } from "@/types";
+import { datesProjected } from "@/lib/db/event-join-projection";
 import type { VendorDigestEvent } from "@/lib/email/vendor-digest";
 import { summarizeLaneCapacity } from "@takemetothefair/constants";
 
@@ -125,7 +126,15 @@ export async function selectNewThisWeekEvents(db: Db, now: Date): Promise<Vendor
         // filter above. Kept because the coupling is invisible — a future
         // status change on merge would silently start mailing redirects — but
         // do not credit it with fixing a live leak, because it fixes none.
-        isNull(events.mergedInto)
+        isNull(events.mergedInto),
+        // OPE-1823 — an edition whose dates WE projected from last year is not
+        // news to a vendor, and nothing has been announced to apply to. Rolling
+        // a batch of them forward would otherwise fill the issue. It becomes
+        // eligible once somebody confirms the dates. Both columns are nullable:
+        // `coalesce` keeps a NULL from turning the whole NOT into NULL, which
+        // would drop ordinary events. NULL dates_confirmed means confirmed, as in
+        // `datesAreUnconfirmed`.
+        sql`not (coalesce(${events.datesConfirmed}, 1) = 0 and ${datesProjected})`
       )
     )
     .orderBy(desc(events.startDate))
