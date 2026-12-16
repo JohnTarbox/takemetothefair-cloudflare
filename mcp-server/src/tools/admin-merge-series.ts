@@ -27,7 +27,7 @@
  */
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import { getVenueZoneYear } from "@takemetothefair/datetime";
 import {
   adminActions,
@@ -199,8 +199,11 @@ export async function handleMergeSeries(
       .delete(seriesSlugHistory)
       .where(
         and(
-          inArray(seriesSlugHistory.seriesId, [keeperId, dupId]),
-          inArray(seriesSlugHistory.oldSlug, [dup.canonicalSlug, keeper.canonicalSlug])
+          or(eq(seriesSlugHistory.seriesId, keeperId), eq(seriesSlugHistory.seriesId, dupId)),
+          or(
+            eq(seriesSlugHistory.oldSlug, dup.canonicalSlug),
+            eq(seriesSlugHistory.oldSlug, keeper.canonicalSlug)
+          )
         )
       ),
     db
