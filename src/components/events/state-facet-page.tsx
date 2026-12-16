@@ -16,6 +16,7 @@ import type { Metadata } from "next";
 import { CalendarDays, MapPin, Tag, Sparkles } from "lucide-react";
 import { EventsView } from "@/components/events/events-view";
 import { FacetNav } from "@/components/events/facet-nav";
+import { NewsletterSignupBlock } from "@/components/newsletter/newsletter-signup-block";
 import { getCloudflareDb, getCloudflareRateLimitKv } from "@/lib/cloudflare";
 import { ItemListSchema } from "@/components/seo/ItemListSchema";
 import { BreadcrumbSchema } from "@/components/seo/BreadcrumbSchema";
@@ -37,6 +38,13 @@ import {
 } from "@/lib/events/facets";
 
 const PAGE_SIZE = 30;
+
+/**
+ * The seasonal facet that carries the in-page signup. Its audience arrives from
+ * search in December and has no reason to return in January unless asked while
+ * it is here; the footer form sits below the whole listing.
+ */
+const SIGNUP_FACET_SLUG = "holiday-markets";
 
 /**
  * Resolve a state slug to its code and display name.
@@ -320,6 +328,11 @@ export async function StateFacetPage({ stateSlug, facetSlug, searchParams }: Sta
           <span className="text-foreground">{facet.label}</span>
         </nav>
       </div>
+
+      {/* First page only: someone paging through has already passed it once. */}
+      {facetSlug === SIGNUP_FACET_SLUG && page === 1 && (
+        <NewsletterSignupBlock source="holiday-markets" />
+      )}
 
       {eventsList.length > 0 ? (
         <EventsView
