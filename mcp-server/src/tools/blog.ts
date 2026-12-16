@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { containsCI } from "@takemetothefair/db-schema";
 import { z } from "zod";
-import { mainAppFetch, type MainAppEnv } from "../main-app-fetch.js";
+import { mainAppFetchUrl, mainAppFetch, type MainAppEnv } from "../main-app-fetch.js";
 import { eq, and, desc } from "drizzle-orm";
 import { blogPosts, users } from "../schema.js";
 import {
@@ -101,7 +101,7 @@ export function registerBlogTools(server: McpServer, db: Db, auth: AuthContext, 
       }
 
       try {
-        const response = await fetch(`${env.MAIN_APP_URL}/api/blog-posts`, {
+        const response = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/blog-posts`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -423,7 +423,8 @@ export function registerBlogTools(server: McpServer, db: Db, auth: AuthContext, 
           payload.allowBrokenLinks = params.allow_broken_links;
         if (params.new_slug !== undefined) payload.newSlug = params.new_slug;
 
-        const response = await fetch(
+        const response = await mainAppFetchUrl(
+          env,
           `${env.MAIN_APP_URL}/api/blog-posts/${encodeURIComponent(params.slug)}`,
           {
             method: "PUT",
@@ -545,7 +546,8 @@ export function registerBlogTools(server: McpServer, db: Db, auth: AuthContext, 
       }
 
       try {
-        const response = await fetch(
+        const response = await mainAppFetchUrl(
+          env,
           `${env.MAIN_APP_URL}/api/blog-posts/${encodeURIComponent(params.slug)}`,
           {
             method: "PUT",
@@ -625,7 +627,7 @@ export function registerBlogTools(server: McpServer, db: Db, auth: AuthContext, 
         if (params.successor_slug) {
           url.searchParams.set("successor", params.successor_slug);
         }
-        const response = await fetch(url.toString(), {
+        const response = await mainAppFetchUrl(env, url.toString(), {
           method: "DELETE",
           headers: {
             "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),

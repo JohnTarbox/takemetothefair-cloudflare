@@ -297,6 +297,7 @@ import {
   PROMOTER_OPERATING_STATUSES,
   validatePromoterSuccession,
 } from "../promoters/succession.js";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 const PUBLIC_EVENT_SET = new Set<string>(PUBLIC_EVENT_STATUSES);
 const PUBLIC_VENDOR_SET = new Set<string>(PUBLIC_VENDOR_STATUSES);
@@ -2493,18 +2494,22 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
           // events through this same path). Non-fatal: the rename is committed.
           if (env?.MAIN_APP_URL && env?.INTERNAL_API_KEY) {
             try {
-              await fetch(`${env.MAIN_APP_URL}/api/admin/content-links/repair-slug-change`, {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
-                },
-                body: JSON.stringify({
-                  targetType: "EVENT",
-                  oldSlug: renamedFrom,
-                  newSlug: renamedTo,
-                }),
-              });
+              await mainAppFetchUrl(
+                env,
+                `${env.MAIN_APP_URL}/api/admin/content-links/repair-slug-change`,
+                {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+                  },
+                  body: JSON.stringify({
+                    targetType: "EVENT",
+                    oldSlug: renamedFrom,
+                    newSlug: renamedTo,
+                  }),
+                }
+              );
             } catch (err) {
               console.error(
                 `[MCP/update_event] blog-link slug-change repair call failed for ${event.id} (${renamedFrom} → ${renamedTo}):`,
@@ -3149,7 +3154,8 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
 
       let uploadResponse: Response;
       try {
-        uploadResponse = await fetch(
+        uploadResponse = await mainAppFetchUrl(
+          env,
           `${env.MAIN_APP_URL}/api/admin/events/${params.event_id}/upload-image`,
           {
             method: "POST",
@@ -3266,7 +3272,7 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
 
     let resp: Response;
     try {
-      resp = await fetch(`${env.MAIN_APP_URL}/api/admin/upload-image-from-url`, {
+      resp = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/admin/upload-image-from-url`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -4186,14 +4192,18 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
       }
 
       try {
-        const response = await fetch(`${env.MAIN_APP_URL}/api/admin/import/rescrape-events`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
-          },
-          body: JSON.stringify({ event_ids: params.event_ids }),
-        });
+        const response = await mainAppFetchUrl(
+          env,
+          `${env.MAIN_APP_URL}/api/admin/import/rescrape-events`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+            },
+            body: JSON.stringify({ event_ids: params.event_ids }),
+          }
+        );
 
         if (!response.ok) {
           const errorData = (await response.json().catch(() => ({}))) as Record<string, string>;
@@ -5013,7 +5023,8 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
       }
       try {
         const { vendor_id, ...body } = params;
-        const response = await fetch(
+        const response = await mainAppFetchUrl(
+          env,
           `${env.MAIN_APP_URL}/api/admin/vendors/${encodeURIComponent(vendor_id)}`,
           {
             method: "DELETE",
@@ -5066,7 +5077,8 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
         };
       }
       try {
-        const response = await fetch(
+        const response = await mainAppFetchUrl(
+          env,
           `${env.MAIN_APP_URL}/api/admin/vendors/${encodeURIComponent(params.vendor_id)}/undelete`,
           {
             method: "POST",

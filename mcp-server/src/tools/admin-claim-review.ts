@@ -26,6 +26,7 @@ import { jsonContent, decodeHtmlEntities } from "../helpers.js";
 import { chunkedInArray, internalKeyToSend } from "@takemetothefair/utils";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 const LIST_LIMIT = 200;
 
@@ -73,7 +74,7 @@ export function registerClaimReviewTools(
         },
       };
     }
-    const res = await fetch(`${env.MAIN_APP_URL}/api/admin/claims`, {
+    const res = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/admin/claims`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

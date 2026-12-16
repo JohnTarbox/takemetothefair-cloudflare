@@ -33,6 +33,7 @@ import { z } from "zod";
 import { jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
 import { internalKeyToSend } from "@takemetothefair/utils";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 interface Env {
   MAIN_APP_URL?: string;
@@ -91,7 +92,7 @@ export function registerSalvageInboundEmailTool(server: McpServer, auth: AuthCon
 
       let response: Response;
       try {
-        response = await fetch(url, {
+        response = await mainAppFetchUrl(env, url, {
           method: "POST",
           headers: {
             "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),

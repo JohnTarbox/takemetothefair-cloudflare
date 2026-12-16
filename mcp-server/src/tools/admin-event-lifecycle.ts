@@ -13,6 +13,7 @@ import {
 import { rolloverEventIfRecurring } from "../event-rollover.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 interface Env {
   MAIN_APP?: { fetch: typeof fetch };
@@ -551,18 +552,22 @@ export function registerEventLifecycleTools(
       // operator (or Claude) can sanity-check before invoking the tool
       // a second time with preview=false to actually merge.
       if (params.preview) {
-        const previewRes = await fetch(`${env.MAIN_APP_URL}/api/admin/duplicates/preview`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
-          },
-          body: JSON.stringify({
-            type: "events",
-            primaryId: params.keeper_event_id,
-            duplicateId: params.duplicate_event_id,
-          }),
-        });
+        const previewRes = await mainAppFetchUrl(
+          env,
+          `${env.MAIN_APP_URL}/api/admin/duplicates/preview`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+            },
+            body: JSON.stringify({
+              type: "events",
+              primaryId: params.keeper_event_id,
+              duplicateId: params.duplicate_event_id,
+            }),
+          }
+        );
         const previewData = (await previewRes.json().catch(() => null)) as {
           error?: string;
         } | null;
@@ -584,7 +589,7 @@ export function registerEventLifecycleTools(
         };
       }
 
-      const res = await fetch(`${env.MAIN_APP_URL}/api/admin/duplicates/merge`, {
+      const res = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/admin/duplicates/merge`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

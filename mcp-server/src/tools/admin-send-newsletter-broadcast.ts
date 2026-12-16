@@ -36,6 +36,7 @@ import {
 import { jsonContent } from "../helpers.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 interface Env {
   MAIN_APP_URL?: string;
@@ -141,7 +142,7 @@ export function registerSendNewsletterBroadcastTool(
         };
       }
 
-      const res = await fetch(`${env.MAIN_APP_URL}/api/admin/newsletter/send`, {
+      const res = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/admin/newsletter/send`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

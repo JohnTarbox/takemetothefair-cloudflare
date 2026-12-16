@@ -38,6 +38,7 @@ import {
 } from "@takemetothefair/utils";
 import { emitExtractionFault } from "../faults/extraction-emitter.js";
 import { stageEnrichOnMatch } from "./enrich-proposal.js";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 const SOURCE_FETCH = "mcp:email-handler:extract:fetch";
 const SOURCE_EXTRACT = "mcp:email-handler:extract:ai";
@@ -370,7 +371,8 @@ export async function submitFetch(
   }
   let res: Response;
   try {
-    res = await fetch(
+    res = await mainAppFetchUrl(
+      env,
       `${env.MAIN_APP_URL}/api/admin/import-url/fetch?url=${encodeURIComponent(url)}`,
       { headers }
     );
@@ -469,7 +471,7 @@ export async function submitExtract(
 ): Promise<SubmitExtractResult> {
   let res: Response;
   try {
-    res = await fetch(`${env.MAIN_APP_URL}/api/admin/import-url/extract`, {
+    res = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/admin/import-url/extract`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -587,7 +589,7 @@ export async function submitFreeTextExtract(
   const stripped = stripSignature(stripForwardedPreamble(bodyText)).slice(0, MAX_FETCH_CONTENT_LEN);
   let res: Response;
   try {
-    res = await fetch(`${env.MAIN_APP_URL}/api/admin/import-url/extract`, {
+    res = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/admin/import-url/extract`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -716,7 +718,7 @@ export async function submitCheckDuplicate(
 
   let res: Response;
   try {
-    res = await fetch(`${env.MAIN_APP_URL}/api/suggest-event/check-duplicate`, {
+    res = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/suggest-event/check-duplicate`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -1068,7 +1070,7 @@ export async function submitEvent(
     if (context.promoterId) {
       submitBody.promoterId = context.promoterId;
     }
-    res = await fetch(`${env.MAIN_APP_URL}/api/suggest-event/submit`, {
+    res = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/suggest-event/submit`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

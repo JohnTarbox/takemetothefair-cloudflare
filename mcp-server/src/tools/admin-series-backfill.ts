@@ -15,6 +15,7 @@ import { z } from "zod";
 import { jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
 import { internalKeyToSend } from "@takemetothefair/utils";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 interface Env {
   MAIN_APP_URL?: string;
@@ -65,7 +66,7 @@ export function registerSeriesBackfillTools(server: McpServer, auth: AuthContext
         };
       }
 
-      const res = await fetch(`${env.MAIN_APP_URL}/api/admin/series/backfill`, {
+      const res = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/admin/series/backfill`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

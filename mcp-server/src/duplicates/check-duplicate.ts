@@ -31,6 +31,7 @@
 
 import { logError } from "../logger.js";
 import { internalKeyToSend } from "@takemetothefair/utils";
+import { mainAppFetchUrl } from "../main-app-fetch.js";
 
 export interface CheckDuplicateInput {
   sourceUrl?: string | null;
@@ -101,14 +102,18 @@ export async function checkDuplicateViaMainApp(
     return { isDuplicate: false };
   }
   try {
-    const res = await fetch(`${env.MAIN_APP_URL}/api/suggest-event/check-duplicate`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
-      },
-      body: JSON.stringify(input),
-    });
+    const res = await mainAppFetchUrl(
+      env,
+      `${env.MAIN_APP_URL}/api/suggest-event/check-duplicate`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Internal-Key": internalKeyToSend(env, env.INTERNAL_API_KEY),
+        },
+        body: JSON.stringify(input),
+      }
+    );
     if (!res.ok) {
       const body = (await res.text().catch(() => "")).slice(0, 200);
       await logError(env.DB ?? null, {
