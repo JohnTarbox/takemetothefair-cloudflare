@@ -60,7 +60,7 @@ import { hasDerivedDate, ROLLOVER_INGESTION_METHODS } from "@/lib/events/derived
  * `hasDerivedDate`. The method names are inlined constants, not bound
  * parameters, because callers already sit close to D1's 100-parameter cap.
  */
-const datesProjected =
+export const datesProjected =
   sql<boolean>`(coalesce(${events.rolledFromEventId}, '') <> '' or coalesce(${events.ingestionMethod}, '') in (${sql.raw(
     ROLLOVER_INGESTION_METHODS.map((m) => `'${m}'`).join(", ")
   )}))`.mapWith(Boolean);
