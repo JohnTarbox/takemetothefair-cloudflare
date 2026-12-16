@@ -147,9 +147,19 @@ export const DERIVED_DATE_SHORT = "Projected from last year — not yet publishe
  * confirmed these?", and OPE-384's asks "is that belief backed?".
  */
 export function shouldShowProjectedDateCopy(
-  event: (DerivedDateInput & { datesConfirmed?: boolean | number | null }) | null | undefined
+  event:
+    | (DerivedDateInput & {
+        datesConfirmed?: boolean | number | null;
+        startDate?: Date | string | number | null;
+      })
+    | null
+    | undefined
 ): boolean {
   if (!hasDerivedDate(event)) return false;
+  // OPE-1823: an edition rolled forward with no date shows "TBD", so there is
+  // nothing to call projected. Only an explicit null counts: a caller that did
+  // not load the date must still get the notice.
+  if (event?.startDate === null) return false;
   const confirmed = event?.datesConfirmed;
   // D1 stores this as an integer; Drizzle maps it to boolean. Accept both
   // rather than trusting one — a `1` read as truthy-object would invert this.

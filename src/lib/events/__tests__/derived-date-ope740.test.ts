@@ -142,6 +142,14 @@ describe("shouldShowProjectedDateCopy — a later confirmation supersedes the pr
     expect(shouldShowProjectedDateCopy({ rolledFromEventId: "evt-1" })).toBe(true);
   });
 
+  it("says nothing about projected dates when the edition has no date (OPE-1823)", () => {
+    const rolled = { rolledFromEventId: "evt-1", datesConfirmed: false };
+    expect(shouldShowProjectedDateCopy({ ...rolled, startDate: null })).toBe(false);
+    // The same row with a date, or with the date not loaded, keeps the notice.
+    expect(shouldShowProjectedDateCopy({ ...rolled, startDate: new Date(0) })).toBe(true);
+    expect(shouldShowProjectedDateCopy({ ...rolled, startDate: undefined })).toBe(true);
+  });
+
   it("a confirmed NON-rolled row is still not a projection", () => {
     // The flag must not be able to turn an ordinary event INTO one.
     expect(

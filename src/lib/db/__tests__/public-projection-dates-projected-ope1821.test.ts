@@ -28,7 +28,13 @@ const ddl = (t: SQLiteTable) =>
     .map((c) => `"${c.name}"`)
     .join(", ")})`;
 
-type Seed = { id: string; method: string | null; from: string | null; confirmed: 0 | 1 };
+type Seed = {
+  id: string;
+  method: string | null;
+  from: string | null;
+  confirmed: 0 | 1;
+  undated?: true;
+};
 const SEEDS: Array<Seed & { notice: boolean }> = [
   { id: "annual", method: "annual_rollover", from: null, confirmed: 0, notice: true },
   { id: "auto", method: "auto_rollover", from: "prior", confirmed: 0, notice: true },
@@ -38,15 +44,18 @@ const SEEDS: Array<Seed & { notice: boolean }> = [
   { id: "confirmed", method: "annual_rollover", from: null, confirmed: 1, notice: false },
   { id: "ordinary", method: "web_research", from: null, confirmed: 0, notice: false },
   { id: "blank", method: null, from: "", confirmed: 0, notice: false },
+  // OPE-1823: rolled forward with no date at all, so no date was projected.
+  { id: "undated", method: null, from: "prior", confirmed: 0, undated: true, notice: false },
 ];
 
 beforeEach(() => {
   raw = new Database(":memory:");
   for (const t of [events, venues, promoters]) raw.exec(ddl(t));
   const ins = raw.prepare(
-    "INSERT INTO events (id, ingestion_method, rolled_from_event_id, dates_confirmed) VALUES (?,?,?,?)"
+    "INSERT INTO events (id, ingestion_method, rolled_from_event_id, dates_confirmed, start_date) VALUES (?,?,?,?,?)"
   );
-  for (const s of SEEDS) ins.run(s.id, s.method, s.from, s.confirmed);
+  for (const s of SEEDS)
+    ins.run(s.id, s.method, s.from, s.confirmed, s.undated ? null : 1818244800);
 });
 
 describe("OPE-1821 — projected-date notice survives the public projection", () => {
