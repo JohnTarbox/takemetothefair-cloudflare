@@ -122,7 +122,10 @@ of the operator notice; after that it is ordinary work again.
 
 - **Reader** — `get_tentative_promotion_queue` (MCP, admin-only). Scoped to
   `status IN ('APPROVED','TENTATIVE')` — what the public reader serves. Ranked
-  unchecked-first → tier → soonest → most-viewed. Reports `as_of` (the window is
+  unchecked-first → tier → `traffic_rank` (the previous edition's `view_count`,
+  OPE-1824; crawlers included, so it orders rows and is not an audience figure) →
+  soonest → most-viewed. Also lists unconfirmed projections an older rollover left
+  at lifecycle SCHEDULED; `lifecycle_status` tells them apart. Reports `as_of` (the window is
   `now`-anchored, so two reads differ by events that started in between) and
   `promotions_by_actor_last_30d` (a drain's count cannot reconcile against
   promotions made by another ticket). Read-only; promotion is a separate deliberate

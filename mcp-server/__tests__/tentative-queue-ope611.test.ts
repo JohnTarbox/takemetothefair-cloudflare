@@ -348,3 +348,123 @@ describe("OPE-611 rework — a checked-and-held row is no longer indistinguishab
     expect(out.promotions_by_actor_last_30d).toEqual([{ actor_user_id: "u-admin", promotions: 1 }]);
   });
 });
+
+describe("OPE-1824 — last year's traffic decides the order within a tier", () => {
+  const seedSeries = (id: string) =>
+    raw.exec(
+      `INSERT INTO event_series (id, canonical_slug, name, created_at, updated_at) VALUES ('${id}', '${id}', '${id}', ${nowSecs}, ${nowSecs})`
+    );
+  const link = (slug: string, set: string) =>
+    raw.exec(`UPDATE events SET ${set} WHERE id = '${slug}'`);
+
+  it("sorts by the previous edition's views, and reaches a busy fair past the row limit", async () => {
+    // The old reader cut to the N soonest rows in SQL, then ranked: with a limit
+    // of 2 the October fair was dropped before anything looked at its traffic.
+    for (const s of ["quiet", "busy"]) seedSeries(s);
+    seedEvent({ slug: "quiet-2026", daysOut: -300, status: "APPROVED", views: 12 });
+    seedEvent({ slug: "busy-2026", daysOut: -10, status: "APPROVED", views: 24502 });
+    seedEvent({ slug: "new-show", daysOut: 3, views: 900 });
+    seedEvent({ slug: "quiet-2027", daysOut: 60 });
+    seedEvent({ slug: "busy-2027", daysOut: 355 });
+    for (const s of ["quiet", "busy"])
+      for (const y of [2026, 2027]) link(`${s}-${y}`, `series_id = '${s}'`);
+
+    const rows = await readTentativePromotionQueue(db, NOW, { limit: 2 });
+    expect(rows.map((r) => [r.slug, r.trafficRank, r.priorEditionSlug])).toEqual([
+      ["busy-2027", 24502, "busy-2026"],
+      ["quiet-2027", 12, "quiet-2026"],
+    ]);
+    // No previous edition: last in its tier, whatever its own views say.
+    const all = await readTentativePromotionQueue(db, NOW);
+    expect(all.map((r) => r.slug)).toEqual(["busy-2027", "quiet-2027", "new-show"]);
+    expect(all[2].trafficRank).toBeNull();
+  });
+
+  it("tier still outranks traffic", async () => {
+    seedSeries("s");
+    seedEvent({ slug: "s-2026", daysOut: -10, views: 9999 });
+    seedEvent({ slug: "s-2027", daysOut: 355 });
+    link("s-2026", "series_id = 's'");
+    link("s-2027", "series_id = 's'");
+    seedEvent({ slug: "ready-row", daysOut: 200, datesConfirmed: 1 });
+    seedCitation("ready-row", "official_website");
+    const rows = await readTentativePromotionQueue(db, NOW);
+    expect(rows.map((r) => r.slug)).toEqual(["ready-row", "s-2027"]);
+  });
+
+  it("uses the recorded source edition, and never a merged or rejected one", async () => {
+    seedSeries("m");
+    seedEvent({ slug: "m-2024", daysOut: -700, views: 50 });
+    seedEvent({ slug: "m-2025", daysOut: -365, views: 70 });
+    seedEvent({ slug: "m-dup", daysOut: -20, views: 800 });
+    seedEvent({ slug: "m-rejected", daysOut: -5, views: 900, status: "REJECTED" });
+    seedEvent({ slug: "m-2027", daysOut: 355 });
+    for (const e of ["m-2024", "m-2025", "m-dup", "m-rejected", "m-2027"])
+      link(e, "series_id = 'm'");
+    link("m-dup", "merged_into = 'm-2025'");
+    const one = async () =>
+      (await readTentativePromotionQueue(db, NOW)).find((r) => r.slug === "m-2027");
+    expect((await one())?.priorEditionSlug).toBe("m-2025");
+    link("m-2027", "rolled_from_event_id = 'm-2024'");
+    expect((await one())?.trafficRank).toBe(50);
+    // A merged source edition is a tombstone: fall back to the series.
+    link("m-2027", "rolled_from_event_id = 'm-dup'");
+    expect((await one())?.priorEditionSlug).toBe("m-2025");
+  });
+
+  it("lists an unconfirmed projection stuck at SCHEDULED, but no other SCHEDULED row", async () => {
+    // Cummington Fair 2027's live shape.
+    seedEvent({ slug: "projection", daysOut: 250, status: "TENTATIVE", lifecycle: "SCHEDULED" });
+    seedEvent({
+      slug: "confirmed",
+      daysOut: 250,
+      status: "TENTATIVE",
+      lifecycle: "SCHEDULED",
+      datesConfirmed: 1,
+    });
+    seedEvent({ slug: "approved", daysOut: 250, lifecycle: "SCHEDULED" });
+    const rows = await readTentativePromotionQueue(db, NOW);
+    expect(rows.map((r) => [r.slug, r.lifecycleStatus])).toEqual([["projection", "SCHEDULED"]]);
+  });
+
+  it("the near-term readers still take the soonest event first", async () => {
+    seedSeries("n");
+    seedEvent({ slug: "n-2025", daysOut: -365, views: 5000 });
+    seedEvent({ slug: "n-2026", daysOut: 12 });
+    link("n-2025", "series_id = 'n'");
+    link("n-2026", "series_id = 'n'");
+    seedEvent({ slug: "tomorrow", daysOut: 1 });
+    for (const e of ["n-2026", "tomorrow"]) seedCitation(e, "official_website");
+    const rows = await readTentativePromotionQueue(db, NOW);
+    expect(rows.map((r) => r.slug)).toEqual(["n-2026", "tomorrow"]);
+    expect(selectImminentTentative(rows).map((r) => r.slug)).toEqual(["tomorrow", "n-2026"]);
+  });
+
+  it("the tool shows traffic_rank and counts the whole window, not the page", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(NOW);
+    try {
+      seedSeries("t");
+      seedEvent({ slug: "t-2026", daysOut: -10, views: 321 });
+      seedEvent({ slug: "t-2027", daysOut: 355 });
+      link("t-2026", "series_id = 't'");
+      link("t-2027", "series_id = 't'");
+      seedEvent({ slug: "other", daysOut: 5 });
+      const server = new CapturingMcpServer();
+      registerAdminTools(server as never, db, { userId: "u", role: "ADMIN" } as never, {} as never);
+      const res = (await server.invoke("get_tentative_promotion_queue", { limit: 1 })) as {
+        content: Array<{ text: string }>;
+      };
+      const out = JSON.parse(res.content[0].text);
+      expect(out.counts.total).toBe(2);
+      expect(out.returned).toBe(1);
+      expect(out.events[0]).toMatchObject({
+        slug: "t-2027",
+        traffic_rank: 321,
+        prior_edition: "t-2026",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

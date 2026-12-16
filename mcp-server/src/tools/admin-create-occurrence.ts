@@ -52,7 +52,13 @@ export function registerCreateOccurrenceTool(server: McpServer, auth: AuthContex
       start_date: z.string().optional().describe("YYYY-MM-DD; omit for a dates-TBD skeleton."),
       end_date: z.string().optional().describe("YYYY-MM-DD."),
       description: z.string().optional(),
-      image_url: z.string().optional(),
+      image_url: z
+        .string()
+        .nullable()
+        .optional()
+        .describe("Omit to inherit the series image; null to create the edition with no image."),
+      categories: z.array(z.string()).optional().describe("Override the series categories."),
+      tags: z.array(z.string()).optional().describe("Override the series tags."),
       rolled_from_event_id: z
         .string()
         .optional()

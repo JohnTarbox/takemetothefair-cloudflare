@@ -18,6 +18,7 @@ import type { AuthContext } from "../auth.js";
 import { adminActions, events } from "../schema.js";
 import { decodeHtmlEntities } from "../helpers.js";
 import {
+  awaitsDateConfirmation,
   readTentativePromotionQueue,
   selectImminentTentative,
   IMMINENT_DAYS,
@@ -59,7 +60,9 @@ export function registerTentativeQueueTool(server: McpServer, db: Db, auth: Auth
 
   server.tool(
     "get_tentative_promotion_queue",
-    "OPE-611. Upcoming APPROVED or TENTATIVE-status events (the two the public reader serves) still at lifecycle_status='TENTATIVE', ranked by promotion readiness. " +
+    "OPE-611. Upcoming APPROVED or TENTATIVE-status events (the two the public reader serves) still at lifecycle_status='TENTATIVE', plus unconfirmed projections an older rollover left at SCHEDULED (see `lifecycle_status`), ranked by promotion readiness. " +
+      "Within a tier, rows sort by `traffic_rank`, highest first: the page views of the previous edition in the same series (`prior_edition`), null and last when there is none. " +
+      "It comes from view_count, which includes crawlers, so use it for order and not as an audience figure. " +
       "Every downstream consumer that filters on lifecycle_status='SCHEDULED' — the weekend digest and any feed built on the same predicate — silently drops these, " +
       "so an event can be complete, sourced and publicly visible yet absent from the digest. " +
       "Tiers: 'ready' = dates_confirmed AND an active official_website citation on start_date (not on meetmeatthefair.com) AND no gate_flags; 'probable' = such a citation but one of the other two unmet; " +
@@ -87,9 +90,9 @@ export function registerTentativeQueueTool(server: McpServer, db: Db, auth: Auth
       const asOf = new Date();
       const rows = await readTentativePromotionQueue(db, asOf, {
         withinSeconds: params.within_days == null ? undefined : params.within_days * 86400,
-        limit: params.limit ?? 50,
       });
-      const filtered = params.tier ? rows.filter((r) => r.tier === params.tier) : rows;
+      const matching = params.tier ? rows.filter((r) => r.tier === params.tier) : rows;
+      const filtered = matching.slice(0, params.limit ?? 50);
 
       const counts = {
         total: rows.length,
@@ -97,6 +100,7 @@ export function registerTentativeQueueTool(server: McpServer, db: Db, auth: Auth
         probable: rows.filter((r) => r.tier === "probable").length,
         unverified: rows.filter((r) => r.tier === "unverified").length,
         recently_checked: rows.filter((r) => r.recentlyChecked).length,
+        with_prior_edition: rows.filter((r) => r.trafficRank != null).length,
         // What the operator notice would email about right now.
         imminent_actionable: selectImminentTentative(rows).length,
       };
@@ -108,7 +112,9 @@ export function registerTentativeQueueTool(server: McpServer, db: Db, auth: Auth
             text: JSON.stringify(
               {
                 as_of: asOf.toISOString(),
+                // Counts cover the whole window; `returned` is what `limit` left.
                 counts,
+                returned: filtered.length,
                 imminent_days: IMMINENT_DAYS,
                 recheck_after_days: RECHECK_AFTER_DAYS,
                 promotions_by_actor_last_30d: await promotionsByActor(db, asOf),
@@ -116,10 +122,13 @@ export function registerTentativeQueueTool(server: McpServer, db: Db, auth: Auth
                   slug: r.slug,
                   name: r.name,
                   tier: r.tier,
+                  traffic_rank: r.trafficRank,
+                  prior_edition: r.priorEditionSlug,
                   days_out: r.daysOut,
                   starts: r.startDate?.toISOString().slice(0, 10) ?? null,
                   dates_confirmed: r.datesConfirmed,
                   status: r.status,
+                  lifecycle_status: r.lifecycleStatus,
                   official_citations: r.officialCitations,
                   official_citations_other_fields: r.officialCitationsOtherFields,
                   last_checked_at: r.lastCheckedAt?.toISOString() ?? null,
@@ -157,7 +166,13 @@ export function registerTentativeQueueTool(server: McpServer, db: Db, auth: Auth
     },
     async (params) => {
       const [row] = await db
-        .select({ id: events.id, slug: events.slug, lifecycleStatus: events.lifecycleStatus })
+        .select({
+          id: events.id,
+          slug: events.slug,
+          status: events.status,
+          lifecycleStatus: events.lifecycleStatus,
+          datesConfirmed: events.datesConfirmed,
+        })
         .from(events)
         .where(eq(events.id, params.event_id))
         .limit(1);
@@ -167,7 +182,7 @@ export function registerTentativeQueueTool(server: McpServer, db: Db, auth: Auth
           isError: true,
         };
       }
-      if (row.lifecycleStatus !== "TENTATIVE") {
+      if (!awaitsDateConfirmation(row)) {
         // A check note on a SCHEDULED row would read as a held verdict on a row
         // that is not held. Refuse rather than record something misleading.
         return {
@@ -194,7 +209,11 @@ export function registerTentativeQueueTool(server: McpServer, db: Db, auth: Auth
         actorUserId: auth.userId,
         targetType: "event",
         targetId: row.id,
-        payloadJson: JSON.stringify({ lifecycle: "TENTATIVE", note: params.note, slug: row.slug }),
+        payloadJson: JSON.stringify({
+          lifecycle: row.lifecycleStatus,
+          note: params.note,
+          slug: row.slug,
+        }),
         createdAt: now,
       });
       return {
