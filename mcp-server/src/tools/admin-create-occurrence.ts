@@ -12,14 +12,13 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
-import { internalKeyToSend } from "@takemetothefair/utils";
+import { mainAppFetch, type MainAppEnv } from "../main-app-fetch.js";
 
-interface Env {
-  MAIN_APP_URL?: string;
-  INTERNAL_API_KEY?: string;
-}
-
-export function registerCreateOccurrenceTool(server: McpServer, auth: AuthContext, env?: Env) {
+export function registerCreateOccurrenceTool(
+  server: McpServer,
+  auth: AuthContext,
+  env?: MainAppEnv
+) {
   if (auth.role !== "ADMIN") return;
 
   server.tool(
@@ -78,12 +77,11 @@ export function registerCreateOccurrenceTool(server: McpServer, auth: AuthContex
           isError: true,
         };
       }
-      const res = await fetch(`${env.MAIN_APP_URL}/api/admin/occurrences/create`, {
+      // The service binding, not the public URL: from the `mmatf_` token path a
+      // public fetch to our own zone returned 522 (OPE-1823).
+      const res = await mainAppFetch(env, "/api/admin/occurrences/create", "fetch", {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-internal-key": internalKeyToSend(env, env.INTERNAL_API_KEY),
-        },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(params),
       });
       const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
