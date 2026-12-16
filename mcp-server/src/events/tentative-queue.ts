@@ -90,6 +90,19 @@ export interface TentativeQueueRow {
   startDate: Date | null;
   daysOut: number;
   viewCount: number;
+  /**
+   * OPE-1824 — page views of the previous edition in the same series, null when
+   * there is none. A next-year row is new and has almost no views of its own, so
+   * last year's page is the only evidence of how many people will look for it.
+   *
+   * ⚠️ `events.view_count` includes crawlers. No per-page human count is stored
+   * (checked 2026-12-16: GA4 is kept site-wide only, and GSC holds Google clicks
+   * only), so use this to ORDER rows, not as an audience figure.
+   */
+  trafficRank: number | null;
+  priorEditionSlug: string | null;
+  /** TENTATIVE, or SCHEDULED for an unconfirmed projection (OPE-1824). */
+  lifecycleStatus: string;
   datesConfirmed: boolean;
   gateFlags: string | null;
   /** Active official_website citations on `start_date`, excluding our own host. */
@@ -121,6 +134,9 @@ interface RawRow {
   dates_confirmed: number | null;
   gate_flags: string | null;
   status: string;
+  lifecycle_status: string;
+  prior_views: number | null;
+  prior_slug: string | null;
   official_citations: number | null;
   official_other_fields: number | null;
   any_citations: number | null;
@@ -148,12 +164,62 @@ export function readinessTier(input: {
   return "probable";
 }
 
+const TIER_ORDER: Record<ReadinessTier, number> = { ready: 0, probable: 1, unverified: 2 };
+
 /**
- * Upcoming APPROVED + TENTATIVE events, ranked by promotion readiness.
+ * Drain order: unchecked first, then tier, then last year's traffic, then
+ * soonest, then this row's own views.
  *
- * Ranking is tier first, then soonest, then most-viewed — so the operator's
- * attention goes to the rows that are both defensible and about to matter,
- * which is the order in which the gem show would have surfaced.
+ * Unchecked first because a held verdict is the LAST thing a drain should
+ * re-open, and the reason every earlier pass started with re-work. Rows with no
+ * previous edition sort after every row that has one (OPE-1824).
+ */
+function byTraffic(a: TentativeQueueRow, b: TentativeQueueRow): number {
+  if (a.recentlyChecked !== b.recentlyChecked) return a.recentlyChecked ? 1 : -1;
+  if (a.tier !== b.tier) return TIER_ORDER[a.tier] - TIER_ORDER[b.tier];
+  const traffic = (b.trafficRank ?? -1) - (a.trafficRank ?? -1);
+  if (traffic !== 0) return traffic;
+  if (a.daysOut !== b.daysOut) return a.daysOut - b.daysOut;
+  return b.viewCount - a.viewCount;
+}
+
+/**
+ * Tier, then soonest, then most-viewed. For the near-term readers (the operator
+ * notice and the auto-promotion cap), where the next event to open comes first.
+ */
+export function bySoonest(a: TentativeQueueRow, b: TentativeQueueRow): number {
+  if (a.tier !== b.tier) return TIER_ORDER[a.tier] - TIER_ORDER[b.tier];
+  if (a.daysOut !== b.daysOut) return a.daysOut - b.daysOut;
+  return b.viewCount - a.viewCount;
+}
+
+/**
+ * Is this row waiting for its dates to be confirmed?
+ *
+ * OPE-1824 — older rollovers created the 2027 row with status TENTATIVE and
+ * unconfirmed dates but lifecycle SCHEDULED. Read by lifecycle alone, all 116 of
+ * them (Cummington Fair among them) were missing from the queue.
+ */
+export function awaitsDateConfirmation(row: {
+  status: string;
+  lifecycleStatus: string;
+  datesConfirmed: boolean | null;
+}): boolean {
+  if (row.lifecycleStatus === "TENTATIVE") return true;
+  return (
+    row.lifecycleStatus === "SCHEDULED" &&
+    row.status === "TENTATIVE" &&
+    row.datesConfirmed === false
+  );
+}
+
+/**
+ * Upcoming APPROVED + TENTATIVE events still waiting on a decision, in drain
+ * order (see byTraffic).
+ *
+ * `limit` is applied AFTER sorting. It used to be a SQL LIMIT on start_date, so
+ * the default 50 rows were the 50 soonest and a busy autumn fair could never
+ * reach the ranking at all (OPE-1824).
  */
 export async function readTentativePromotionQueue(
   db: Db,
@@ -162,14 +228,14 @@ export async function readTentativePromotionQueue(
 ): Promise<TentativeQueueRow[]> {
   const nowSecs = Math.floor(now.getTime() / 1000);
   const cutoff = opts.withinSeconds != null ? nowSecs + opts.withinSeconds : null;
-  const limit = opts.limit ?? 200;
 
   // Raw SQL for the two correlated citation counts: expressing them as drizzle
   // subqueries costs two extra round trips per row, and this runs on a cron
   // over a few hundred rows.
   const rows = await db.all<RawRow>(sql`
     SELECT e.id, e.slug, e.name, e.start_date, e.view_count,
-           e.dates_confirmed, e.gate_flags, e.status,
+           e.dates_confirmed, e.gate_flags, e.status, e.lifecycle_status,
+           p.view_count AS prior_views, p.slug AS prior_slug,
            e.lifecycle_last_checked_at, e.lifecycle_check_note,
            (SELECT COUNT(*) FROM event_data_citations c
              WHERE c.event_id = e.id AND c.state = 'active'
@@ -183,18 +249,30 @@ export async function readTentativePromotionQueue(
            (SELECT COUNT(*) FROM event_data_citations c
              WHERE c.event_id = e.id AND c.state = 'active') AS any_citations
       FROM events e
+      -- OPE-1824: the previous edition. The row this one was rolled from when
+      -- that is recorded, otherwise the latest earlier edition in the series.
+      LEFT JOIN events p ON p.id = COALESCE(
+        (SELECT r.id FROM events r
+          WHERE r.id = e.rolled_from_event_id AND r.merged_into IS NULL),
+        (SELECT s.id FROM events s
+          WHERE s.series_id = e.series_id AND s.id != e.id
+            AND s.start_date < e.start_date
+            AND s.merged_into IS NULL AND s.status != 'REJECTED'
+          ORDER BY s.start_date DESC LIMIT 1))
      -- OPE-611 rework: the public reader serves APPROVED and TENTATIVE
      -- (PUBLIC_EVENT_STATUSES); scoping to APPROVED hid rows on identical footing.
      WHERE e.status IN ('APPROVED', 'TENTATIVE')
-       AND e.lifecycle_status = 'TENTATIVE'
+       -- Same rule as awaitsDateConfirmation.
+       AND (e.lifecycle_status = 'TENTATIVE'
+            OR (e.lifecycle_status = 'SCHEDULED' AND e.status = 'TENTATIVE'
+                AND e.dates_confirmed = 0))
+       AND e.merged_into IS NULL
        AND e.start_date IS NOT NULL
        AND e.start_date >= ${nowSecs}
        ${cutoff == null ? sql`` : sql`AND e.start_date <= ${cutoff}`}
-     ORDER BY e.start_date ASC
-     LIMIT ${limit}
   `);
 
-  return rows
+  const ranked = rows
     .map((r): TentativeQueueRow => {
       const officialCitations = Number(r.official_citations ?? 0);
       const datesConfirmed = Number(r.dates_confirmed ?? 0) === 1;
@@ -212,6 +290,9 @@ export async function readTentativePromotionQueue(
         startDate: startSecs == null ? null : new Date(startSecs * 1000),
         daysOut: startSecs == null ? 0 : Math.floor((startSecs - nowSecs) / 86400),
         viewCount: Number(r.view_count ?? 0),
+        trafficRank: r.prior_slug == null ? null : Number(r.prior_views ?? 0),
+        priorEditionSlug: r.prior_slug ?? null,
+        lifecycleStatus: r.lifecycle_status,
         datesConfirmed,
         gateFlags,
         officialCitations,
@@ -224,15 +305,8 @@ export async function readTentativePromotionQueue(
         recentlyChecked: checkedSecs != null && nowSecs - checkedSecs < RECHECK_AFTER_DAYS * 86400,
       };
     })
-    .sort((a, b) => {
-      // Unchecked work first: a held verdict is the LAST thing a drain should
-      // re-open, and the reason every earlier pass started with re-work.
-      if (a.recentlyChecked !== b.recentlyChecked) return a.recentlyChecked ? 1 : -1;
-      const rank = { ready: 0, probable: 1, unverified: 2 } as const;
-      if (rank[a.tier] !== rank[b.tier]) return rank[a.tier] - rank[b.tier];
-      if (a.daysOut !== b.daysOut) return a.daysOut - b.daysOut;
-      return b.viewCount - a.viewCount;
-    });
+    .sort(byTraffic);
+  return opts.limit == null ? ranked : ranked.slice(0, opts.limit);
 }
 
 /**
@@ -260,15 +334,17 @@ export async function readTentativePromotionQueue(
  * the wallpaper problem this avoids.
  */
 export function selectImminentTentative(rows: TentativeQueueRow[]): TentativeQueueRow[] {
-  return rows.filter(
-    (r) =>
-      r.tier !== "unverified" &&
-      // OPE-611 rework — a human already looked and held it. Re-mailing it
-      // daily is the wallpaper this notice was designed not to be.
-      !r.recentlyChecked &&
-      r.daysOut <= IMMINENT_DAYS &&
-      r.daysOut >= 0
-  );
+  return rows
+    .filter(
+      (r) =>
+        r.tier !== "unverified" &&
+        // OPE-611 rework — a human already looked and held it. Re-mailing it
+        // daily is the wallpaper this notice was designed not to be.
+        !r.recentlyChecked &&
+        r.daysOut <= IMMINENT_DAYS &&
+        r.daysOut >= 0
+    )
+    .sort(bySoonest);
 }
 
 /** One human-readable line per row, for the operator email. */

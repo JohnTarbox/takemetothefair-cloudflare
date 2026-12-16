@@ -39,7 +39,7 @@ import { adminActions, agentHeartbeats, eventDataCitations, events } from "../sc
 import type { Db } from "../db.js";
 import { logError } from "../logger.js";
 import { fetchVendorSite, type SiteFetchResult } from "../enrichment/fetch-site.js";
-import { readTentativePromotionQueue, SELF_HOST } from "./tentative-queue.js";
+import { bySoonest, readTentativePromotionQueue, SELF_HOST } from "./tentative-queue.js";
 import { pageAgreesWithStartDate, type DisagreeReason } from "./page-date-agreement.js";
 
 /** The ticket's window: an event starting within 21 days. */
@@ -280,10 +280,10 @@ export async function runTentativeAutopromote(
     const queue = await retry(() =>
       readTentativePromotionQueue(db, now, {
         withinSeconds: PROMOTE_WITHIN_DAYS * 86400,
-        limit: 500,
       })
     );
-    let candidates = queue.filter((r) => r.tier === "ready" && !r.recentlyChecked);
+    // Soonest first, so PROMOTE_LIMIT never drops an event about to open.
+    let candidates = queue.filter((r) => r.tier === "ready" && !r.recentlyChecked).sort(bySoonest);
 
     // A row this rule already reversed waits for a person (the review flag).
     if (candidates.length > 0) {
