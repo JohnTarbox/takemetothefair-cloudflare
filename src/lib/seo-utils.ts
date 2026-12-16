@@ -154,10 +154,12 @@ export function buildEventTitle(event: {
   // event ending 2026-12-31 23:59:59 ET (stored 2027-01-01T04:59:59Z) in 2027,
   // which would append the wrong year to the SEO title.
   const year = event.startDate ? getVenueZoneYear(event.startDate) : null;
-  const name =
-    year && Number.isFinite(year) && !nameLower.includes(String(year))
-      ? `${rawName} ${year}`
-      : rawName;
+  // A year-end event is named for the year it welcomes: "First Night Boston 2027"
+  // starts on Dec 31, 2026. Appending 2026 gave "First Night Boston 2027 2026",
+  // and "2027" is what people search, so the following year counts as carried too.
+  const nameHasYear =
+    !!year && (nameLower.includes(String(year)) || nameLower.includes(String(year + 1)));
+  const name = year && Number.isFinite(year) && !nameHasYear ? `${rawName} ${year}` : rawName;
 
   // Statewide path
   if (event.isStatewide) {

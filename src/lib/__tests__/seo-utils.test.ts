@@ -325,6 +325,23 @@ describe("buildEventTitle", () => {
     expect(out).not.toContain("2027 2027");
   });
 
+  it("does not append the start year when the name carries the year it welcomes", () => {
+    const out = buildEventTitle({
+      name: "First Night Boston 2027",
+      startDate: new Date("2026-12-31T17:00:00Z"),
+      venue: { city: "Boston", state: "MA" },
+    });
+    expect(out).toBe("First Night Boston 2027 · MA");
+  });
+
+  it("still appends the start year when the name carries an older year", () => {
+    const out = buildEventTitle({
+      name: "Founders 1826 Muster",
+      startDate: new Date("2026-06-06T12:00:00Z"),
+    });
+    expect(out).toBe("Founders 1826 Muster 2026");
+  });
+
   it("adds the year on a statewide event", () => {
     const out = buildEventTitle({
       name: "207 Beer Week",
