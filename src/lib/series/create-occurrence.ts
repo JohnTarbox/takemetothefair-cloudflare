@@ -14,6 +14,7 @@ import { events, eventSeries, eventDays, adminActions } from "@/lib/db/schema";
 import {
   createSlug,
   appendSlugSegment,
+  classifySource,
   deriveEditionKey,
   isEditionKey,
   unsafeSlug,
@@ -361,6 +362,8 @@ export async function createOccurrenceForSeries(
     sourceName: input.sourceName ?? "series-occurrence",
     ingestionMethod: input.ingestionMethod ?? "admin_manual",
     sourceUrl: input.sourceUrl ?? null,
+    // OPE-1839 — as on every other create path; null when no source was given.
+    sourceDomain: classifySource(input.sourceName, input.sourceUrl).sourceDomain,
     syncEnabled: false,
     createdAt: now,
     updatedAt: now,

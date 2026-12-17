@@ -109,6 +109,7 @@ describe("provenance reaches the row (the OPE-491 fix this route bypassed)", () 
     expect(row().source_url).toBe("https://clamfestival.org/");
     expect(row().source_name).toBe("daily-discovery");
     expect(row().ingestion_method).toBe("web_research");
+    expect(row().source_domain).toBe("clamfestival.org"); // OPE-1839
   });
 
   it("still defaults when the caller supplies nothing — the rollover case", async () => {
@@ -119,6 +120,7 @@ describe("provenance reaches the row (the OPE-491 fix this route bypassed)", () 
     expect(row().source_name).toBe("series-occurrence");
     expect(row().ingestion_method).toBe("admin_manual");
     expect(row().source_url).toBeNull();
+    expect(row().source_domain).toBeNull();
   });
 });
 
