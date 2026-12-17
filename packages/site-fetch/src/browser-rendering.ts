@@ -110,7 +110,15 @@ export type FetchOutcome =
        */
       transport?: "https" | "http";
     }
-  | { ok: false; status: number | null; error: string; userMessage: string };
+  | {
+      ok: false;
+      status: number | null;
+      error: string;
+      userMessage: string;
+      /** OPE-1250 — set when a server answered with an error status: where the
+       *  redirects led, which Browser Rendering cannot tell us. */
+      finalUrl?: string;
+    };
 
 export interface BrowserRenderingEnv {
   CLOUDFLARE_ACCOUNT_ID?: string;
@@ -307,7 +315,13 @@ async function fetchOnce(
     } else {
       userMessage = `Failed to fetch page (${response.status})`;
     }
-    return { ok: false, status: response.status, error: `http-${response.status}`, userMessage };
+    return {
+      ok: false,
+      status: response.status,
+      error: `http-${response.status}`,
+      userMessage,
+      finalUrl: response.url,
+    };
   }
   const contentType = response.headers.get("content-type") || "";
   if (!contentType.includes("text/html") && !contentType.includes("text/plain")) {

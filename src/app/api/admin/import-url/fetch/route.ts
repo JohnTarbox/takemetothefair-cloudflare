@@ -12,6 +12,8 @@ import {
   isEmptyExtraction,
   detectChallengePage,
   CHALLENGE_USER_MESSAGE,
+  isGoogleImageResult,
+  pageBehindLandedUrl,
 } from "@takemetothefair/site-fetch";
 import { getCloudflareEnv } from "@/lib/cloudflare";
 import { logError } from "@/lib/logger";
@@ -315,17 +317,27 @@ export const GET = withAuthorized(
       // OPE-1250 — the page's own URL is where the redirect LANDED, not the
       // link we were handed. Resolving anchors against `share.google/…` turned
       // wgme.com's relative nav into `share.google/news/…` (37da2bf5) and the
-      // same-site filter compared against the wrong site. Only the standard
-      // path exposes redirects; Browser Rendering keeps the requested URL.
-      const finalUrl = fetchMethod === "standard" && standard.ok ? standard.finalUrl : undefined;
-      const pageUrl = finalUrl ?? parsedUrl.href;
-      const links = extractAnchors(html, pageUrl).filter((link) => {
-        try {
-          return isSameSite(link.url, pageUrl) || isTicketVendorHost(new URL(link.url).hostname);
-        } catch {
-          return false;
-        }
-      });
+      // same-site filter compared against the wrong site.
+      //
+      // Browser Rendering does not expose redirects, but the standard fetch that
+      // preceded it already followed them, so its landing is used on both paths.
+      // Dropping it there is how d2f05162 stored the short link. That link was a
+      // shared Google IMAGE result: the source is the page the image is on, and
+      // the result page's own links are unrelated events, so none are returned.
+      const landedUrl = standard.finalUrl;
+      const pageUrl = landedUrl ?? parsedUrl.href;
+      const finalUrl = pageBehindLandedUrl(landedUrl);
+      const links = isGoogleImageResult(pageUrl)
+        ? []
+        : extractAnchors(html, pageUrl).filter((link) => {
+            try {
+              return (
+                isSameSite(link.url, pageUrl) || isTicketVendorHost(new URL(link.url).hostname)
+              );
+            } catch {
+              return false;
+            }
+          });
 
       return NextResponse.json({
         success: true,
