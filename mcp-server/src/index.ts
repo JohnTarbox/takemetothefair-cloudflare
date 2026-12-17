@@ -117,6 +117,7 @@ import { runScheduledStalePageRadar } from "./goodwill/stale-page-radar.js";
 import { runOccurredTransitionSweep } from "./event-occurred-sweep.js";
 import { runTentativeAutopromote } from "./events/tentative-autopromote.js";
 import { runElapsedPendingExpiry } from "./events/elapsed-pending-expiry.js";
+import { runClassifierRollup } from "./inbound/classifier-health.js";
 
 import { runInboundExceptionNotice } from "./inbound-exception-notice.js";
 import { runUnterminatedCrossingNotice } from "./inbound/unterminated-crossing-notice.js";
@@ -2236,7 +2237,7 @@ export default {
           // Promotes only when a fresh read of the cited organizer page agrees
           // (John's option 2). Kill switch: TENTATIVE_AUTOPROMOTE_ENABLED="false".
           [
-            "tentative-autopromote+elapsed-pending-expiry+operator-queue-notice",
+            "tentative-autopromote+elapsed-pending-expiry+classifier-rollup+operator-queue-notice",
             () =>
               sequenceCronTasks(env.DB, controller.cron, [
                 [
@@ -2261,6 +2262,14 @@ export default {
                       return;
                     }
                     await runElapsedPendingExpiry(getDb(env.DB));
+                  },
+                ],
+                // OPE-1615 item 6 — the classifier's daily error/retry figures,
+                // before the digest that reports them. Read-only over mail.
+                [
+                  "classifier-rollup",
+                  async () => {
+                    await runClassifierRollup(getDb(env.DB));
                   },
                 ],
                 ["operator-queue-notice", () => runScheduledOperatorQueueNotice(env)],
