@@ -10,7 +10,8 @@
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { jsonContent } from "../helpers.js";
+import { classifySource, unrecognisedSourceLabel } from "@takemetothefair/utils";
+import { decodeHtmlEntities, jsonContent } from "../helpers.js";
 import type { AuthContext } from "../auth.js";
 import { mainAppFetch, type MainAppEnv } from "../main-app-fetch.js";
 
@@ -69,6 +70,30 @@ export function registerCreateOccurrenceTool(
         .describe(
           "Multi-edition series only: the edition's URL key, YYYY-MM[-suffix]. Omit to derive it from start_date."
         ),
+      source_label: z
+        .string()
+        .trim()
+        .min(1)
+        .max(64)
+        .optional()
+        .describe(
+          "How this edition was found, with the same labels as suggest_event: automated discovery passes 'daily-discovery' (stores ingestion_method='discovery'). An unrecognised label falls back to inference from source_url and is reported in warnings.source_label_unrecognised. Omit for operator-entered editions: ingestion_method stays 'admin_manual'."
+        ),
+      source_url: z
+        .string()
+        .url()
+        .optional()
+        .describe("Page this edition was found on. Does not change ingestion_method by itself."),
+      source_name: z
+        .string()
+        .trim()
+        .min(1)
+        .max(200)
+        .transform(decodeHtmlEntities)
+        .optional()
+        .describe(
+          "Name of the source we cite, e.g. the organizer's domain. Defaults to source_label, else 'series-occurrence'. Does not change ingestion_method."
+        ),
     },
     async (params) => {
       if (!env?.MAIN_APP_URL || !env?.INTERNAL_API_KEY) {
@@ -77,12 +102,25 @@ export function registerCreateOccurrenceTool(
           isError: true,
         };
       }
+      // OPE-1839 — the label says HOW the edition was found, so it alone sets
+      // ingestion_method, through suggest_event's classifier. Without one the
+      // route's default (admin_manual) stands, even when a URL is given: an
+      // operator pasting a link is not a scrape.
+      const { source_label: sourceLabel, ...rest } = params;
+      const body = sourceLabel
+        ? {
+            ...rest,
+            source_name: params.source_name ?? sourceLabel,
+            ingestion_method: classifySource(sourceLabel, params.source_url).ingestionMethod,
+          }
+        : rest;
+      const unrecognised = unrecognisedSourceLabel(sourceLabel, params.source_url);
       // The service binding, not the public URL: from the `mmatf_` token path a
       // public fetch to our own zone returned 522 (OPE-1823).
       const res = await mainAppFetch(env, "/api/admin/occurrences/create", "fetch", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(params),
+        body: JSON.stringify(body),
       });
       const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
       if (!res.ok || !data) {
@@ -90,7 +128,20 @@ export function registerCreateOccurrenceTool(
           (data?.error as string | undefined) ?? `create_occurrence failed: HTTP ${res.status}`;
         return { content: [{ type: "text", text: err }], isError: true };
       }
-      return { content: [jsonContent(data)] };
+      return {
+        content: [
+          jsonContent(
+            unrecognised && data.created
+              ? {
+                  ...data,
+                  warnings: {
+                    source_label_unrecognised: `source_label "${unrecognised.label}" is not a known provenance label; ingestion_method fell back to "${unrecognised.fellBackTo}".`,
+                  },
+                }
+              : data
+          ),
+        ],
+      };
     }
   );
 }
