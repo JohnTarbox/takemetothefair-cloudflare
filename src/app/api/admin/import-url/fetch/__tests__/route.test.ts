@@ -505,4 +505,55 @@ describe("GET /api/admin/import-url/fetch — OPE-1250 post-redirect page URL", 
     expect(body.finalUrl).toBeUndefined();
     expect(vi.mocked(extractAnchors).mock.calls[0][1]).toBe("https://example.com/ok");
   });
+
+  /** share link → `landed`, which answers `direct`; Browser Rendering then succeeds. */
+  function renderedAfterRedirect(landed: string, direct: () => Response) {
+    global.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const u = String(input);
+      if (u.includes("/browser-rendering/content")) {
+        return new Response(
+          JSON.stringify({ success: true, result: "<html><body>rendered page</body></html>" }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      return u === landed
+        ? direct()
+        : new Response(null, { status: 302, headers: { location: landed } });
+    }) as unknown as typeof fetch;
+  }
+
+  it("keeps the landed URL when the page had to be rendered (403 after the redirect)", async () => {
+    const landed = "https://www.newscentermaine.com/article/common-ground-fair";
+    renderedAfterRedirect(landed, () => new Response("denied", { status: 403 }));
+    const { extractAnchors } = await import("@/lib/url-import/html-parser");
+    vi.mocked(extractAnchors).mockReturnValue([]);
+    const res = await GET(makeRequest("https://share.google/VrKqiWtBJb2ZuJLOc"), noParams);
+    expect(await res.json()).toMatchObject({
+      success: true,
+      fetchMethod: "browser-rendering",
+      finalUrl: landed,
+    });
+    expect(vi.mocked(extractAnchors).mock.calls.at(-1)?.[1]).toBe(landed);
+  });
+
+  it("a shared Google image result reports the page the image is on, and no related links", async () => {
+    const source = "https://www.facebook.com/events/gardner-elks/1055975506845276/";
+    const landed = `https://www.google.com/imgres?imgurl=https://x.example/a.jpg&imgrefurl=${source}&docid=F`;
+    const { extractAnchors, extractTextFromHtml } = await import("@/lib/url-import/html-parser");
+    vi.mocked(extractAnchors).mockReturnValue([
+      { url: "https://www.google.com/goto?url=abc", text: "Springfield Craft Fair Tickets" },
+    ]);
+    vi.mocked(extractTextFromHtml).mockReturnValueOnce(""); // the plain fetch: a JS-only shell
+    renderedAfterRedirect(
+      landed,
+      () => new Response("<html></html>", { headers: { "content-type": "text/html" } })
+    );
+    const res = await GET(makeRequest("https://share.google/r7B856ux88SvzrIw6"), noParams);
+    expect(await res.json()).toMatchObject({
+      success: true,
+      fetchMethod: "browser-rendering",
+      finalUrl: source,
+      links: [],
+    });
+  });
 });
