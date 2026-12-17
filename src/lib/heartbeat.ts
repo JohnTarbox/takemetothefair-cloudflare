@@ -240,6 +240,38 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
       ),
   },
   {
+    // OPE-1845 — every "List my event" press beacons how it ended
+    // (`list_submit_outcome`). Conditional on demand, because the form can go a
+    // week without a press. Red = three presses in a row, since the newest
+    // outcome (or since arming), with no outcome behind them. One is a tab
+    // closed mid-request; three means the outcome writer is dead or the form is
+    // breaking after the press. Seeded ENABLED in drizzle/0451.
+    name: "list-submit-outcome",
+    ownerOpe: "OPE-1845",
+    label: "Every /list-your-event submit press records its outcome",
+    priority: "P1",
+    expectedWindowHours: 24,
+    lastEvidenceAt: async (db) => {
+      const since = sql`max(
+        coalesce((select max(${analyticsEvents.timestamp}) from ${analyticsEvents} where ${analyticsEvents.eventName} = 'list_submit_outcome'), 0),
+        coalesce((select ${heartbeatProbes.enabledAt} from ${heartbeatProbes} where ${heartbeatProbes.probeName} = 'list-submit-outcome'), 4102444800)
+      )`;
+      const [third] = await db
+        .select({ t: analyticsEvents.timestamp })
+        .from(analyticsEvents)
+        .where(
+          and(
+            eq(analyticsEvents.eventName, "list_submitted"),
+            sql`${analyticsEvents.timestamp} > ${since}`
+          )
+        )
+        .orderBy(analyticsEvents.timestamp)
+        .limit(1)
+        .offset(2);
+      return third?.t ?? new Date();
+    },
+  },
+  {
     // OPE-1480 — proof that venue CREATION still pulls Google's accessibility +
     // parking (geocodeNewVenue → fillVenueGoogleAmenities), so the OPE-1479
     // "About the venue (from Google)" line does not decay into "Not published"

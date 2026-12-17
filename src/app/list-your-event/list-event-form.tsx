@@ -21,7 +21,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { EVENT_CATEGORIES, PUBLIC_EVENT_STATUSES } from "@/lib/constants";
-import { trackFunnelInteracted, trackFunnelView, makeSubmitAttemptTracker } from "@/lib/analytics";
+import {
+  track,
+  trackFunnelInteracted,
+  trackFunnelView,
+  makeSubmitAttemptTracker,
+} from "@/lib/analytics";
 import {
   EMPTY_LIST_YOUR_EVENT_INPUT,
   LIST_YOUR_EVENT_STATE_OPTIONS,
@@ -31,6 +36,12 @@ import {
   type ListYourEventField,
   type ListYourEventInput,
 } from "@/lib/list-your-event/payload";
+import {
+  LIST_SUBMIT_OUTCOME_EVENT,
+  invalidFields,
+  invalidFieldsMessage,
+  type ListSubmitOutcome,
+} from "@/lib/list-your-event/submit-outcome";
 
 // Turnstile widget types — must stay structurally identical to the copies in
 // suggest-event/page.tsx and (auth)/register/page.tsx, or the global
@@ -75,8 +86,10 @@ interface SubmitResponse {
   success: boolean;
   error?: string;
   retryAfter?: number;
-  event?: { id: string; slug: string; name: string };
+  event?: { id: string; slug?: string; name: string };
   receiptSent?: boolean;
+  /** "occurrence_exists" = this edition was already held, so nothing was stored. */
+  routed?: "occurrence" | "occurrence_exists";
 }
 
 type Phase = "form" | "duplicate" | "submitting" | "done";
@@ -93,11 +106,17 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
   const [formError, setFormError] = useState("");
   const [phase, setPhase] = useState<Phase>("form");
   const [duplicate, setDuplicate] = useState<ExistingEvent | null>(null);
-  const [result, setResult] = useState<{ name: string; receiptSent: boolean } | null>(null);
+  const [result, setResult] = useState<{
+    name: string;
+    receiptSent: boolean;
+    alreadyListed: boolean;
+  } | null>(null);
 
   // Turnstile — the route requires a token from an anonymous caller.
   const siteKey = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
   const [turnstileToken, setTurnstileToken] = useState("");
+  // OPE-1845 — "still working" and "will never finish" need different advice.
+  const [checkFailed, setCheckFailed] = useState(false);
   const widgetId = useRef<string | null>(null);
   const widgetRef = useRef<HTMLDivElement>(null);
 
@@ -113,9 +132,15 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
     // OPE-173 — no explicit `size`; the sitekey's dashboard mode decides.
     widgetId.current = window.turnstile.render(widgetRef.current, {
       sitekey: siteKey,
-      callback: (t: string) => setTurnstileToken(t),
+      callback: (t: string) => {
+        setTurnstileToken(t);
+        setCheckFailed(false);
+      },
       "expired-callback": () => setTurnstileToken(""),
-      "error-callback": () => setTurnstileToken(""),
+      "error-callback": () => {
+        setTurnstileToken("");
+        setCheckFailed(true);
+      },
     });
   }, [siteKey]);
 
@@ -151,6 +176,13 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
   }, []);
   const trackAttempt = useMemo(() => makeSubmitAttemptTracker("list"), []);
 
+  // OPE-1845 — every press reports how it ended, including the ones refused
+  // here in the browser, which no server log can ever see.
+  const attempt = useRef(0);
+  const reportOutcome = (outcome: ListSubmitOutcome, detail: Record<string, unknown> = {}) =>
+    track(LIST_SUBMIT_OUTCOME_EVENT, { attempt: attempt.current, outcome, ...detail });
+  const formRef = useRef<HTMLFormElement>(null);
+
   const set = (field: ListYourEventField) => (value: string) => {
     markInteracted();
     setInput((prev) => ({ ...prev, [field]: value }));
@@ -180,20 +212,29 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
       const data = (await res.json()) as SubmitResponse;
       if (!data.success) {
         if (res.status === 429) {
+          reportOutcome("rate_limited");
           const minutes = Math.ceil((data.retryAfter || 3600) / 60);
           setFormError(
             `Too many submissions from this connection. Please try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`
           );
         } else {
+          reportOutcome("refused", { status: res.status });
           setFormError(data.error || "We couldn't save your event. Please try again.");
         }
         resetTurnstile();
         setPhase("form");
         return;
       }
-      setResult({ name: data.event?.name ?? input.name.trim(), receiptSent: !!data.receiptSent });
+      const alreadyListed = data.routed === "occurrence_exists";
+      reportOutcome(alreadyListed ? "already_listed" : "stored");
+      setResult({
+        name: data.event?.name ?? input.name.trim(),
+        receiptSent: !!data.receiptSent,
+        alreadyListed,
+      });
       setPhase("done");
     } catch {
+      reportOutcome("unreachable");
       setFormError("We couldn't reach the server. Check your connection and try again.");
       resetTurnstile();
       setPhase("form");
@@ -206,16 +247,29 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
     // rework), and markInteracted first so submitted ≤ interacted by
     // construction.
     markInteracted();
-    trackAttempt();
+    attempt.current = trackAttempt();
 
     const v = validateListYourEvent(input);
     setErrors(v);
-    if (Object.keys(v).length > 0) {
-      setFormError("Please fix the highlighted fields.");
+    const bad = invalidFields(v);
+    if (bad.length > 0) {
+      reportOutcome("invalid_fields", { fields: bad });
+      setFormError(invalidFieldsMessage(v));
+      // Synchronous, inside the tap: iOS ignores focus() outside a user gesture.
+      const first = formRef.current?.elements.namedItem(bad[0]);
+      if (first instanceof HTMLElement) {
+        first.focus({ preventScroll: true });
+        first.scrollIntoView?.({ block: "center" });
+      }
       return;
     }
     if (siteKey && !turnstileToken) {
-      setFormError("Please complete the quick check below the form, then press List my event.");
+      reportOutcome("check_incomplete", { check: checkFailed ? "failed" : "pending" });
+      setFormError(
+        checkFailed
+          ? "Not sent yet. The security check above didn't load. Refresh the page and try again, or try another browser."
+          : "Not sent yet. Please finish the security check above, then press List my event again."
+      );
       return;
     }
 
@@ -239,6 +293,7 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
       // OPE-454 — gate on identifiesSameEvent, not isDuplicate: a series URL
       // match means "same organizer page", not "same event".
       if (dup.success && dup.isDuplicate && dup.identifiesSameEvent && dup.existingEvent) {
+        reportOutcome("duplicate_shown");
         setDuplicate(dup.existingEvent);
         setPhase("duplicate");
         return;
@@ -255,11 +310,21 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
       <div className="rounded-lg border border-border bg-card p-6" role="status">
         <div className="flex items-center gap-2 text-lg font-semibold text-foreground">
           <Check className="h-5 w-5 text-green-600" aria-hidden />
-          Thanks — we&apos;ve got {result.name}.
+          {result.alreadyListed ? (
+            <>We already have {result.name}.</>
+          ) : (
+            <>Thanks — we&apos;ve got {result.name}.</>
+          )}
         </div>
         <p className="mt-3 text-foreground">
-          Every listing is checked by a person before it goes live on the site, so it won&apos;t
-          show up right away.
+          {result.alreadyListed ? (
+            <>It&apos;s already in our system for that year, so we didn&apos;t add it again.</>
+          ) : (
+            <>
+              Every listing is checked by a person before it goes live on the site, so it won&apos;t
+              show up right away.
+            </>
+          )}
         </p>
         {result.receiptSent ? (
           <p className="mt-3 text-foreground">
@@ -359,12 +424,19 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
   const busy = phase === "submitting";
 
   return (
-    <form onSubmit={onSubmit} onFocus={markInteracted} noValidate className="space-y-4">
+    <form
+      ref={formRef}
+      onSubmit={onSubmit}
+      onFocus={markInteracted}
+      noValidate
+      className="space-y-4"
+    >
       {siteKey && (
         <Script
           src="https://challenges.cloudflare.com/turnstile/v0/api.js"
           strategy="afterInteractive"
           onLoad={initTurnstile}
+          onError={() => setCheckFailed(true)}
         />
       )}
 

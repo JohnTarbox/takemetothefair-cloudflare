@@ -87,11 +87,30 @@ export async function POST(request: NextRequest) {
 
   const db = getCloudflareDb();
 
+  // OPE-1845 — a submission that stores nothing leaves its reason behind. These
+  // branches used to return with no row and no log, so a refused listing could
+  // not be told from a lost one. `info`: a refusal is an outcome, not a fault,
+  // and the fault scan reads `error` rows. Reasons and field names only, never
+  // what was typed. The 429 above is deliberately not logged here: one D1 write
+  // per throttled request would hand a flood the write load the limiter exists
+  // to prevent (the form's own `list_submit_outcome` beacon covers it).
+  const logNotStored = (reason: string, context: Record<string, unknown> = {}) =>
+    logError(db, {
+      level: "info",
+      source: "api/suggest-event/submit:not-stored",
+      message: `submission not stored: ${reason}`,
+      request,
+      context: { reason, internal: isInternal, ...context },
+    });
+
   try {
     const body = await request.json();
     const validation = submitEventSchema.safeParse(body);
 
     if (!validation.success) {
+      await logNotStored("invalid-body", {
+        fields: [...new Set(validation.error.issues.map((i) => i.path.join(".")))].slice(0, 20),
+      });
       return NextResponse.json(
         { success: false, error: validation.error.issues[0]?.message || "Validation failed" },
         { status: 400 }
@@ -110,6 +129,10 @@ export async function POST(request: NextRequest) {
     if (!isInternal && rateLimitResult && !rateLimitResult.isAuthenticated) {
       const turnstileResult = await verifyTurnstileToken(data.turnstileToken || "", request);
       if (!turnstileResult.success) {
+        await logNotStored("turnstile", {
+          codes: turnstileResult.errorCodes ?? [],
+          intakeForm: data.intakeForm ?? null,
+        });
         return NextResponse.json(
           {
             success: false,
@@ -157,6 +180,7 @@ export async function POST(request: NextRequest) {
     //     what was actually sent.
     const nameIsUnusable = isUnusableEventName(data.name);
     if (nameIsUnusable && !isInternal) {
+      await logNotStored("unusable-name", { intakeForm: data.intakeForm ?? null });
       return NextResponse.json(
         {
           success: false,
@@ -671,6 +695,10 @@ export async function POST(request: NextRequest) {
       }
       if (r.reason === "occurrence_exists") {
         // The edition already exists under the series — don't create a sibling.
+        await logNotStored("occurrence-exists", {
+          existingEventId: r.existingEventId,
+          intakeForm: data.intakeForm ?? null,
+        });
         return NextResponse.json({
           success: true,
           routed: "occurrence_exists",
