@@ -119,7 +119,8 @@ export const FAULT_FAMILIES: readonly FaultFamily[] = [
     // a lane. Written by the inbound-email workflow's classify-retry/fallback.
     key: "FAM-CLASSIFIER-UNAVAILABLE",
     title: "Intent classifier unavailable after retries",
-    matchers: ["classifier-unavailable:"],
+    // The second is the daily rollup's sustained-rate alert (inbound/classifier-health.ts).
+    matchers: ["classifier-unavailable:", "classifier-fallback-rate:"],
     rootCauseClass: "classifier-unavailable",
     fixPattern:
       "if sustained >1% of inbound: longer limit, shorter input, or a faster/smaller model (OPE-1615 item 6)",
