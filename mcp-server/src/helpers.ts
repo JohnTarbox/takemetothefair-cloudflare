@@ -24,7 +24,7 @@ export {
 } from "@takemetothefair/utils";
 export type { Slug } from "@takemetothefair/utils";
 
-import { eq } from "drizzle-orm";
+import { eq, ne } from "drizzle-orm";
 import {
   vendors,
   eventDays,
@@ -67,7 +67,11 @@ export async function recomputeVendorCompleteness(
     .limit(1);
   if (!row) return null;
   const score = _scoreVendor(row);
-  await db.update(vendors).set({ completenessScore: score }).where(eq(vendors.id, vendorId));
+  await db
+    .update(vendors)
+    // A derived score is not an edit: keep updated_at, which $onUpdateFn would bump (OPE-1596).
+    .set({ completenessScore: score, updatedAt: sql`${vendors.updatedAt}` })
+    .where(and(eq(vendors.id, vendorId), ne(vendors.completenessScore, score)));
   return score;
 }
 
@@ -131,7 +135,11 @@ export async function recomputeEventCompleteness(db: Db, eventId: string): Promi
     .limit(1);
   if (!row) return null;
   const score = _scoreEvent(row);
-  await db.update(events).set({ completenessScore: score }).where(eq(events.id, eventId));
+  await db
+    .update(events)
+    // A derived score is not an edit: keep updated_at, which $onUpdateFn would bump (OPE-1596).
+    .set({ completenessScore: score, updatedAt: sql`${events.updatedAt}` })
+    .where(and(eq(events.id, eventId), ne(events.completenessScore, score)));
   return score;
 }
 
