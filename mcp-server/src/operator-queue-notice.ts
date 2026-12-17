@@ -72,6 +72,7 @@ import {
 } from "./events/tentative-queue.js";
 import { readLatestAutopromoteRun } from "./events/tentative-autopromote.js";
 import { readLatestElapsedExpiryRun } from "./events/elapsed-pending-expiry.js";
+import { readLatestClassifierRollup } from "./inbound/classifier-health.js";
 import { sendEmailJob } from "./email-jobs.js";
 
 const SOURCE = "mcp:schedule:operator-queue-notice";
@@ -244,6 +245,11 @@ export interface OperatorQueueCounts {
    */
   openFeedHealthFlags: number;
   /**
+   * OPE-1615 — 1 while the intent classifier's fallback rate is above its
+   * alert line (30 days), else 0.
+   */
+  classifierFallbackAlert: number;
+  /**
    * OPE-1510 — open contact obligations past their one-business-day target.
    * Each is a known contact John owes a reply to, already late.
    */
@@ -281,6 +287,7 @@ export function decideOperatorQueueNotice(
     | "approvedUnsentDrafts"
     | "feedItemsAwaitingReview"
     | "openFeedHealthFlags"
+    | "classifierFallbackAlert"
   >,
   alreadySentToday: boolean
 ): boolean {
@@ -316,6 +323,7 @@ export function totalWaiting(
     | "approvedUnsentDrafts"
     | "feedItemsAwaitingReview"
     | "openFeedHealthFlags"
+    | "classifierFallbackAlert"
   >
 ): number {
   // `?? 0` per term is not defensive clutter — it is load-bearing, and adding
@@ -354,7 +362,9 @@ export function totalWaiting(
     // OPE-1626 — `?? 0` for the same reason.
     (counts.feedItemsAwaitingReview ?? 0) +
     // OPE-1633 — `?? 0` for the same reason.
-    (counts.openFeedHealthFlags ?? 0)
+    (counts.openFeedHealthFlags ?? 0) +
+    // OPE-1615 — `?? 0` for the same reason.
+    (counts.classifierFallbackAlert ?? 0)
   );
 }
 
@@ -513,6 +523,25 @@ export async function readOperatorQueues(
     await logError(db, {
       source: SOURCE,
       message: "[operator-queue] elapsed-expiry run read failed",
+      error,
+    });
+  }
+
+  // OPE-1615 item 6 — the classifier rollup ran just before this notice. A day
+  // with a retry gets one uncounted line; a sustained fallback rate is counted.
+  let classifierFallbackAlert = 0;
+  try {
+    const rollup = await readLatestClassifierRollup(db, now);
+    if (rollup?.alert) {
+      classifierFallbackAlert = 1;
+      lines.push(`⚠️ email classifier failing too often (OPE-1615): ${rollup.summary}`);
+    } else if (rollup && rollup.erroredToday > 0) {
+      lines.push(`Email classifier retries (OPE-1615): ${rollup.summary}`);
+    }
+  } catch (error) {
+    await logError(db, {
+      source: SOURCE,
+      message: "[operator-queue] classifier rollup read failed",
       error,
     });
   }
@@ -1030,6 +1059,7 @@ export async function readOperatorQueues(
     approvedUnsentDrafts,
     feedItemsAwaitingReview,
     openFeedHealthFlags,
+    classifierFallbackAlert,
     unpinnedVenueExamined,
     oldestDays: Math.floor(oldestMs / 86400_000),
     lines,
@@ -1107,6 +1137,7 @@ export async function checkOperatorQueues(db: Db, env: Env, now: Date = new Date
       approvedUnsentDrafts: counts.approvedUnsentDrafts,
       feedItemsAwaitingReview: counts.feedItemsAwaitingReview,
       openFeedHealthFlags: counts.openFeedHealthFlags,
+      classifierFallbackAlert: counts.classifierFallbackAlert,
     },
     severity: ageBucket(counts.oldestDays),
   };

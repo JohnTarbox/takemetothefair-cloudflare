@@ -896,6 +896,23 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
       ),
   },
   {
+    // OPE-1615 item 6 — the daily classifier error/retry rollup. Watches the
+    // run stamp, not yield: most days no email needs a retry. 48h: daily, one
+    // miss tolerated.
+    name: "classifier-rollup",
+    ownerOpe: "OPE-1615",
+    label: "Daily classifier error/retry rollup (MCP cron)",
+    priority: "P1",
+    expectedWindowHours: 48,
+    lastEvidenceAt: (db) =>
+      maxTs(
+        db,
+        agentHeartbeats,
+        agentHeartbeats.lastSeenAt,
+        eq(agentHeartbeats.agentCode, "watchdog:classifier-rollup")
+      ),
+  },
+  {
     // OPE-588 — proof the GSC sweep's FILLER tiers still select work.
     //
     // Tiers 1, 2, 2c and REL5 were unreachable for two months and nothing said
@@ -2201,6 +2218,8 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
   },
   {
     // OPE-1705 slice 2 — a card paired with the booth shot just before it.
+    // Seeded dormant (drizzle/0435); ARMED by drizzle/0449 from the first live
+    // `vendor.card_paired` row, 2026-11-28T13:05:29Z.
     name: "card-booth-pairing",
     ownerOpe: "OPE-1705",
     label: "Business card paired with its booth photo",

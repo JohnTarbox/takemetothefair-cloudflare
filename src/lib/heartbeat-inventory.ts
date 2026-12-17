@@ -128,6 +128,7 @@ export const HEARTBEAT_INVENTORY: Record<string, InventoryEntry> = {
   "cron:runOccurredTransitionSweep": { probes: ["occurred-transition-sweep"] },
   "cron:runTentativeAutopromote": { probes: ["tentative-autopromote"] },
   "cron:runElapsedPendingExpiry": { probes: ["elapsed-pending-expiry"] },
+  "cron:runClassifierRollup": { probes: ["classifier-rollup"] },
   "cron:runRequestSampleRetention": { probes: ["request-sample-retention"] },
   "cron:runUnterminatedCrossingNotice": { probes: ["unterminated-crossing-notice"] },
   "cron:runScheduledBingInspectionSweep": U,

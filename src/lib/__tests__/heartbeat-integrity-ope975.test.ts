@@ -188,6 +188,7 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "occurred-transition-sweep": 48,
       "tentative-autopromote": 48,
       "elapsed-pending-expiry": 48,
+      "classifier-rollup": 48,
       "gsc-sweep-filler-tiers": 48,
       "agent-silence-watchdog": 48,
       // OPE-1637 — hourly cron; two missed runs plus slack.
@@ -290,7 +291,7 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "booth-autowrite": 30 * 24,
       // OPE-1705 — the card lane shares the photo siblings' 30d; dormant until the first live card.
       "business-card-lane": 30 * 24,
-      // OPE-1705 slice 2 — card↔booth pairing, same window; dormant until the first live pair.
+      // OPE-1705 slice 2 — card↔booth pairing, same window; armed by drizzle/0449.
       "card-booth-pairing": 30 * 24,
       // OPE-1709 — served-ness: a Snap upload unrecorded for 24h (processing takes seconds).
       "photo-classify-step": 24,

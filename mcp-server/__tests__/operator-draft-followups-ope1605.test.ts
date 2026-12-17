@@ -237,3 +237,56 @@ describe("gap 4 — BCC and footer", () => {
     expect(row("d1").status).toBe("approved");
   });
 });
+
+describe("gap 5 — a draft whose message already reached the person", () => {
+  const before = new Date(T.getTime() - 3_600_000);
+  const after = new Date(T.getTime() + 3_600_000);
+  function ledger(id: string, over: Partial<typeof emailSendLedger.$inferInsert> = {}) {
+    db.insert(emailSendLedger)
+      .values({
+        messageId: id,
+        recipient: "karen@example.org",
+        subject: "Your listing",
+        source: "email:vendor-outreach",
+        status: "sent",
+        sentAt: after,
+        ...over,
+      })
+      .run();
+  }
+  const flags = async () => {
+    const r = await call("list_operator_drafts", {});
+    return (r.drafts[0].already_sent ?? []).map(
+      (s: { ledger_message_id: string }) => s.ledger_message_id
+    );
+  };
+
+  it("flags an approved, unsent draft delivered by another route (the cfb242dd shape)", async () => {
+    draft("d1", { status: "approved" });
+    ledger("m1", { recipient: "Karen <Karen@Example.org>" });
+    expect(await flags()).toEqual(["m1"]);
+  });
+
+  it("flags a new message whose subject went out before it was composed", async () => {
+    draft("d1");
+    ledger("m1", { sentAt: before });
+    expect(await flags()).toEqual(["m1"]);
+  });
+
+  it("does not flag a reply for earlier turns of the same conversation", async () => {
+    draft("d1", { subject: "Re: Your listing" });
+    ledger("m1", { sentAt: before, source: "reply:manual" });
+    expect(await flags()).toEqual([]);
+    ledger("m2", { source: "reply:manual", subject: "RE: your listing" });
+    expect(await flags()).toEqual(["m2"]);
+  });
+
+  it("ignores acks, failed sends, other people and other subjects", async () => {
+    draft("d1");
+    ledger("ack", { source: "reply:ok-multi" });
+    ledger("failed", { status: "failed" });
+    ledger("other", { recipient: "xkaren@example.org" });
+    ledger("subject", { subject: "Your invoice" });
+    expect(await flags()).toEqual([]);
+  });
+});

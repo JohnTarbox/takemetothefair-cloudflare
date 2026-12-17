@@ -46,6 +46,7 @@ import {
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
 import { sendEmailJob } from "../email-jobs.js";
+import { findAlreadySent } from "../operator-draft-duplicates.js";
 
 /** The ledger source for this queue. NOT `reply:*` — see the header. */
 export const OPERATOR_OUTBOUND_SOURCE = "operator:outbound";
@@ -132,7 +133,8 @@ export function registerOperatorOutboundTools(
 
   server.tool(
     "list_operator_drafts",
-    "OPE-596. Operator-initiated email drafts awaiting review. Each is a message somebody intends to send to a real person; none has been delivered. Read-only. Admin only.",
+    "OPE-596. Operator-initiated email drafts awaiting review. Each is a message somebody intends to send to a real person; none has been delivered. " +
+      "A waiting draft whose subject already reached that person carries `already_sent` (the matching sends): approving it would send the message twice, so discard it unless a second send is intended. Read-only. Admin only.",
     {
       status: z
         .enum(["pending", "approved", "discarded", "sent"])
@@ -160,10 +162,17 @@ export function registerOperatorOutboundTools(
         .orderBy(asc(operatorOutboundDrafts.composedAt))
         .limit(params.limit ?? 25);
 
+      // OPE-1605 — only a draft that could still go out can be a duplicate.
+      const alreadySent = await findAlreadySent(
+        db,
+        rows.filter((r) => !r.sentAt && r.status !== PENDING_REPLY_STATUS.DISCARDED)
+      );
+
       return {
         content: [
           jsonContent({
             count: rows.length,
+            already_sent_count: alreadySent.size,
             delivery_enabled: operatorOutboundEnabled(env),
             gate: "OPERATOR_OUTBOUND_ENABLED must be 'true' before an approved draft is delivered",
             drafts: rows.map((r) => ({
@@ -180,6 +189,7 @@ export function registerOperatorOutboundTools(
               status: r.status,
               sent_at: r.sentAt?.toISOString() ?? null,
               inbound_email_id: r.inboundEmailId ?? null,
+              ...(alreadySent.has(r.id) ? { already_sent: alreadySent.get(r.id) } : {}),
             })),
           }),
         ],
