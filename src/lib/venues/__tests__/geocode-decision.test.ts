@@ -38,6 +38,8 @@ const detail = (over: Partial<GeocodeDetail> = {}): GeocodeDetail => ({
   candidateCount: 1,
   partialMatch: false,
   locationType: "ROOFTOP",
+  streetNumber: "1154",
+  routeNames: ["Main Street", "Main St"],
   ...over,
 });
 

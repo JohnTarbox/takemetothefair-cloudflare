@@ -285,6 +285,116 @@ describe("resolveHeldPhotosFromReply (OPE-254)", () => {
 });
 
 /**
+ * OPE-254 — one reply answers the whole burst. Specimen 2026-10-01: six photos
+ * held 15:15–15:17Z, one reply at 15:20Z, five left behind.
+ */
+describe("a reply also resolves the other holds from the same burst (OPE-254)", () => {
+  const trusted: HandlerCtx = { sessionId: "wf", senderTrust: "trusted", emailAuth: "pass" };
+  const at = (hms: string) => new Date(`2026-10-01T${hms}Z`);
+  const reply = (over: Partial<Record<string, unknown>> = {}) =>
+    ({
+      id: "reply-1",
+      fromAddress: SENDER,
+      subject: "Re: your message",
+      bodyTextExcerpt: "The fair is the Waterford Worlds Fair",
+      inReplyTo: MSG_A,
+      emailReferences: MSG_A,
+      receivedAt: at("15:20:29"),
+      ...over,
+    }) as unknown as InboundEmail;
+  const hold = (d: Db, id: string, hms: string, over: Partial<Record<string, unknown>> = {}) =>
+    seedHeldParent(d, { id, messageId: `<${id}@mail>`, receivedAt: at(hms), ...over });
+  const eventOf = async (d: Db, id: string) =>
+    (await d.select().from(inboundEmails).where(eq(inboundEmails.id, id)))[0].resultingEventId;
+
+  async function setup() {
+    const { db } = createTestDb();
+    const d = db as unknown as Db;
+    await seedEvent(d);
+    await hold(d, "parent", "15:16:00", { messageId: MSG_A });
+    return { d, ...mockAttachEnv() };
+  }
+
+  it("attaches all six photos of the specimen burst from one reply", async () => {
+    const { d, env, uploads } = await setup();
+    const siblings = ["15:15:02", "15:15:30", "15:16:20", "15:16:45", "15:17:10"];
+    for (const [i, t] of siblings.entries()) await hold(d, `sib-${i}`, t);
+
+    const out = await resolveHeldPhotosFromReply(env, d, trusted, reply());
+
+    expect(out).toMatchObject({
+      parentCount: 1,
+      siblingCount: 5,
+      resolvedParents: 6,
+      attached: 6,
+      failed: 0,
+    });
+    expect(uploads).toHaveLength(6);
+    for (const i of siblings.keys()) expect(await eventOf(d, `sib-${i}`)).toBe("evt-waterford");
+  });
+
+  it("takes holds up to the window's edge and none past it, on both sides", async () => {
+    const { d, env } = await setup();
+    await hold(d, "early-in", "15:11:00");
+    await hold(d, "late-in", "15:21:00");
+    await hold(d, "early-out", "15:10:59");
+    await hold(d, "late-out", "15:21:01");
+
+    await resolveHeldPhotosFromReply(env, d, trusted, reply());
+
+    expect(await eventOf(d, "early-in")).toBe("evt-waterford");
+    expect(await eventOf(d, "late-in")).toBe("evt-waterford");
+    expect(await eventOf(d, "early-out")).toBeNull();
+    expect(await eventOf(d, "late-out")).toBeNull();
+  });
+
+  it("leaves other senders, other lanes and already-resolved holds alone", async () => {
+    const { d, env, uploads } = await setup();
+    await hold(d, "other-sender", "15:16:10", { fromAddress: "someone@else.com" });
+    await hold(d, "other-lane", "15:16:10", { replyKind: "photo-intake-ack" });
+    await hold(d, "done", "15:16:10", { resultingEventId: "evt-else", photosStored: 1 });
+
+    const out = await resolveHeldPhotosFromReply(env, d, trusted, reply());
+
+    expect(out).toMatchObject({ siblingCount: 0, attached: 1 });
+    expect(uploads).toHaveLength(1);
+    expect(await eventOf(d, "other-sender")).toBeNull();
+    expect(await eventOf(d, "other-lane")).toBeNull();
+    expect(await eventOf(d, "done")).toBe("evt-else");
+  });
+
+  it("with two threaded parents hours apart, skips a hold in the gap between them", async () => {
+    const { d, env } = await setup();
+    await hold(d, "parent-2", "18:00:00", { messageId: MSG_B });
+    await hold(d, "gap", "16:30:00");
+    await hold(d, "near-second", "18:02:00");
+
+    const out = await resolveHeldPhotosFromReply(
+      env,
+      d,
+      trusted,
+      reply({ emailReferences: `${MSG_A} ${MSG_B}` })
+    );
+
+    expect(out).toMatchObject({ parentCount: 2, siblingCount: 1 });
+    expect(await eventOf(d, "near-second")).toBe("evt-waterford");
+    expect(await eventOf(d, "gap")).toBeNull();
+  });
+
+  it("a reply that threads to no hold resolves nothing, however close in time", async () => {
+    const { d, env, uploads } = await setup();
+    const out = await resolveHeldPhotosFromReply(
+      env,
+      d,
+      trusted,
+      reply({ inReplyTo: MSG_B, emailReferences: MSG_B })
+    );
+    expect(out).toBeNull();
+    expect(uploads).toHaveLength(0);
+  });
+});
+
+/**
  * OPE-551 — resolving a held photo must leave the row's STATE honest, not just
  * its data.
  *

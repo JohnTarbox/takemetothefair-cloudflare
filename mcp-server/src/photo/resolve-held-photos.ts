@@ -29,7 +29,7 @@
  * sent two) finds no unresolved parents and no-ops.
  */
 
-import { and, desc, eq, inArray, isNull, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, isNotNull, lte, sql } from "drizzle-orm";
 import { recordCrossing, ref } from "../inbound/crossing-ledger.js";
 import type { InboundEmail } from "@takemetothefair/db-schema";
 import { inboundEmails } from "../schema.js";
@@ -96,6 +96,54 @@ export async function findHeldPhotoParents(
       )
     );
   return rows as InboundEmail[];
+}
+
+/**
+ * OPE-254 — how close to a held photo another hold from the same sender must
+ * have arrived to count as the same burst.
+ */
+export const HOLD_BURST_WINDOW_MS = 5 * 60 * 1000;
+
+/**
+ * OPE-254 — the OTHER holds in the same burst as the hold(s) a reply threads to.
+ *
+ * A phone sends one photo per email, so one visit becomes several holds and
+ * several notices, and a person answers one of them. On 2026-10-01 six photos
+ * were held between 15:15 and 15:17Z; the single reply named the fair for one
+ * and left five behind. John's rule (2026-12-17): same sender, within a few
+ * minutes.
+ *
+ * The window is measured from the threaded parents only, never from a sibling,
+ * so a long run of photos can't chain an afternoon into one burst.
+ */
+export async function findSiblingHolds(
+  db: Db,
+  parents: Pick<InboundEmail, "id" | "receivedAt">[],
+  fromAddress: string
+): Promise<InboundEmail[]> {
+  if (parents.length === 0) return [];
+  const times = parents.map((p) => p.receivedAt.getTime());
+  const rows = (await db
+    .select()
+    .from(inboundEmails)
+    .where(
+      and(
+        eq(inboundEmails.fromAddress, fromAddress),
+        eq(inboundEmails.replyKind, HELD_REPLY_KIND),
+        isNull(inboundEmails.resultingEventId),
+        gte(inboundEmails.receivedAt, new Date(Math.min(...times) - HOLD_BURST_WINDOW_MS)),
+        lte(inboundEmails.receivedAt, new Date(Math.max(...times) + HOLD_BURST_WINDOW_MS))
+      )
+    )
+    .orderBy(inboundEmails.receivedAt)) as InboundEmail[];
+  const parentIds = new Set(parents.map((p) => p.id));
+  // Two threaded parents can be far apart, so the SQL range may span a gap:
+  // each sibling must be near at least one actual parent.
+  return rows.filter(
+    (r) =>
+      !parentIds.has(r.id) &&
+      times.some((t) => Math.abs(r.receivedAt.getTime() - t) <= HOLD_BURST_WINDOW_MS)
+  );
 }
 
 /**
@@ -253,7 +301,9 @@ export interface ReplyResolveOutcome {
   event: { id: string; name: string; slug: string };
   /** Held parents the reply threaded to. */
   parentCount: number;
-  /** Parents we actually attached photos for (excludes already-resolved / empty). */
+  /** OPE-254 — other holds from the same burst, resolved along with them. */
+  siblingCount: number;
+  /** Holds (parents + siblings) we attached photos for (excludes already-resolved / empty). */
   resolvedParents: number;
   attached: number;
   failed: number;
@@ -282,10 +332,15 @@ export async function resolveHeldPhotosFromReply(
   const event = await resolveTargetEventFromReply(db, row.subject, row.bodyTextExcerpt);
   if (!event) return null;
 
+  // Only once the reply is known to thread to a hold AND name a real fair: a
+  // sibling is never a reason to act, just more of what the reply answered.
+  const siblings = await findSiblingHolds(db, parents, row.fromAddress);
+  const siblingIds = new Set(siblings.map((s) => s.id));
+
   let attached = 0;
   let failed = 0;
   let resolvedParents = 0;
-  for (const parent of parents) {
+  for (const parent of [...parents, ...siblings]) {
     const r = await resolveHeldPhotoEmail(env, db, parent, event.id);
     if (!r.skipped) {
       resolvedParents++;
@@ -301,9 +356,16 @@ export async function resolveHeldPhotosFromReply(
         crossingType: "hold_to_resolve",
         // A human named the fair in a reply; the system only carried it out.
         actor: "human",
-        notes: `attached=${r.attached} failed=${r.failed}`,
+        notes: `attached=${r.attached} failed=${r.failed}${siblingIds.has(parent.id) ? " same-burst sibling" : ""}`,
       });
     }
   }
-  return { event, parentCount: parents.length, resolvedParents, attached, failed };
+  return {
+    event,
+    parentCount: parents.length,
+    siblingCount: siblings.length,
+    resolvedParents,
+    attached,
+    failed,
+  };
 }

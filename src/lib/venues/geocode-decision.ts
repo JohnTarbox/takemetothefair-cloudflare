@@ -104,7 +104,8 @@ export interface PinComparison {
   bucket: PinDistanceBucket | null;
   /**
    * The fresh pin would pass the write gate on its own (status `ok` — one
-   * candidate, no partial match, not a centroid) AND carries a place id. This
+   * candidate, or two with the stored address matched exactly (OPE-1290); no
+   * partial match, not a centroid) AND carries a place id. This
    * is the ticket's "confident re-geocode": the only kind a correction may use.
    */
   confident: boolean;
@@ -244,6 +245,65 @@ export function preflight(v: VenueForGeocode, force: boolean): GeocodeOutcome | 
   return null;
 }
 
+/** Spelled-out → abbreviated, so "5 Park Street" and "5 Park St" compare equal. */
+const STREET_WORD_ABBREVIATIONS: Record<string, string> = {
+  street: "st",
+  road: "rd",
+  avenue: "ave",
+  av: "ave",
+  drive: "dr",
+  lane: "ln",
+  boulevard: "blvd",
+  highway: "hwy",
+  route: "rte",
+  rt: "rte",
+  court: "ct",
+  place: "pl",
+  square: "sq",
+  terrace: "ter",
+  parkway: "pkwy",
+  circle: "cir",
+  turnpike: "tpke",
+  north: "n",
+  south: "s",
+  east: "e",
+  west: "w",
+};
+
+/** Comparable form of a street line: lowercase words, common words abbreviated. */
+function streetKey(line: string): string {
+  const words =
+    line
+      .toLowerCase()
+      .replace(/['’]/g, "")
+      .match(/[a-z0-9]+/g) ?? [];
+  return words.map((w) => STREET_WORD_ABBREVIATIONS[w] ?? w).join(" ");
+}
+
+/**
+ * OPE-1290 — is Google's TOP candidate exactly the address we stored: same
+ * street number, same street, same 5-digit ZIP?
+ *
+ * John's rule (2026-12-17): "Let a geocode with 2 candidates pass when the
+ * street number, street and ZIP all match." Specimen `dd7c30cb`, 5 Park St,
+ * Freeport ME 04032: refused as "2 candidates" while the top candidate was
+ * right, so the venue had no pin on the day of an event and seven on-site
+ * photos matched nothing.
+ *
+ * Anything missing on either side is NOT a match. A stored address with no ZIP,
+ * a suite number, or a street name we can't reconcile stays refused and
+ * reviewable — the same direction as every other check in this file.
+ */
+export function topCandidateIsStoredAddress(v: VenueForGeocode, detail: GeocodeDetail): boolean {
+  const storedZip = (v.zip ?? "").trim().slice(0, 5);
+  const foundZip = (detail.zip ?? "").trim().slice(0, 5);
+  if (!/^\d{5}$/.test(storedZip) || storedZip !== foundZip) return false;
+  if (!detail.streetNumber) return false;
+  // Some rows carry the whole address in one field ("5 Park St, Freeport, ME").
+  const stored = streetKey((v.address ?? "").split(",")[0]);
+  return detail.routeNames.some((r) => streetKey(`${detail.streetNumber} ${r}`) === stored);
+}
+
 /**
  * Judge Google's answer. Pure: the caller does the fetch and the write.
  *
@@ -269,7 +329,13 @@ export function judge(v: VenueForGeocode, detail: GeocodeDetail | null): Geocode
     reasons.push(`location_type=${detail.locationType}`);
   }
 
-  if (reasons.length > 0) {
+  // OPE-1290 — waived only as the SOLE objection, and only for exactly two. With
+  // a partial match or a centroid pin as well, it still refuses and the record
+  // still lists every reason.
+  const onlyTwoCandidates = reasons.length === 1 && detail.candidateCount === 2;
+  const waived = onlyTwoCandidates && topCandidateIsStoredAddress(v, detail);
+
+  if (reasons.length > 0 && !waived) {
     return {
       ...base,
       after: blank,
