@@ -76,7 +76,7 @@ export function registerOrganizerFeedTools(
 
   server.tool(
     "register_promoter_feed",
-    "OPE-1613 / OPE-1617 — register (or update) a promoter's own event feed. kind: 'tec_rest' = The Events Calendar WordPress REST API (site root or /wp-json/tribe/events/v1/events); 'ical' = any iCal/ICS URL (webcal:// accepted), including the public iCal address of a shared Google or Outlook/365 calendar; 'jsonld' = schema.org Event markup on an event page, a listing page (its event links are followed) or a sitemap. OWNERSHIP is checked here and refused if unproven: the feed's host must be on the promoter's domain list (OPE-1614), or — for a Google/Outlook/iCloud calendar address, whose host proves nothing — inbound_email_id must name a DMARC-passing message from a validated contact of this promoter that contains the address. inclusion_rules is JSON overriding the defaults. batch_min_interval_days is the feed-question limit per contact (default 7). poll_interval_hours is how often a scheduled read may run (default 6; the scheduler reads due feeds while FEED_POLLING_ENABLED is on). Reads nothing from the site.",
+    "OPE-1613 / OPE-1617 — register (or update) a promoter's own event feed. kind: 'tec_rest' = The Events Calendar WordPress REST API (site root or /wp-json/tribe/events/v1/events); 'ical' = any iCal/ICS URL (webcal:// accepted), including the public iCal address of a shared Google or Outlook/365 calendar; 'jsonld' = schema.org Event markup on an event page, a listing page (its event links are followed) or a sitemap. OWNERSHIP is checked here and refused if unproven: the feed's host must be on the promoter's domain list (OPE-1614), or — for a Google/Outlook/iCloud calendar address, whose host proves nothing — inbound_email_id must name a DMARC-passing message from a validated contact of this promoter that contains the address. inclusion_rules is JSON overriding the defaults. batch_min_interval_days is the feed-question limit per contact (default 7). poll_interval_hours is how often a scheduled read may run (default 6; the scheduler reads due feeds while FEED_POLLING_ENABLED is on). questions_hold (OPE-1838): a NEW feed starts with it TRUE, so no question batch is composed for the promoter's contact until it is cleared with set_promoter_feed; updating an existing feed keeps its current value unless questions_hold is passed. Reads nothing from the site.",
     {
       promoter_id: z.string().min(1),
       feed_url: z
@@ -96,6 +96,7 @@ export function registerOrganizerFeedTools(
       poll_interval_hours: z.number().int().min(1).max(168).default(DEFAULT_POLL_HOURS),
       inbound_email_id: z.string().min(1).optional(),
       enabled: z.boolean().default(true),
+      questions_hold: z.boolean().optional(),
     },
     async (p) => {
       const feedUrl = normalizeCalendarUrl(p.feed_url);
@@ -118,7 +119,7 @@ export function registerOrganizerFeedTools(
       if (!own.ok) return err(`ownership not proven: ${own.reason}`);
       const t = now();
       const [existing] = await db
-        .select({ id: promoterEventFeeds.id })
+        .select({ id: promoterEventFeeds.id, questionsHold: promoterEventFeeds.questionsHold })
         .from(promoterEventFeeds)
         .where(
           and(
@@ -128,12 +129,15 @@ export function registerOrganizerFeedTools(
         )
         .limit(1);
       const id = existing?.id ?? crypto.randomUUID();
+      // OPE-1838 — new feeds start on hold; an update keeps the feed's own value.
+      const questionsHold = p.questions_hold ?? existing?.questionsHold ?? true;
       const values = {
         kind: p.kind,
         inclusionRules: p.inclusion_rules ?? null,
         batchMinIntervalDays: p.batch_min_interval_days,
         pollIntervalHours: p.poll_interval_hours,
         enabled: p.enabled,
+        questionsHold,
         ownershipBasis: own.basis,
         ownershipEvidence: own.evidence,
         ownershipInboundEmailId: own.inboundEmailId,
@@ -161,6 +165,7 @@ export function registerOrganizerFeedTools(
           feed_id: id,
           ...p,
           feed_url: feedUrl,
+          questions_hold: questionsHold,
           ownership: { basis: own.basis, evidence: own.evidence },
         }),
         createdAt: t,
@@ -171,6 +176,7 @@ export function registerOrganizerFeedTools(
             feed_id: id,
             created: !existing,
             feed_url: feedUrl,
+            questions_hold: questionsHold,
             ownership: { basis: own.basis, evidence: own.evidence },
           }),
         ],

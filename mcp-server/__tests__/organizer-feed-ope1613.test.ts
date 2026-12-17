@@ -139,7 +139,12 @@ beforeEach(async () => {
     fetchImpl: fakeFetch,
     now: () => clock,
   });
-  const reg = await call("register_promoter_feed", { promoter_id: "p1", feed_url: FEED_URL });
+  // OPE-1838: a new feed starts on hold; these tests compose question batches.
+  const reg = await call("register_promoter_feed", {
+    promoter_id: "p1",
+    feed_url: FEED_URL,
+    questions_hold: false,
+  });
   expect(reg.isError).toBe(false);
   feedId = reg.body.feed_id;
 });
@@ -556,5 +561,33 @@ describe("guards", () => {
     expect(again.isError).toBe(true);
     expect(again.text).toMatch(/already resolved_divergent/);
     expect(q("SELECT * FROM event_field_pins WHERE status='active'")).toHaveLength(1);
+  });
+});
+
+describe("OPE-1838 — a new feed starts with questions_hold on", () => {
+  const feeds = async () =>
+    (await call("list_promoter_feeds", {})).body.feeds as { id: string; questions_hold: boolean }[];
+  const holdOf = async (id: string) => (await feeds()).find((f) => f.id === id)?.questions_hold;
+
+  it("a new registration reads back questions_hold: true, and no batch is composed", async () => {
+    raw.prepare("DELETE FROM promoter_event_feeds").run();
+    const reg = await call("register_promoter_feed", { promoter_id: "p1", feed_url: FEED_URL });
+    expect(reg.body).toMatchObject({ created: true, questions_hold: true });
+    expect(await holdOf(reg.body.feed_id)).toBe(true);
+    const b = await call("compose_feed_discrepancy_batch", { promoter_id: "p1", dry_run: false });
+    expect(b.body.composed).toBe(false);
+    expect(b.body.reason).toMatch(/questions_hold is set/);
+  });
+
+  it("updating a feed keeps its current value, either way, unless one is passed", async () => {
+    const update = (o = {}) =>
+      call("register_promoter_feed", { promoter_id: "p1", feed_url: FEED_URL, ...o });
+    expect((await update()).body).toMatchObject({ created: false, questions_hold: false });
+    expect(await holdOf(feedId)).toBe(false);
+    await call("set_promoter_feed", { feed_id: feedId, questions_hold: true });
+    expect((await update()).body).toMatchObject({ created: false, questions_hold: true });
+    expect(await holdOf(feedId)).toBe(true);
+    await update({ questions_hold: false });
+    expect(await holdOf(feedId)).toBe(false);
   });
 });
