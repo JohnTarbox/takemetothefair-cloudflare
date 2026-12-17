@@ -104,26 +104,45 @@ describe("runElapsedPendingExpiry", () => {
     }
   });
 
-  it("skips rows a person touched in the last 7 days (updated_at or an admin action)", async () => {
-    seed({ id: "edited-yesterday", endDaysAgo: 30, updatedDaysAgo: 1 });
+  it("skips rows a person touched in the last 7 days, and new arrivals", async () => {
     seed({ id: "admin-acted", endDaysAgo: 30 });
+    seed({ id: "field-edited", endDaysAgo: 30 });
+    seed({ id: "arrived-yesterday", endDaysAgo: 30 });
     seed({ id: "cron-acted", endDaysAgo: 30 });
-    seed({ id: "edited-long-ago", endDaysAgo: 30, updatedDaysAgo: 8 });
+    seed({ id: "cron-field-write", endDaysAgo: 30 });
+    seed({ id: "acted-long-ago", endDaysAgo: 30 });
     raw.exec(`
+      UPDATE events SET created_at = ${nowSecs - DAY} WHERE id = 'arrived-yesterday';
       INSERT INTO admin_actions (action, actor_user_id, target_type, target_id, payload_json, created_at)
       VALUES ('event.note', 'user-1', 'event', 'admin-acted', '{}', ${nowSecs - 2 * DAY}),
-             ('event.sync', NULL, 'event', 'cron-acted', '{}', ${nowSecs - 2 * DAY})
+             ('event.note', 'user-1', 'event', 'acted-long-ago', '{}', ${nowSecs - 8 * DAY}),
+             ('event.sync', NULL, 'event', 'cron-acted', '{}', ${nowSecs - 2 * DAY});
+      INSERT INTO entity_field_history (id, entity_type, entity_id, field, actor, source, changed_at)
+      VALUES ('h1', 'event', 'field-edited', 'description', 'user-1', 'mcp:update_event', ${nowSecs - 2 * DAY}),
+             ('h2', 'event', 'cron-field-write', 'image_url', 'system:og-image-sweep', 'cron', ${nowSecs - 2 * DAY});
     `);
 
     const r = await runElapsedPendingExpiry(db as never, { now: NOW });
 
-    expect(r.expired.map((e) => e.slug).sort()).toEqual(["cron-acted", "edited-long-ago"]);
-    expect(r.skippedTouched).toBe(2);
-    expect(status("edited-yesterday")).toBe("PENDING");
+    expect(r.expired.map((e) => e.slug).sort()).toEqual([
+      "acted-long-ago",
+      "cron-acted",
+      "cron-field-write",
+    ]);
+    expect(r.skippedTouched).toBe(3);
     expect(status("admin-acted")).toBe("PENDING");
+    expect(status("field-edited")).toBe("PENDING");
+    expect(status("arrived-yesterday")).toBe("PENDING");
     expect(r.summary).toBe(
-      "expired 2 elapsed PENDING rows (4 past end+3d; 2 skipped, touched in the last 7d)"
+      "expired 3 elapsed PENDING rows (6 past end+3d; 3 skipped, touched in the last 7d)"
     );
+  });
+
+  it("expires a row whose updated_at was bumped last night by a cron", async () => {
+    seed({ id: "cron-stamped", endDaysAgo: 30, updatedDaysAgo: 0 });
+    const r = await runElapsedPendingExpiry(db as never, { now: NOW });
+    expect(r.expired.map((e) => e.slug)).toEqual(["cron-stamped"]);
+    expect(status("cron-stamped")).toBe("REJECTED");
   });
 
   it("stamps the heartbeat and run row even when nothing expires, and the digest prints one line", async () => {

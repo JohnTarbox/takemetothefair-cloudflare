@@ -9,9 +9,13 @@
  * `src/lib/pending-buckets.ts`), with `via` naming this rule.
  *
  * - Rows a person touched in the last SKIP_TOUCHED_DAYS are left alone, so a
- *   row being worked isn't swept mid-review. "Touched" = `events.updated_at`
- *   in the window OR any admin_actions row with a non-null actor on it. Either
- *   signal skips the row; over-skipping only delays an expiry by a night.
+ *   row being worked isn't swept mid-review. "Touched" = an admin_actions row
+ *   with a non-null actor, or an entity_field_history row whose actor is not
+ *   `system:*`. A row CREATED in the window is also left alone, so a late
+ *   submission gets a week to be reviewed.
+ * - `events.updated_at` is deliberately NOT a signal. Every Drizzle update
+ *   bumps it, crons included: the 06:0x completeness recompute re-stamped these
+ *   rows nightly, so the rule expired nothing from 12-05 to 12-15.
  * - Sends no email: reject notifies nobody (only approval notifies a
  *   submitter). The run's summary is one line in the operator digest.
  * - One `event.elapsed_expiry_run` admin_actions row and one
@@ -39,7 +43,7 @@ const SOURCE = "mcp/elapsed-pending-expiry";
 export interface ElapsedExpiryResult {
   /** PENDING rows past the cutoff, before the touched-row skip. */
   elapsed: number;
-  /** Of those, skipped because a person touched them recently. */
+  /** Of those, skipped because a person touched them recently, or they are new. */
   skippedTouched: number;
   expired: { id: string; slug: string }[];
   errors: number;
@@ -63,6 +67,22 @@ export async function runElapsedPendingExpiry(
   const nowSecs = Math.floor(now.getTime() / 1000);
   const cutoff = nowSecs - EXPIRE_AFTER_DAYS * 86400;
   const touchedSince = nowSecs - SKIP_TOUCHED_DAYS * 86400;
+  // Used by both the SELECT and the UPDATE. The outer column is spelled out:
+  // drizzle renders ${events.id} as a bare "id", which inside these subqueries
+  // binds to the inner table and silently disables the skip (caught by the test).
+  const recentlyTouched = sql`(
+    COALESCE("events"."created_at", 0) >= ${touchedSince}
+    OR EXISTS (
+      SELECT 1 FROM admin_actions a
+      WHERE a.target_type = 'event' AND a.target_id = "events"."id"
+        AND a.actor_user_id IS NOT NULL AND a.created_at >= ${touchedSince}
+    )
+    OR EXISTS (
+      SELECT 1 FROM entity_field_history h
+      WHERE h.entity_type = 'event' AND h.entity_id = "events"."id"
+        AND h.changed_at >= ${touchedSince} AND h.actor NOT LIKE 'system:%'
+    )
+  )`;
   const last = sql`COALESCE(${events.endDate}, ${events.startDate})`;
   const elapsedWhere = and(eq(events.status, "PENDING"), sql`${last} < ${cutoff}`);
 
@@ -78,17 +98,7 @@ export async function runElapsedPendingExpiry(
       .select({
         id: events.id,
         slug: events.slug,
-        touched: sql<number>`CASE
-          WHEN ${events.updatedAt} >= ${touchedSince} THEN 1
-          WHEN EXISTS (
-            SELECT 1 FROM admin_actions a
-            WHERE a.target_type = 'event' AND a.target_id = "events"."id"
-              AND a.actor_user_id IS NOT NULL AND a.created_at >= ${touchedSince}
-          ) THEN 1
-          ELSE 0 END`,
-        // ⚠️ The outer column is spelled out: drizzle renders ${events.id}
-        // as a bare "id", which inside this subquery binds to admin_actions.id
-        // and silently disables the admin-action skip (caught by the test).
+        touched: sql<number>`CASE WHEN ${recentlyTouched} THEN 1 ELSE 0 END`,
       })
       .from(events)
       .where(elapsedWhere)
@@ -100,18 +110,12 @@ export async function runElapsedPendingExpiry(
     result.skippedTouched = candidates.length - eligible.length;
 
     for (const chunk of chunkIds(eligible.map((c) => c.id))) {
-      // Guards repeated in the UPDATE: a row approved or edited since the
-      // SELECT is left alone, not trusted.
+      // Guards repeated in the UPDATE: a row approved or touched by a person
+      // since the SELECT is left alone, not trusted.
       const rows = await db
         .update(events)
         .set({ status: "REJECTED", updatedAt: now })
-        .where(
-          and(
-            inArray(events.id, chunk),
-            elapsedWhere,
-            sql`(${events.updatedAt} IS NULL OR ${events.updatedAt} < ${touchedSince})`
-          )
-        )
+        .where(and(inArray(events.id, chunk), elapsedWhere, sql`NOT ${recentlyTouched}`))
         .returning({ id: events.id, slug: events.slug });
       result.expired.push(...rows.map((r) => ({ id: r.id, slug: String(r.slug) })));
     }
