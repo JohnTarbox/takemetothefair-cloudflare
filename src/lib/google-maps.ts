@@ -208,6 +208,10 @@ export interface GeocodeDetail extends GeocodeResult {
    * fairground's actual gate.
    */
   locationType: string | null;
+  /** OPE-1290 — the TOP result's `street_number` ("5"). Null when it has none. */
+  streetNumber: string | null;
+  /** OPE-1290 — the top result's `route`, long and short form ("Park Street", "Park St"). */
+  routeNames: string[];
 }
 
 export async function geocodeAddressDetailed(
@@ -232,7 +236,10 @@ export async function geocodeAddressDetailed(
     const result = data.results[0];
     // OPE-228 — guard both the array and each component's `types` (a typeless
     // component from Google would otherwise throw on `.includes`).
-    const zipComponent = result.address_components?.find((c) => c.types?.includes("postal_code"));
+    const component = (type: string) =>
+      result.address_components?.find((c) => c.types?.includes(type));
+    const zipComponent = component("postal_code");
+    const route = component("route");
 
     return {
       lat: result.geometry.location.lat,
@@ -243,6 +250,8 @@ export async function geocodeAddressDetailed(
       candidateCount: data.results.length,
       partialMatch: result.partial_match === true,
       locationType: result.geometry.location_type ?? null,
+      streetNumber: component("street_number")?.long_name || null,
+      routeNames: [route?.long_name, route?.short_name].filter((n): n is string => Boolean(n)),
     };
   } catch {
     return null;

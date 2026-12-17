@@ -47,7 +47,8 @@ export function registerVenuesGeocodeTool(server: McpServer, auth: AuthContext, 
       "have no coordinates — missing_only returns a next_cursor; pass it back as after_id and repeat until " +
       "next_cursor is null, which means drained. " +
       "Non-destructive: a venue that already has coords returns 'already-geocoded' and " +
-      "is skipped unless force:true. A low-confidence match (multiple candidates, partial match, a " +
+      "is skipped unless force:true. A low-confidence match (multiple candidates — except exactly two where " +
+      "the top one has the stored street number, street and ZIP — a partial match, a " +
       "city-centroid 'APPROXIMATE' pin, or — on the name path — a hit whose city/state/name disagrees with " +
       "the row) is reported with its candidate address and NOT written — re-run with " +
       "force:true to store a candidate you have reviewed and believe is right: it returns status 'forced' " +
