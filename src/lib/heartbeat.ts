@@ -2201,6 +2201,8 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
   },
   {
     // OPE-1705 slice 2 — a card paired with the booth shot just before it.
+    // Seeded dormant (drizzle/0435); ARMED by drizzle/0449 from the first live
+    // `vendor.card_paired` row, 2026-11-28T13:05:29Z.
     name: "card-booth-pairing",
     ownerOpe: "OPE-1705",
     label: "Business card paired with its booth photo",
