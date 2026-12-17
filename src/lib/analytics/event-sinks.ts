@@ -145,6 +145,16 @@ export const TRACKED_EVENTS: readonly TrackedEventDef[] = [
     category: "conversion",
     sinks: BOTH,
   },
+  // ── OPE-1845 — how each "List my event" press ended ─────────────────────
+  // `properties.outcome` is a ListSubmitOutcome
+  // (src/lib/list-your-event/submit-outcome.ts).
+  {
+    name: "list_submit_outcome",
+    category: "funnel",
+    sinks: ["beacon"],
+    singleSinkReason:
+      "Pairs with the beacon-only `list_submitted` row on `attempt`; in GA4 it would have nothing to pair with.",
+  },
 ];
 
 /** Names that must appear in the /api/analytics/track allowlist. */
