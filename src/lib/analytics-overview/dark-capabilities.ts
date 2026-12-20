@@ -97,6 +97,16 @@ export const CAPABILITY_FLAGS: CapabilityFlag[] = [
     offIsDeliberate: false,
   },
   {
+    // OPE-1854 — shipped OFF: turning it on is John's call after he has seen the
+    // signed-in bypass tests (the risk is one visitor's page served to another).
+    name: "EDGE_PAGE_CACHE",
+    worker: "main-app",
+    darkMeans:
+      "Every anonymous page view runs the app Worker and its D1 reads, so a crawler flood " +
+      "that gets past the WAF lands on D1 in full instead of being served from Workers Cache.",
+    offIsDeliberate: true,
+  },
+  {
     name: "PHOTO_VISION_ENABLED",
     worker: "mcp",
     darkMeans:
