@@ -9,6 +9,7 @@ import { BlogPostCard } from "@/components/blog/blog-post-card";
 import { BreadcrumbSchema } from "@/components/seo/BreadcrumbSchema";
 import { extractFirstImage } from "@/lib/markdown-utils";
 import { formatAuthorName } from "@/lib/utils";
+import { blogTagSlug, isBlogTagIndexable } from "@/lib/blog-tag-index";
 import { withD1ReadLogged } from "@/lib/db/d1-resilience";
 import { DEGRADED_METADATA, isD1PlatformFault } from "@/lib/db/degraded";
 import { DegradedPanel } from "@/components/layout/degraded-panel";
@@ -17,15 +18,6 @@ export const revalidate = 600; // 10 minutes
 
 interface Props {
   params: Promise<{ tag: string }>;
-}
-
-function tagToUrlSlug(tag: string): string {
-  return tag
-    .toLowerCase()
-    .replace(/[^\w\s-]/g, "")
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
 }
 
 /**
@@ -69,7 +61,7 @@ async function getPostsByTagSlugOnce(tagSlug: string) {
     } catch {
       tagsArr = [];
     }
-    const hit = tagsArr.find((t) => tagToUrlSlug(t) === tagSlug);
+    const hit = tagsArr.find((t) => blogTagSlug(t) === tagSlug);
     if (hit) {
       matches.push(p);
       if (!displayName) displayName = hit;
@@ -96,6 +88,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     title: `${name} — Blog | Meet Me at the Fair`,
     description,
     alternates: { canonical: url },
+    ...(isBlogTagIndexable(posts.length) ? {} : { robots: { index: false, follow: true } }),
     openGraph: {
       title: `${name} — Meet Me at the Fair Blog`,
       description,
