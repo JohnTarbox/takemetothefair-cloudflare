@@ -11,18 +11,7 @@ import {
   sitemapXmlHeaders,
   type SitemapUrl,
 } from "@/lib/sitemap-xml";
-
-// Slug must mirror /blog/tag/[tag]/page.tsx — kept inline rather than
-// imported because that page's helper isn't exported, and dragging in the
-// rendering deps for a slugify here would be heavier than 5 lines of regex.
-function tagToSlug(raw: string): string {
-  return raw
-    .toLowerCase()
-    .replace(/[^\w\s-]/g, "")
-    .replace(/\s+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-}
+import { isBlogTagIndexable, postTagSlugs } from "@/lib/blog-tag-index";
 
 async function buildBlogUrls(): Promise<SitemapUrl[]> {
   const db = getCloudflareDb();
@@ -42,31 +31,28 @@ async function buildBlogUrls(): Promise<SitemapUrl[]> {
     priority: 0.6,
   }));
 
-  // Collect tag → most-recent-post-lastmod so tag landing pages get a
-  // sensible <lastmod>. One URL per unique tag slug.
-  const tagSlugToLastMod = new Map<string, Date>();
+  // One URL per tag page that search engines may index, dated by its newest
+  // post. Tags below the floor are `noindex` on the page, so they stay out here.
+  const tagPagesBySlug = new Map<string, { count: number; lastMod: Date }>();
   for (const post of posts) {
-    let tagsArr: string[] = [];
-    try {
-      tagsArr = JSON.parse(post.tags || "[]") as string[];
-    } catch {
-      tagsArr = [];
-    }
     const postMod = safeLastMod(post.updatedAt);
-    for (const raw of tagsArr) {
-      const slug = tagToSlug(raw);
-      if (!slug) continue;
-      const existing = tagSlugToLastMod.get(slug);
-      if (!existing || postMod > existing) tagSlugToLastMod.set(slug, postMod);
+    for (const slug of postTagSlugs(post.tags)) {
+      const seen = tagPagesBySlug.get(slug);
+      tagPagesBySlug.set(slug, {
+        count: (seen?.count ?? 0) + 1,
+        lastMod: seen && seen.lastMod >= postMod ? seen.lastMod : postMod,
+      });
     }
   }
 
-  const tagPages: SitemapUrl[] = Array.from(tagSlugToLastMod.entries()).map(([slug, lastMod]) => ({
-    url: `${SITEMAP_BASE_URL}/blog/tag/${slug}`,
-    lastModified: lastMod,
-    changeFrequency: "weekly",
-    priority: 0.4,
-  }));
+  const tagPages: SitemapUrl[] = Array.from(tagPagesBySlug.entries())
+    .filter(([, { count }]) => isBlogTagIndexable(count))
+    .map(([slug, { lastMod }]) => ({
+      url: `${SITEMAP_BASE_URL}/blog/tag/${slug}`,
+      lastModified: lastMod,
+      changeFrequency: "weekly",
+      priority: 0.4,
+    }));
 
   return [...postPages, ...tagPages];
 }
