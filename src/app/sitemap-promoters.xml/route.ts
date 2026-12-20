@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { getSitemapTypeLastMod } from "@/lib/sitemap-lastmod";
 import { getCloudflareDb } from "@/lib/cloudflare";
 import { promoters } from "@/lib/db/schema";
+import { indexablePromoterWhere } from "@/lib/thin-entity-index";
 import {
   SITEMAP_BASE_URL,
   safeLastMod,
@@ -11,13 +12,15 @@ import {
   type SitemapUrl,
 } from "@/lib/sitemap-xml";
 
-// All promoters are public — the table has no status column; `verified`
-// is a trust badge, not a visibility filter.
+// Every promoter page is public (`verified` is a trust badge, not a visibility
+// filter), but a thin one is noindex: the same predicate the page's robots tag
+// uses, so a listed URL is never noindex.
 async function buildPromoterUrls(): Promise<SitemapUrl[]> {
   const db = getCloudflareDb();
   const rows = await db
     .select({ slug: promoters.slug, updatedAt: promoters.updatedAt })
-    .from(promoters);
+    .from(promoters)
+    .where(indexablePromoterWhere());
   return rows.map((p) => ({
     url: `${SITEMAP_BASE_URL}/promoters/${p.slug}`,
     lastModified: safeLastMod(p.updatedAt),

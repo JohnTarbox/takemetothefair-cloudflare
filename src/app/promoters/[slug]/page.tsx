@@ -45,6 +45,7 @@ import { auth } from "@/lib/auth";
 import { unsafeSlug } from "@/lib/utils";
 import { safeHref } from "@takemetothefair/utils";
 import { buildPromoterMetaDescription } from "@/lib/seo-utils";
+import { indexablePromoterWhere } from "@/lib/thin-entity-index";
 import { cdnImage, cdnSrcSet, OG_EVENT, focalPointGravity } from "@/lib/cdn-image";
 
 export const revalidate = 300; // 5-minute ISR
@@ -127,11 +128,22 @@ const getPromoter = cache(async function getPromoter(slug: string) {
       successor = s ?? null;
     }
 
+    // The SAME predicate the sitemap uses, so page and sitemap never disagree.
+    const indexable =
+      (
+        await db
+          .select({ id: promoters.id })
+          .from(promoters)
+          .where(and(eq(promoters.id, promoter.id), indexablePromoterWhere(now)))
+          .limit(1)
+      ).length > 0;
+
     return {
       ...promoter,
       upcomingEvents,
       pastEvents,
       successor,
+      indexable,
     };
   } catch (e) {
     await logError(db, {
@@ -174,6 +186,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     title,
     description,
     alternates: { canonical: url },
+    ...(promoter.indexable ? {} : { robots: { index: false, follow: true } }),
     openGraph: {
       title: promoter.companyName,
       description,

@@ -71,7 +71,8 @@ beforeEach(() => {
     useEndedEarliest: new Date("1881-01-01"),
     useEndedLatest: new Date("1881-12-31"),
   });
-  venue("windsor", "ACTIVE");
+  // A real description, so the thin-page rule (thin-entity-index.ts) leaves it alone.
+  venue("windsor", "ACTIVE", { description: "w".repeat(120) });
   venue("unity", "ACTIVE");
   venue("bare", "FORMER", {
     useEndedEdtf: "1950",

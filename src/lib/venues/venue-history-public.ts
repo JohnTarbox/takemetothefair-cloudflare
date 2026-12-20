@@ -21,11 +21,15 @@ import {
   venueNameVariants,
   venues,
 } from "@/lib/db/schema";
+import { thinVenueWhere } from "@/lib/thin-entity-index";
 
-/** Venues whose page may be indexed: every ACTIVE one, plus cited FORMER ones. */
-export function indexableVenueWhere(): SQL {
+/**
+ * Venues whose page may be indexed: ACTIVE ones that are not too thin (see
+ * `thin-entity-index.ts`), plus cited FORMER ones.
+ */
+export function indexableVenueWhere(now: Date = new Date()): SQL {
   return or(
-    eq(venues.status, "ACTIVE"),
+    and(eq(venues.status, "ACTIVE"), sql`NOT ${thinVenueWhere(now)}`),
     and(
       eq(venues.status, "FORMER"),
       or(
