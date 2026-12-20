@@ -101,7 +101,15 @@ function walk(dir: string, out: string[] = []): string[] {
   return out;
 }
 
-const files = SEARCH_ROOTS.flatMap((r) => walk(join(ROOT, r))).map((f) => ({
+/** Production files that live outside SEARCH_ROOTS. OPE-1854: `worker.ts` is the
+ *  main app's wrangler `main` (the Workers Cache gateway); its calls into
+ *  src/lib/edge-page-cache.ts are real production callers. */
+const ROOT_ENTRY_FILES = ["worker.ts"];
+
+const files = [
+  ...SEARCH_ROOTS.flatMap((r) => walk(join(ROOT, r))),
+  ...ROOT_ENTRY_FILES.map((f) => join(ROOT, f)),
+].map((f) => ({
   rel: relative(ROOT, f).replace(/\\/g, "/"),
   src: readFileSync(f, "utf8"),
 }));
