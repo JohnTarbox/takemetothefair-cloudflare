@@ -79,7 +79,6 @@ async function getVenue(slug: string) {
     const history = await loadVenueHistoryPublic(db, venue.id);
     // The SAME predicate the sitemap uses, so page and sitemap never disagree.
     const indexable =
-      !isFormer ||
       (
         await db
           .select({ id: venues.id })

@@ -35,7 +35,9 @@ const SCHEMA_SQL = `
   CREATE TABLE events (
     id TEXT PRIMARY KEY, slug TEXT, status TEXT, lifecycle_status TEXT,
     completeness_score INTEGER, start_date INTEGER, end_date INTEGER,
-    updated_at INTEGER, series_id TEXT, edition_key TEXT
+    updated_at INTEGER, series_id TEXT, edition_key TEXT,
+    -- Read by the thin-page rule (thin-entity-index.ts).
+    venue_id TEXT, promoter_id TEXT
   );
   CREATE TABLE event_series (id TEXT PRIMARY KEY, canonical_slug TEXT, edition_mode TEXT NOT NULL DEFAULT 'annual');
   -- OPE-1181 — the venue indexability predicate reads these.
@@ -43,10 +45,16 @@ const SCHEMA_SQL = `
   CREATE TABLE venue_claim_citations (
     id TEXT PRIMARY KEY, venue_id TEXT, series_venue_period_id TEXT, field TEXT
   );
-  CREATE TABLE venues (
-    id TEXT PRIMARY KEY, slug TEXT, status TEXT, use_started_edtf TEXT, use_ended_edtf TEXT
+  -- The thin-page rule (thin-entity-index.ts) reads Google search data.
+  CREATE TABLE gsc_search_metrics (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, query TEXT NOT NULL,
+    page TEXT NOT NULL, clicks INTEGER NOT NULL DEFAULT 0, impressions INTEGER NOT NULL DEFAULT 0
   );
-  CREATE TABLE promoters (id TEXT PRIMARY KEY, slug TEXT);
+  CREATE TABLE venues (
+    id TEXT PRIMARY KEY, slug TEXT, status TEXT, use_started_edtf TEXT, use_ended_edtf TEXT,
+    description TEXT DEFAULT 'A full description, long enough that the thin-page rule (thin-entity-index.ts) leaves this fixture alone.'
+  );
+  CREATE TABLE promoters (id TEXT PRIMARY KEY, slug TEXT, description TEXT DEFAULT 'A full description, long enough that the thin-page rule (thin-entity-index.ts) leaves this fixture alone.');
   CREATE TABLE blog_posts (id TEXT PRIMARY KEY, slug TEXT, status TEXT, updated_at INTEGER);
   CREATE TABLE gsc_inspection_state (
     url TEXT PRIMARY KEY, last_inspected_at INTEGER, last_verdict TEXT

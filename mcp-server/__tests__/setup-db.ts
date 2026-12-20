@@ -1918,6 +1918,14 @@ const SCHEMA_SQL = `
   CREATE INDEX idx_claim_tokens_expires ON claim_tokens (expires_at);
 `;
 
+// The Google search-data table, from its own migration. The main app's
+// venue and organizer pages read it (thin-entity-index.ts). The migration also
+// creates ga4_daily_metrics; both are IF NOT EXISTS.
+const SEARCH_METRICS_SQL = readFileSync(
+  join(__dirname, "../../drizzle/0131_a12_search_metrics.sql"),
+  "utf8"
+);
+
 const FORMER_VENUE_TRIGGERS_SQL = (() => {
   // __dirname, not import.meta.url: this harness is also imported by app-side
   // tests whose environment does not give import.meta.url a file: scheme.
@@ -2130,6 +2138,7 @@ export function createTestDb(): { db: TestDb; raw: Database.Database } {
   raw["exec"](EMAIL_JOB_BODIES_SQL);
   raw["exec"](PRODUCTION_DEPLOYS_SQL);
   raw["exec"](VENDOR_PROGRAMS_SQL);
+  raw["exec"](SEARCH_METRICS_SQL);
   const db = drizzle(raw, { schema });
   shimBatch(db);
   return { db, raw };

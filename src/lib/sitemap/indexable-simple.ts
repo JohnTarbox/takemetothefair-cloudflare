@@ -23,7 +23,7 @@
  * straight off the sitemap route it mirrors:
  *
  *   venues     `indexableVenueWhere()`      (sitemap-venues.xml/route.ts — OPE-1181)
- *   promoters  no filter — all are public   (sitemap-promoters.xml/route.ts:20)
+ *   promoters  `indexablePromoterWhere()`   (sitemap-promoters.xml/route.ts)
  *   blog       `status = 'PUBLISHED'`       (sitemap-blog.xml/route.ts:36)
  *
  * `indexable-vendors` walks `event_vendors → events → venues` for a geographic
@@ -49,6 +49,7 @@
 import { eq } from "drizzle-orm";
 import { blogPosts, promoters, venues } from "@/lib/db/schema";
 import { indexableVenueWhere } from "@/lib/venues/venue-history-public";
+import { indexablePromoterWhere } from "@/lib/thin-entity-index";
 import type { Db } from "@/lib/analytics-overview/shared";
 
 /** Path prefixes this module owns. Exported so callers cannot mistype one. */
@@ -68,14 +69,15 @@ export async function getIndexableVenueSlugs(db: Db): Promise<string[]> {
 /**
  * Promoter slugs whose detail page is index-eligible.
  *
- * Mirrors `sitemap-promoters.xml/route.ts`, which applies **no filter** — the
- * table has no status column and every promoter is public. An allow-list that
- * admits everything still matters: it is what stops a filler tier recycling a
- * DELETED promoter's URL out of `gsc_inspection_state`, which is a set the
- * sitemap has not published for as long as that row has existed.
+ * Mirrors `sitemap-promoters.xml/route.ts` — `indexablePromoterWhere()`, which
+ * drops pages too thin for search. The allow-list also stops a filler tier
+ * recycling a DELETED promoter's URL out of `gsc_inspection_state`.
  */
 export async function getIndexablePromoterSlugs(db: Db): Promise<string[]> {
-  const rows = await db.select({ slug: promoters.slug }).from(promoters);
+  const rows = await db
+    .select({ slug: promoters.slug })
+    .from(promoters)
+    .where(indexablePromoterWhere());
   return rows.map((r) => String(r.slug ?? "")).filter((s) => s.length > 0);
 }
 
