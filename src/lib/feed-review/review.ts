@@ -57,7 +57,7 @@ import {
   venues,
 } from "@/lib/db/schema";
 import type { FeedEvent } from "@takemetothefair/utils/feeds";
-import { eventApprovalBlockReason } from "@takemetothefair/utils";
+import { classifySource, eventApprovalBlockReason } from "@takemetothefair/utils";
 import { systemActor, updateWithFieldHistory } from "@takemetothefair/db-schema/field-history";
 import { itemReason, recordFeedItemLabel } from "@takemetothefair/db-schema/feed-quality";
 import type { FeedItemLabel } from "@takemetothefair/db-schema";
@@ -582,6 +582,10 @@ export async function reviewFeedItem(db: Db, input: ReviewInput): Promise<Review
       ? { seriesId: input.seriesId }
       : {}),
     venueId: venue.venueId,
+    // The organizer's own calendar, read by machine: classified from the item's
+    // URL like every other ingest path (an organizer domain reads
+    // `direct_scrape`, an aggregator's `aggregator_import`).
+    provenance: classifySource(null, item.url ?? loaded.feedUrl),
   };
   const created = await createEvent(db, ctx, row);
   if (created.outcome !== "created" || !created.event_id)
