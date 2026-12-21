@@ -511,8 +511,8 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
   },
   {
     // OPE-328 — gemba@ observations queued for an agent to post to Linear.
-    // DORMANT (enabled_at NULL, drizzle/0348) until the gemba@ Email Routing
-    // rule exists; then a month without one row means the lane went dark.
+    // Seeded DORMANT (drizzle/0348); armed by drizzle/0452 from the first live
+    // row (2026-12-21). A month without one row means the lane went dark.
     name: "gemba-observation",
     ownerOpe: "OPE-328",
     label: "gemba@ → gemba_observations queue",
