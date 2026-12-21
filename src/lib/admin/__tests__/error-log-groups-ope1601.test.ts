@@ -82,8 +82,12 @@ describe("logSearchHint", () => {
 });
 
 describe("loadErrorLogGroups", () => {
-  const sec = (daysAgo = 0) => Math.floor(Date.now() / 1000) - daysAgo * 86400;
-  const since = new Date(Date.now() - 7 * 86400 * 1000);
+  // One clock reading for the whole block. `sec()` used to call Date.now() at
+  // insert time and again at assert time, so a second boundary falling between
+  // them made `firstSeenSec` miss by one (push CI 50727822315, 2026-12-21).
+  const NOW_SEC = Math.floor(Date.now() / 1000);
+  const sec = (daysAgo = 0) => NOW_SEC - daysAgo * 86400;
+  const since = new Date((NOW_SEC - 7 * 86400) * 1000);
   let raw: InstanceType<typeof Database>;
   let db: never;
   let insert: (id: string, ts: number, level: string, message: string, source: string) => void;
