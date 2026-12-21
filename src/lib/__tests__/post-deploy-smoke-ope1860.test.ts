@@ -64,14 +64,15 @@ beforeAll(async () => {
 afterAll(() => new Promise<void>((r) => server.close(() => r())));
 
 function run(token: string | undefined): Promise<{ code: number; out: string }> {
-  const env: NodeJS.ProcessEnv = {
+  // Plain record: the app augments ProcessEnv with required keys this child must NOT get.
+  const env: Record<string, string | undefined> = {
     PATH: process.env.PATH,
     SMOKE_BASE_URL: base,
     SMOKE_TMP_DIR: mkdtempSync(join(tmpdir(), "smoke-")),
   };
   if (token !== undefined) env.SMOKE_BYPASS_TOKEN = token;
   return new Promise((resolve) => {
-    execFile("bash", [SCRIPT], { env }, (err, stdout, stderr) => {
+    execFile("bash", [SCRIPT], { env: env as NodeJS.ProcessEnv }, (err, stdout, stderr) => {
       const code = err ? ((err as { code?: number }).code ?? 1) : 0;
       resolve({ code, out: stdout + stderr });
     });
