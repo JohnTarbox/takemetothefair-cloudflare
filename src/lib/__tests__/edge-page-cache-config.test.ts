@@ -46,8 +46,10 @@ describe("wrangler.toml — the gateway runs on every request", () => {
     expect(gatewayProblems(config)).toEqual([]);
   });
 
-  it("ships with EDGE_PAGE_CACHE off (John flips it)", () => {
-    expect(wranglerVars(config).EDGE_PAGE_CACHE).toBe("false");
+  it('EDGE_PAGE_CACHE is on, as John decided ("flip 1854", 2026-12-20)', () => {
+    // It shipped "false" in #1963 and only John flips it. If this goes back to
+    // "false" (a revert after a leak), update this line in the same commit.
+    expect(wranglerVars(config).EDGE_PAGE_CACHE).toBe("true");
   });
 
   // v3.8 — drive the guard to failure: each mutation must be caught.

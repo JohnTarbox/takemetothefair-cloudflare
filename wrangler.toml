@@ -108,9 +108,11 @@ VENDOR_DIGEST_SEND_ENABLED = "true"
 CONDITIONAL_GET_PUBLIC_CACHE = "true"
 # OPE-1854 — "true" sends anonymous HTML GETs of allow-listed public pages
 # through the cached CachedPages entrypoint (src/lib/edge-page-cache.ts). GATED:
-# a mistake here serves one visitor's page to another, so it ships "false" and
+# a mistake here serves one visitor's page to another, so it shipped "false" and
 # only John flips it, here (a dashboard edit is wiped by the next deploy).
-EDGE_PAGE_CACHE = "false"
+# FLIPPED "true" on John's word "flip 1854" (2026-12-20 ~11 PM EST, OPE-1854),
+# after the billing check. Revert = set "false" and redeploy.
+EDGE_PAGE_CACHE = "true"
 # OPE-1394 — ENTRY_DEADLINES_INDEX, CAL1_SSR_MONTH and CAL2_VIEWS were RETIRED.
 # All three sat at "true" permanently (OPE-738 go-live 2026-09-02; CAL1/CAL2 per
 # OPE-994, John 2026-09-14), so their OFF branches were dead code and were

@@ -97,8 +97,8 @@ export const CAPABILITY_FLAGS: CapabilityFlag[] = [
     offIsDeliberate: false,
   },
   {
-    // OPE-1854 — shipped OFF: turning it on is John's call after he has seen the
-    // signed-in bypass tests (the risk is one visitor's page served to another).
+    // OPE-1854 — shipped OFF; John turned it on 2026-12-20 ("flip 1854"). It stays
+    // listed so a revert to "false" after a leak still reads as deliberately dark.
     name: "EDGE_PAGE_CACHE",
     worker: "main-app",
     darkMeans:
