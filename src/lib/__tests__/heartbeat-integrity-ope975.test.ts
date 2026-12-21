@@ -322,7 +322,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "site-health-refresh": 48,
       "membrane-crossing-ledger": 72,
       "promoter-outreach-attempts": 9 * 24,
-      "gsc-monthly-oracle": 40 * 24,
+      // OPE-1863 — 35d longest gap + 7d weekly drain + 7d slack.
+      "gsc-monthly-oracle": 49 * 24,
       "vendor-self-reported-events": 30 * 24,
       "performer-enrichment-producer": 7 * 24,
       "request-sample-retention": 48,
