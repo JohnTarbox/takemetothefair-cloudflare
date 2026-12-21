@@ -523,7 +523,14 @@ jobs:
           echo "collecting ${#debs[@]} .deb file(s) for the apt cache"
           if (( ${#debs[@]} )); then cp "${debs[@]}" ~/.cache/playwright-apt-debs/; fi
 
+      # OPE-1883 — the same secret as deploy.yml's post-deploy smoke (OPE-1860).
+      # When set, e2e/fixtures.ts sends it as X-Smoke-Token to the production host
+      # only, so a runner on Amazon AS14618 is not WAF-challenged. Empty until
+      # OPE-1860's rule edit lands, and always empty on Dependabot PRs (they get
+      # no repo secrets), which can still hit the challenge.
       - name: Run smoke tests
+        env:
+          SMOKE_BYPASS_TOKEN: ${{ secrets.SMOKE_BYPASS_TOKEN }}
         run: npm run test:smoke
 
       - name: Upload Playwright report

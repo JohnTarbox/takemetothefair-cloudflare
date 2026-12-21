@@ -18,7 +18,13 @@
  * A segment that never drains is a real defect (its content was never
  * revealed), so the wait THROWS rather than passing quietly.
  */
-import { test as base, type Page } from "@playwright/test";
+import { test as base, type APIRequestContext, type Page } from "@playwright/test";
+import {
+  SMOKE_TOKEN_HEADER,
+  describeWafBlock,
+  isProductionUrl,
+  smokeBypassToken,
+} from "./smoke-bypass";
 
 export * from "@playwright/test";
 
@@ -44,14 +50,65 @@ export async function waitForStreamedSegments(page: Page, timeout = 15_000): Pro
   }
 }
 
-export const test = base.extend({
+/**
+ * OPE-1883 — a response Cloudflare's WAF challenged fails with a message that
+ * names the WAF (status, cf-mitigated, cf-ray), not a bare "expected 200, got
+ * 403", in the same words as scripts/post-deploy-smoke.sh. Never fires locally:
+ * localhost has no WAF.
+ */
+function failOnWafBlock(url: string, status: number, headers: Record<string, string>): void {
+  const msg = describeWafBlock(url, status, headers);
+  if (msg) throw new Error(msg);
+}
+
+// OPE-1883 — set only by ci.yml's "Run smoke tests" step; empty until OPE-1860's
+// secret exists. smokeBypassToken() also requires the base URL to be production.
+const SMOKE_BYPASS_TOKEN = process.env.SMOKE_BYPASS_TOKEN;
+
+export const test = base.extend<{ request: APIRequestContext }>({
+  // OPE-1883 — the live-site smoke test sends X-Smoke-Token on its direct API
+  // requests (sitemaps, robots.txt). A dedicated context carries the header only
+  // when the base URL is production and the token is set; redirects are not
+  // followed there, so the header cannot be carried to another host.
+  request: async ({ request, playwright, baseURL }, runTest) => {
+    const token = smokeBypassToken(baseURL, SMOKE_BYPASS_TOKEN);
+    const ctx = token
+      ? await playwright.request.newContext({
+          baseURL,
+          extraHTTPHeaders: { [SMOKE_TOKEN_HEADER]: token },
+          maxRedirects: 0,
+        })
+      : request;
+    const get = ctx.get.bind(ctx);
+    ctx.get = async (...args: Parameters<APIRequestContext["get"]>) => {
+      const res = await get(...args);
+      failOnWafBlock(res.url(), res.status(), res.headers());
+      return res;
+    };
+    await runTest(ctx);
+    if (token) await ctx.dispose();
+  },
+
   // `runTest` is Playwright's fixture `use` callback, renamed: react-hooks lint reads
   // a function named `use` as React's `use()`.
-  page: async ({ page }, runTest) => {
+  page: async ({ page, baseURL }, runTest) => {
+    // OPE-1883 — add X-Smoke-Token per request, and only to requests on the
+    // production host. Config-level extraHTTPHeaders would send it to every
+    // third-party host the page loads from. Nothing is routed when the token is
+    // unset or the run is not against production (every local E2E run).
+    const token = smokeBypassToken(baseURL, SMOKE_BYPASS_TOKEN);
+    if (token) {
+      await page.context().route("**/*", (route) => {
+        const req = route.request();
+        if (!isProductionUrl(req.url())) return route.continue();
+        return route.continue({ headers: { ...req.headers(), [SMOKE_TOKEN_HEADER]: token } });
+      });
+    }
     const goto = page.goto.bind(page);
     const reload = page.reload.bind(page);
     page.goto = async (...args: Parameters<Page["goto"]>) => {
       const res = await goto(...args);
+      if (res) failOnWafBlock(res.url(), res.status(), res.headers());
       const waitUntil = args[1]?.waitUntil;
       // Only a load that waited for the document can be settled; a "commit" /
       // "domcontentloaded" caller asked not to wait for the stream.
