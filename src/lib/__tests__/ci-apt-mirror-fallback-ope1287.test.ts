@@ -66,10 +66,15 @@ function run(
     ...extraEnv,
   };
   return new Promise((resolve) => {
-    execFile("bash", [SCRIPT, fake, "install-deps", "chromium"], { env }, (err, stdout, stderr) => {
-      const code = err ? ((err as { code?: number }).code ?? 1) : 0;
-      resolve({ code: typeof code === "number" ? code : 1, out: stdout + stderr });
-    });
+    execFile(
+      "bash",
+      [SCRIPT, fake, "install-deps", "chromium"],
+      { env: env as NodeJS.ProcessEnv },
+      (err, stdout, stderr) => {
+        const code = err ? ((err as { code?: number }).code ?? 1) : 0;
+        resolve({ code: typeof code === "number" ? code : 1, out: stdout + stderr });
+      }
+    );
   });
 }
 
