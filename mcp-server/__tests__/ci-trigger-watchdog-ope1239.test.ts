@@ -93,7 +93,11 @@ describe("runCiTriggerWatchdog", () => {
     expect(r).toMatchObject({ verdict: "ok", alerted: false, sha: SHA });
     expect(sent).toHaveLength(0);
     expect(rows(CI_WATCHDOG_RUN_ACTION)).toHaveLength(1);
-    expect(gh.calls[1]).toContain(`head_sha=${SHA}&event=push`);
+    // This fake serves only the REST API, so the runs lookup is the REST fallback
+    // (the token-free routes 404 here; they are covered in the -token-free test).
+    expect(gh.calls.find((u) => u.includes("/actions/workflows/ci.yml/runs"))).toContain(
+      `head_sha=${SHA}&event=push`
+    );
   });
 
   it("missing push CI: emails on the SECOND sighting, once for the SHA, not again after", async () => {
