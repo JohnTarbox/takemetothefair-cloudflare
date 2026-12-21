@@ -347,20 +347,13 @@ jobs:
       # (cutover 2026-06-10). Hardcoded URLs only, no user input into the shell.
       - name: Wait for prod propagation
         run: sleep 30
+      # OPE-1860 — the token lets the runner past the AS14618 crawler-challenge
+      # WAF rule (it skips requests carrying it); a failure prints the status
+      # and cf-mitigated so a challenge is obvious. See the script header.
       - name: Post-deploy smoke test
-        run: |
-          set -eu
-          echo "Smoke: /events renders event links"
-          curl -fsS 'https://meetmeatthefair.com/events' -o /tmp/smoke-events.html
-          if ! grep -qE 'href="/events/[a-z0-9-]+"' /tmp/smoke-events.html; then
-            echo "FAIL: /events rendered no event links"; head -c 2000 /tmp/smoke-events.html; exit 1
-          fi
-          echo "Smoke: known-good venue returns content, not the error UI"
-          curl -fsS 'https://meetmeatthefair.com/venues/abbot-square' -o /tmp/smoke-venue.html
-          if grep -q 'Service temporarily unavailable' /tmp/smoke-venue.html; then
-            echo "FAIL: /venues/abbot-square rendered the error UI"; head -c 2000 /tmp/smoke-venue.html; exit 1
-          fi
-          echo "Smoke passed."
+        env:
+          SMOKE_BYPASS_TOKEN: ${{ secrets.SMOKE_BYPASS_TOKEN }}
+        run: bash scripts/post-deploy-smoke.sh
 
   deploy-mcp-server:
     needs: [gate, d1-migrate]
