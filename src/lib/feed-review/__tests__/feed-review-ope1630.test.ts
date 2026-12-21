@@ -209,6 +209,16 @@ describe("approve", () => {
     ).toBe(1);
   });
 
+  it("records where the event came from: the item's domain, read as the organizer's own site", async () => {
+    // OPE-1604 item 6: approve created events with ingestion_method NULL, so the
+    // source backfill could never reach zero.
+    const r = await review({ feedItemId: "i-bath1", action: "approve" });
+    if (!r.ok) throw new Error("approve refused");
+    expect(
+      one("SELECT source_domain, ingestion_method FROM events WHERE id=?", r.event!.id)
+    ).toEqual({ source_domain: "gurley.example", ingestion_method: "direct_scrape" });
+  });
+
   it("a second date of the same show joins the same series; approving twice is refused", async () => {
     const a = await review({ feedItemId: "i-bath1", action: "approve" });
     const b = await review({ feedItemId: "i-bath2", action: "approve" });

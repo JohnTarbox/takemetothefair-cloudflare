@@ -45,6 +45,7 @@ import { insertEventDaysBatched, resolveUniqueEventSlug } from "@/lib/events/ins
 import { normalizeEventDate } from "@/lib/event-dates";
 import { createSlug, dollarsToCents } from "@/lib/utils";
 import { partitionEventCategories } from "@takemetothefair/constants";
+import { assertIngestionMethod, type SourceClassification } from "@takemetothefair/utils";
 import { rowDays, type ImportRow } from "./rows";
 
 type Db = ReturnType<typeof getCloudflareDb>;
@@ -262,6 +263,14 @@ export interface CommitContext {
    * venue itself. The caller checks it exists.
    */
   venueId?: string;
+  /**
+   * How the event entered MMATF (`events.ingestion_method`) and its origin
+   * hostname (`events.source_domain`). Omitted, both stay NULL. The feed review
+   * sets it: an approved feed item is the organizer's own calendar, read by
+   * machine. Before this, its 20 events were the bulk of the rows OPE-1604's
+   * source backfill kept finding.
+   */
+  provenance?: SourceClassification;
 }
 
 const citationSource = (ctx: CommitContext, row: number) =>
@@ -464,6 +473,15 @@ export async function createEvent(db: Db, ctx: CommitContext, r: ImportRow): Pro
     categories: JSON.stringify(partitionEventCategories(v.categories).kept),
     tags: JSON.stringify([]),
     sourceUrl: v.eventUrl,
+    ...(ctx.provenance
+      ? {
+          sourceDomain: ctx.provenance.sourceDomain,
+          ingestionMethod: assertIngestionMethod(
+            ctx.provenance.ingestionMethod,
+            "promoter-import createEvent"
+          ),
+        }
+      : {}),
     ticketPriceMinCents: dollarsToCents(v.ticketPriceMin),
     ticketPriceMaxCents: dollarsToCents(v.ticketPriceMax),
     imageUrl: v.imageUrl,
