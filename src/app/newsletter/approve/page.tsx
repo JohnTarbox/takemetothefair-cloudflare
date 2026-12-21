@@ -3,7 +3,7 @@ import Link from "next/link";
 import type { Metadata } from "next";
 import { CheckCircle2, AlertCircle, Send } from "lucide-react";
 import { getCloudflareDb, getCloudflareEnv } from "@/lib/cloudflare";
-import { resolveApproveSecret, verifyApproveToken } from "@/lib/email/newsletter-approve-token";
+import { approveVerifySecrets, verifyApproveTokenAny } from "@/lib/email/newsletter-approve-token";
 import { resolveApprovePreview } from "@/lib/email/newsletter-approve-preview";
 import { NEWSLETTER_NAME } from "@/lib/newsletter-masthead";
 
@@ -123,10 +123,10 @@ export default async function NewsletterApprovePage({ searchParams }: Props) {
   if (!token) return <ResultView copy={resultCopy("invalid")} />;
 
   const env = getCloudflareEnv();
-  const secret = resolveApproveSecret(env);
-  if (!secret) return <ResultView copy={resultCopy("server_error")} />;
+  const secrets = approveVerifySecrets(env);
+  if (secrets.length === 0) return <ResultView copy={resultCopy("server_error")} />;
 
-  const claims = await verifyApproveToken(token, secret);
+  const claims = await verifyApproveTokenAny(token, secrets);
   if (!claims) return <ResultView copy={resultCopy("invalid")} />;
 
   const db = getCloudflareDb();

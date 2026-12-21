@@ -73,6 +73,53 @@ export function resolveApproveSecret(env: {
   return env.NEWSLETTER_APPROVE_SECRET || env.AUTH_SECRET || env.NEXTAUTH_SECRET;
 }
 
+export interface ApproveSecretEnv {
+  NEWSLETTER_APPROVE_SECRET?: string;
+  NEWSLETTER_APPROVE_SECRET_PREVIOUS?: string;
+  AUTH_SECRET?: string;
+  AUTH_SECRET_1?: string;
+  AUTH_SECRET_2?: string;
+  AUTH_SECRET_3?: string;
+  NEXTAUTH_SECRET?: string;
+}
+
+/**
+ * Every key an approve link may have been signed with, newest first, deduped.
+ *
+ * Signing still uses `resolveApproveSecret`. Before this, the approve page and
+ * route verified against that ONE key, so rotating `AUTH_SECRET` (the default
+ * signer) broke every preview link minted in the last 72 hours: John's tap
+ * would read "invalid". Auth.js keeps old session keys in `AUTH_SECRET_1..3`
+ * during a rotation, so a link signed with any of them still opens. Setting
+ * `NEWSLETTER_APPROVE_SECRET` takes approve links off `AUTH_SECRET` entirely;
+ * `NEWSLETTER_APPROVE_SECRET_PREVIOUS` covers rotating that one.
+ */
+export function approveVerifySecrets(env: ApproveSecretEnv): string[] {
+  const all = [
+    env.NEWSLETTER_APPROVE_SECRET,
+    env.NEWSLETTER_APPROVE_SECRET_PREVIOUS,
+    env.AUTH_SECRET,
+    env.AUTH_SECRET_1,
+    env.AUTH_SECRET_2,
+    env.AUTH_SECRET_3,
+    env.NEXTAUTH_SECRET,
+  ].filter((s): s is string => typeof s === "string" && s.length > 0);
+  return [...new Set(all)];
+}
+
+/** `verifyApproveToken` against each key in turn; the first match wins. */
+export async function verifyApproveTokenAny(
+  token: string,
+  secrets: readonly string[],
+  now: Date = new Date()
+): Promise<ApproveTokenClaims | null> {
+  for (const secret of secrets) {
+    const claims = await verifyApproveToken(token, secret, now);
+    if (claims) return claims;
+  }
+  return null;
+}
+
 export interface ApproveTokenClaims {
   slug: string;
   /** Expiry, epoch-ms. */
