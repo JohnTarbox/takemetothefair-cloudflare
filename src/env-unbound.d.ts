@@ -90,6 +90,10 @@ interface CloudflareEnv {
 
   // ── Group A — SET on the deployed Worker (secret or dashboard var) ─────────
   AUTH_SECRET?: string;
+  /** Auth.js rotation slots: previous session keys, also accepted on newsletter approve links. */
+  AUTH_SECRET_1?: string;
+  AUTH_SECRET_2?: string;
+  AUTH_SECRET_3?: string;
   INTERNAL_API_KEY?: string;
   /** OPE-1758 — incoming value during a rotation (accepted; sent only when SEND_NEXT=1). */
   INTERNAL_API_KEY_NEXT?: string;
@@ -132,6 +136,7 @@ interface CloudflareEnv {
   /** OPE-1346 — "1" = stop verifying links under INTERNAL_API_KEY (runbook step c). */
   UNSUBSCRIBE_RETIRE_INTERNAL_KEY?: string;
   NEWSLETTER_APPROVE_SECRET?: string;
+  NEWSLETTER_APPROVE_SECRET_PREVIOUS?: string;
   NEWSLETTER_UNSUBSCRIBE_SECRET?: string;
   /** OPE-1758 — "1" = stop verifying newsletter links under AUTH_SECRET (30+ days after UNSUBSCRIBE_SECRET). */
   UNSUBSCRIBE_RETIRE_AUTH_SECRET?: string;

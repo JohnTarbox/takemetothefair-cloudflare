@@ -29,7 +29,7 @@ import { newsletterIssues } from "@/lib/db/schema";
 import { logError } from "@/lib/logger";
 import { getSiteUrl } from "@/lib/email/send";
 import { resolveUnsubscribeSecret } from "@/lib/email/newsletter-unsubscribe-token";
-import { resolveApproveSecret, verifyApproveToken } from "@/lib/email/newsletter-approve-token";
+import { approveVerifySecrets, verifyApproveTokenAny } from "@/lib/email/newsletter-approve-token";
 import {
   enqueueNewsletterDigest,
   NewsletterEnqueueError,
@@ -70,10 +70,10 @@ export async function POST(request: NextRequest) {
     const token = await readToken(request);
     if (!token) return redirect("invalid");
 
-    const approveSecret = resolveApproveSecret(env);
-    if (!approveSecret) return redirect("server_error");
+    const approveSecrets = approveVerifySecrets(env);
+    if (approveSecrets.length === 0) return redirect("server_error");
 
-    const claims = await verifyApproveToken(token, approveSecret);
+    const claims = await verifyApproveTokenAny(token, approveSecrets);
     if (!claims) return redirect("invalid"); // bad signature OR expired
 
     const slug = claims.slug;

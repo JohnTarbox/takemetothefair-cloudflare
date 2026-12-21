@@ -94,6 +94,16 @@ the longest session lifetime has passed, move it into `AUTH_SECRET` and delete
 `AUTH_SECRET_1`. Do this only after `UNSUBSCRIBE_RETIRE_AUTH_SECRET=1`, or
 newsletter links sent before `UNSUBSCRIBE_SECRET` existed stop working.
 
+Newsletter **approve** links (the one-tap "send to everyone" button in a preview
+email) are also signed with `AUTH_SECRET` unless `NEWSLETTER_APPROVE_SECRET` is
+set. They live 72 hours. The approve page accepts a link signed with any of
+`NEWSLETTER_APPROVE_SECRET`, `NEWSLETTER_APPROVE_SECRET_PREVIOUS`, `AUTH_SECRET`,
+`AUTH_SECRET_1..3` and `NEXTAUTH_SECRET`, so a link minted before the swap still
+opens while the old key sits in `AUTH_SECRET_1`. When you move the new key into
+`AUTH_SECRET` and delete `AUTH_SECRET_1`, wait until no preview from the last 72
+hours is still unapproved, or set `NEWSLETTER_APPROVE_SECRET` first (72+ hours
+ahead) so approve links no longer depend on `AUTH_SECRET` at all.
+
 ## Rotating `INTERNAL_API_KEY` (no downtime, old value not needed)
 
 Both Workers send `X-Internal-Key` to each other, and Cloudflare deploys secrets to

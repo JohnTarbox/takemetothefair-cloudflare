@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   APPROVE_TOKEN_TTL_MS,
+  approveVerifySecrets,
   resolveApproveSecret,
   signApproveToken,
   verifyApproveToken,
+  verifyApproveTokenAny,
 } from "../newsletter-approve-token";
 import { signUnsubscribeToken } from "../newsletter-unsubscribe-token";
 
@@ -64,5 +66,47 @@ describe("newsletter approve token", () => {
     expect(resolveApproveSecret({ AUTH_SECRET: "b" })).toBe("b");
     expect(resolveApproveSecret({ NEXTAUTH_SECRET: "c" })).toBe("c");
     expect(resolveApproveSecret({})).toBeUndefined();
+  });
+});
+
+describe("approve links survive a key rotation (OPE-1758 leftover)", () => {
+  it("a link signed with the old AUTH_SECRET still opens once that key moves to AUTH_SECRET_1", async () => {
+    const before = { AUTH_SECRET: "old-key" };
+    const token = await signApproveToken("issue-a", resolveApproveSecret(before)!, NOW);
+    const during = { AUTH_SECRET: "new-key", AUTH_SECRET_1: "old-key" };
+    expect((await verifyApproveTokenAny(token, approveVerifySecrets(during), NOW))?.slug).toBe(
+      "issue-a"
+    );
+    // A key that signed nothing still opens nothing.
+    expect(
+      await verifyApproveTokenAny(token, approveVerifySecrets({ AUTH_SECRET: "x" }), NOW)
+    ).toBeNull();
+  });
+
+  it("a dedicated NEWSLETTER_APPROVE_SECRET signs, and its _PREVIOUS still verifies", async () => {
+    const token = await signApproveToken("issue-b", "approve-old", NOW);
+    const env = {
+      NEWSLETTER_APPROVE_SECRET: "approve-new",
+      NEWSLETTER_APPROVE_SECRET_PREVIOUS: "approve-old",
+      AUTH_SECRET: "auth",
+    };
+    expect(resolveApproveSecret(env)).toBe("approve-new");
+    expect((await verifyApproveTokenAny(token, approveVerifySecrets(env), NOW))?.slug).toBe(
+      "issue-b"
+    );
+  });
+
+  it("lists present keys newest first, without blanks or repeats; an expired link stays expired", async () => {
+    expect(
+      approveVerifySecrets({
+        NEWSLETTER_APPROVE_SECRET: "a",
+        AUTH_SECRET: "a",
+        AUTH_SECRET_1: "",
+        NEXTAUTH_SECRET: "c",
+      })
+    ).toEqual(["a", "c"]);
+    const token = await signApproveToken("issue-c", "k", NOW);
+    const later = new Date(NOW.getTime() + APPROVE_TOKEN_TTL_MS + 1);
+    expect(await verifyApproveTokenAny(token, ["other", "k"], later)).toBeNull();
   });
 });
