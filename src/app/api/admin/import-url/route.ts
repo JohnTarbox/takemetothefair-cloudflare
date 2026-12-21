@@ -2,7 +2,12 @@ export const dynamic = "force-dynamic";
 import { raiseEventReviewFlag } from "@/lib/db/schema";
 import { NextResponse } from "next/server";
 import { detectPossibleDuplicate } from "@/lib/duplicates/venue-date-collision";
-import { venueStateConflict, sourceOutsideNewEngland } from "@takemetothefair/utils";
+import {
+  venueStateConflict,
+  sourceOutsideNewEngland,
+  venueMintPolicyRefusal,
+  type VenueMintPolicyRefusal,
+} from "@takemetothefair/utils";
 import { resolveIngestVenue } from "@/lib/venues/former-venue-guard";
 import { gateDatesConfirmed } from "@takemetothefair/utils";
 import { withAuth } from "@/lib/api/with-auth";
@@ -68,6 +73,18 @@ export const POST = withAuth({ role: "ADMIN" }, async ({ request, db, session })
     let venueId: string | null = null;
     let venueStateMismatch: { sourceState: string; venueState: string } | null = null;
     let newVenueSlug: string | null = null;
+    // OPE-1884 — a new venue the shared mint policy refuses (outside New
+    // England, or only a town name) is not created; the event saves venue-less
+    // and PENDING, and the response says why.
+    const venueMintRefusal: VenueMintPolicyRefusal | null =
+      venueOption.type === "new"
+        ? venueMintPolicyRefusal({
+            name: venueOption.name,
+            address: venueOption.address,
+            city: venueOption.city,
+            state: venueOption.state,
+          })
+        : null;
 
     if (venueOption.type === "existing") {
       // Verify venue exists
@@ -90,7 +107,7 @@ export const POST = withAuth({ role: "ADMIN" }, async ({ request, db, session })
       } else {
         venueId = venueOption.id;
       }
-    } else if (venueOption.type === "new") {
+    } else if (venueOption.type === "new" && !venueMintRefusal) {
       // Create new venue
       const venueSlug = createSlug(venueOption.name);
 
@@ -234,7 +251,8 @@ export const POST = withAuth({ role: "ADMIN" }, async ({ request, db, session })
     });
     // OPE-1206 — a source outside New England, or a venue-state mismatch, is
     // never auto-published.
-    const stateNeedsReview = !!venueStateMismatch || sourceOutsideNewEngland(event.venueState);
+    const stateNeedsReview =
+      !!venueStateMismatch || !!venueMintRefusal || sourceOutsideNewEngland(event.venueState);
     const finalStatus =
       gateResult.route === "PENDING_REVIEW" || stateNeedsReview ? "PENDING" : "APPROVED";
     const gateFlagsJson = gateResult.reasons.length > 0 ? JSON.stringify(gateResult.reasons) : null;
@@ -559,7 +577,11 @@ export const POST = withAuth({ role: "ADMIN" }, async ({ request, db, session })
         ? {
             warning: `The selected venue is in ${venueStateMismatch.venueState} but this page says ${venueStateMismatch.sourceState}. The event was saved WITHOUT a venue, as PENDING, for review.`,
           }
-        : {}),
+        : venueMintRefusal
+          ? {
+              warning: `The new venue was NOT created (${venueMintRefusal}): imports create venues only in New England, and never from a bare town name. The event was saved WITHOUT a venue, as PENDING, for review.`,
+            }
+          : {}),
     });
   } catch (error) {
     await logError(db, {

@@ -68,6 +68,8 @@ import {
   venueLocationCompatible,
   venueStateConflict,
   sourceOutsideNewEngland,
+  venueMintPolicyRefusal,
+  type VenueMintPolicyRefusal,
   checkFormerVenue,
   checkEventAcceptsVendor,
   defaultApplicationStatus,
@@ -955,6 +957,11 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
       // venue it would be linked to. Set when they disagree.
       let venueStateMismatch: { sourceState: string; venueState: string; venueId: string } | null =
         null;
+      // OPE-1884 — set when no venue matched and the shared mint policy refused
+      // to create one (outside New England, or only a town name). The event is
+      // stored venue-less, the existing no-match behaviour, and the reason is
+      // returned in warnings.venue_not_created.
+      let venueMintRefusal: VenueMintPolicyRefusal | null = null;
       if (params.venue_id) {
         // K44 — explicit link. Validate the id exists, then use it verbatim and
         // skip all name-matching/creation. The orphan-proof path.
@@ -1068,7 +1075,18 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
           matched = true;
         }
 
-        if (!matched) {
+        // OPE-1884 — the same rule every ingest venue-insert site calls.
+        const mintRefusal = matched
+          ? null
+          : venueMintPolicyRefusal({
+              name: effectiveVenueName,
+              address: _coerced.wasCoerced && _coerced.address ? _coerced.address : "",
+              city: params.venue_city,
+              state: params.venue_state,
+            });
+        if (mintRefusal) {
+          venueMintRefusal = mintRefusal;
+        } else if (!matched) {
           // Create new venue — generate unique slug. Only disambiguate
           // when the canonical slug *actually* collides — a name-only
           // match found by the OR clause above can have a different stored
@@ -1741,6 +1759,12 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
         suggestWarnings.venue_state_conflict = {
           ...venueStateMismatch,
           message: `venue_id ${venueStateMismatch.venueId} is in ${venueStateMismatch.venueState} but venue_state says ${venueStateMismatch.sourceState}; the venue was NOT linked and the event is PENDING for review.`,
+        };
+      }
+      if (venueMintRefusal) {
+        suggestWarnings.venue_not_created = {
+          reason: venueMintRefusal,
+          message: `No venue matched "${params.venue_name}", and a new one was NOT created (${venueMintRefusal}): ingest creates venues only in New England, and never from a bare town name. The event was stored without a venue for review.`,
         };
       }
       if (outsideNewEngland) {
