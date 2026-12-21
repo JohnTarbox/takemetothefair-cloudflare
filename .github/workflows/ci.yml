@@ -339,15 +339,18 @@ jobs:
       # gates.
       - name: Install Playwright browsers
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 10
-        run: npx playwright install --with-deps chromium webkit
+        # OPE-1287 — the same apt mirror fallback as the deps step below: --with-deps
+        # fetches from the same mirror. Measured 11-10 to 12-21: 7 successful runs,
+        # max 57s, so a 270s attempt is ample.
+        timeout-minutes: 15
+        run: bash scripts/ci-apt-mirror-fallback.sh npx playwright install --with-deps chromium webkit
 
       # On a cache hit the BINARIES are restored but the apt system libraries are
       # not — those live in the runner image, not in ~/.cache/ms-playwright, and
       # webkit in particular needs several that ubuntu-latest does not preinstall.
       # So a hit still runs deps-only, which is the cheap half of `--with-deps`.
       #
-      # OPE-705 — the timeout is 10, not 5, and the number is measured rather
+      # OPE-705 — the timeout was raised to 10, not 5, and the number is measured rather
       # than picked. Across 20 samples of this step on SUCCESSFUL runs
       # (2026-08-31, `actions/runs/<id>/jobs`):
       #
@@ -361,15 +364,20 @@ jobs:
       # by a step that is normally 25s: a timeout raise costs nothing on the
       # median path and only spends the extra minutes on the days apt is slow.
       #
-      # 10 matches the sibling browsers step above. Do NOT tighten this back
+      # (OPE-1287 raised all four install steps to 15 for the mirror fallback's
+      # three attempts.) It matches the sibling browsers step above. Do NOT tighten this back
       # toward the observed maximum — `__tests__/ci-playwright-timeouts.test.ts`
       # fails if either Playwright step drops below 10, precisely because
       # "5 minutes is plenty for a 25-second step" is the reasoning that set it
       # there the first time.
       - name: Install Playwright system dependencies (cache hit)
         if: steps.playwright-cache.outputs.cache-hit == 'true'
-        timeout-minutes: 10
-        run: npx playwright install-deps chromium webkit
+        # OPE-1287 — three attempts of 270s each; attempts 2-3 use
+        # archive.ubuntu.com instead of the image's Azure mirror list, because
+        # every recorded timeout here was a slow mirror (~70 KB/s on 12-16),
+        # not a stall. 15 = 3 x 4.5 min plus the cleanup between attempts.
+        timeout-minutes: 15
+        run: bash scripts/ci-apt-mirror-fallback.sh npx playwright install-deps chromium webkit
 
       # Copy what apt fetched back into the cached path. Only on a non-exact
       # hit: an exact hit already holds this set, and re-saving is a no-op the
@@ -484,8 +492,11 @@ jobs:
 
       - name: Install Playwright browsers
         if: steps.playwright-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 10
-        run: npx playwright install --with-deps chromium
+        # OPE-1287 — the same apt mirror fallback as the deps step below: --with-deps
+        # fetches from the same mirror. Measured 11-10 to 12-21: 7 successful runs,
+        # max 57s, so a 270s attempt is ample.
+        timeout-minutes: 15
+        run: bash scripts/ci-apt-mirror-fallback.sh npx playwright install --with-deps chromium
 
       # OPE-705 — same raise as the E2E job's step; see the measurement recorded
       # there. Smoke installs chromium deps only and its own samples are milder
@@ -494,8 +505,9 @@ jobs:
       # paths — this repo's most-repeated defect shape.
       - name: Install Playwright system dependencies (cache hit)
         if: steps.playwright-cache.outputs.cache-hit == 'true'
-        timeout-minutes: 10
-        run: npx playwright install-deps chromium
+        # OPE-1287 — same mirror fallback as the E2E job's step.
+        timeout-minutes: 15
+        run: bash scripts/ci-apt-mirror-fallback.sh npx playwright install-deps chromium
 
       # Copy what apt fetched back into the cached path. Only on a non-exact
       # hit: an exact hit already holds this set, and re-saving is a no-op the
