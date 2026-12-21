@@ -2965,16 +2965,19 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     //
     // OPE-1568 re-check of the window, measured from Gmail receipt times of
     // Google's own sends: 07-07, 08-04, 09-08, 10-06 (2026) → gaps 28/35/28d.
-    // 40d covers the longest observed gap with 5d of slack, so it stays — IF
-    // ingest is prompt. Evidence is `updated_at` (ingest time), so any delivery
-    // lag (the email has to reach the inbound worker, or an agent has to paste
-    // it via `ingest_gsc_milestone_email`) eats that slack. Widening the window
-    // would only hide the delivery gap this probe exists to expose.
+    // Evidence is `updated_at` (ingest time), so delivery lag counts too.
+    //
+    // OPE-1863 (John, 2026-12-20, "file the 49d window"): 40d → 49d. With
+    // 11-03 and 12-08 added the gaps are 28/35/28/28/35d, and the analyst lane
+    // drains the emails WEEKLY (OPE-1569), adding up to 7d. Two prompt ingests
+    // can therefore be 42d apart, so 40d went red while the drain was working.
+    // 49 = 35 (longest gap) + 7 (weekly drain) + 7 (slack). A missing month is
+    // still caught loudly on the analyst side after the 10th (OPE-1569).
     name: "gsc-monthly-oracle",
     ownerOpe: "OPE-344",
     label: "GSC monthly oracle (Google's own monthly email figures)",
     priority: "P1",
-    expectedWindowHours: 40 * 24,
+    expectedWindowHours: 49 * 24,
     lastEvidenceAt: (db) => maxTs(db, gscMonthlyOracle, gscMonthlyOracle.updatedAt),
   },
   {
