@@ -1,7 +1,7 @@
 export const dynamic = "force-dynamic";
 import { raiseEventReviewFlag } from "@/lib/db/schema";
 import { attachEventToSeries } from "@/lib/series/resolve-or-create-series";
-import { venueStateConflict } from "@takemetothefair/utils";
+import { venueStateConflict, venueMintPolicyRefusal } from "@takemetothefair/utils";
 import { resolveIngestVenue } from "@/lib/venues/former-venue-guard";
 import { gateDatesConfirmedWrite } from "@/lib/events/dates-confirmed-write";
 import { gateDatesConfirmed } from "@takemetothefair/utils";
@@ -94,6 +94,21 @@ async function findOrCreateVenue(
       );
       return { id: existingVenues[0].id, newSlug: null };
     }
+  }
+
+  // OPE-1884 — the shared ingest mint policy: New England only, never a bare
+  // town name. The state is the one this path would store (blank → "ME").
+  // A refusal falls back to the caller's default venue, as every other
+  // can't-create branch here does.
+  const mintRefusal = venueMintPolicyRefusal({
+    name: decodedName,
+    address: scrapedVenue.streetAddress,
+    city: scrapedVenue.city,
+    state: scrapedVenue.state || "ME",
+  });
+  if (mintRefusal) {
+    console.warn(`[findOrCreateVenue] not creating venue "${decodedName}": ${mintRefusal}`);
+    return { id: defaultVenueId, newSlug: null };
   }
 
   // No existing venue found, or existing venue has different city - create new one

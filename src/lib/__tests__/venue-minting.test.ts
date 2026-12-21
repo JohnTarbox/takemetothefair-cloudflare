@@ -404,3 +404,59 @@ describe("guard 6 — the minted cohort stays identifiable", () => {
     expect(n).toBe(0);
   });
 });
+
+describe("guard 7 — OPE-1884: New England only, never a bare town name", () => {
+  it("refuses a venue outside New England and writes nothing", async () => {
+    const r = await mintVenueFromIngest(db, {
+      decision: "no-match",
+      venueName: "The Allentown Agri-Plex",
+      venueAddress: "1929 Grammes Rd",
+      venueCity: "Allentown",
+      venueState: "PA",
+    });
+    expect(r).toEqual({
+      minted: false,
+      venueId: null,
+      slug: null,
+      reason: "state-outside-new-england",
+    });
+    expect(countVenues()).toBe(0);
+  });
+
+  it("refuses a name that is only the town (the `mystic` specimen)", async () => {
+    const r = await mintVenueFromIngest(db, {
+      decision: "no-match",
+      venueName: "Mystic",
+      venueCity: "Mystic",
+      venueState: "CT",
+    });
+    expect(r.reason).toBe("name-is-town-name");
+    expect(countVenues()).toBe(0);
+  });
+
+  it("refuses an address that is only the town (the `newburyport` specimen)", async () => {
+    const r = await mintVenueFromIngest(db, {
+      decision: "no-match",
+      venueName: "Newburyport Riverfront",
+      venueAddress: "Newburyport, MA, USA",
+      venueCity: "Newburyport",
+      venueState: "MA",
+    });
+    expect(r.reason).toBe("address-is-town-name");
+    expect(countVenues()).toBe(0);
+  });
+
+  it.each([
+    ["Downtown Mystic", "Mystic", "CT"],
+    ["Newburyport Community Center", "Newburyport", "MA"],
+  ])("still mints %s", async (venueName, venueCity, venueState) => {
+    const r = await mintVenueFromIngest(db, {
+      decision: "no-match",
+      venueName,
+      venueCity,
+      venueState,
+    });
+    expect(r.minted).toBe(true);
+    expect(countVenues()).toBe(1);
+  });
+});

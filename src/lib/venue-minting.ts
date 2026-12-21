@@ -52,6 +52,13 @@
  *
  *   6. `recordMutation` with a distinct actor, so the minted cohort is
  *      identifiable and reversible later (the OPE-433 convention).
+ *
+ *   7. OPE-1884 — New England only, and never a bare town name. The shared
+ *      `venueMintPolicyRefusal` (packages/utils) refuses a state outside
+ *      ME/NH/VT/MA/RI/CT, a name that is only the town ("Mystic"), and an
+ *      address that is only the town ("Newburyport, MA, USA"). OPE-1882
+ *      removed 14 such rows by hand; every ingest insert site calls the same
+ *      rule so they stop coming back.
  */
 import { eq, and, sql } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
@@ -64,7 +71,8 @@ import { recordMutation } from "@/lib/audit/record-mutation";
 import { normalizeName, normalizedNameSql } from "@/lib/names/normalized-name";
 import { geocodeNewVenue } from "@/lib/venues/geocode-one";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import type { Slug } from "@takemetothefair/utils";
+import type { Slug, VenueMintPolicyRefusal } from "@takemetothefair/utils";
+import { venueMintPolicyRefusal } from "@takemetothefair/utils";
 
 type Db = DrizzleD1Database<typeof schema>;
 
@@ -105,6 +113,7 @@ export type MintRefusalReason =
   | "missing-city-or-state"
   | "name-too-short"
   | "name-not-a-venue"
+  | VenueMintPolicyRefusal
   | "unsluggable-name"
   | "slug-exhausted"
   | "insert-failed";
@@ -153,6 +162,15 @@ export async function mintVenueFromIngest(db: Db, input: MintVenueInput): Promis
   if (!city || !state) {
     return { minted: false, venueId: null, slug: null, reason: "missing-city-or-state" };
   }
+
+  // Guard 7 — OPE-1884: New England only, and not a bare town name.
+  const policy = venueMintPolicyRefusal({
+    name,
+    address: input.venueAddress,
+    city,
+    state,
+  });
+  if (policy) return { minted: false, venueId: null, slug: null, reason: policy };
 
   // Guard 4 — re-check on normalized name + state. The matcher pulls its
   // candidate set by LIKE on the first token and caps at 100 rows, so it can

@@ -709,3 +709,4 @@ export * from "./vendor-call";
 export * from "./unsupported-image-format";
 // OPE-1697 — Snap: when more than one same-day fair is close by, never auto-pick (page + MCP guard).
 export * from "./snap-event-choice";
+export * from "./venue-mint-policy";
