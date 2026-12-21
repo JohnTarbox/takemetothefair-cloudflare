@@ -3,7 +3,11 @@
 # 25 MiB *uncompressed* Function cap was at the redline; Workers cap on
 # *gzipped* size (~3.85 MiB here vs 10 MiB paid) gives real headroom.
 name = "meetmeatthefair-app"
-main = ".open-next/worker.js"
+# OPE-1854 — the entry is a thin wrapper (worker.ts) around the OpenNext output
+# so anonymous page views can go through Workers Cache. It imports
+# .open-next/worker.js, so `opennextjs-cloudflare build` must still run first —
+# which every deploy path (deploy.yml, cf:deploy) already does.
+main = "worker.ts"
 # OPE-994 — explicit, not the account default. The app is served only on
 # meetmeatthefair.com/* (see [[routes]]); a *.workers.dev hostname would be a
 # second front door outside every zone rule (the OPE-929 Cardworks incident).
@@ -14,6 +18,28 @@ compatibility_date = "2026-09-10"
 # OPE-905 — so a production stack trace names our source, not the bundle.
 upload_source_maps = true
 compatibility_flags = ["nodejs_compat"]
+
+# OPE-1854 — Workers Cache (needs wrangler >= 4.107 for per-entrypoint exports).
+# The DEFAULT entrypoint is the gateway and is NEVER cached: it runs on every
+# request, checks for credentials, and only forwards anonymous HTML GETs to the
+# CachedPages entrypoint, which is the only thing cached. Caching the gateway
+# would let a stored response skip the credential check entirely — pinned by
+# src/lib/__tests__/edge-page-cache-config.test.ts.
+# Whether the gateway uses CachedPages at all is the EDGE_PAGE_CACHE var below.
+[cache]
+enabled = false
+
+[exports.default]
+type = "worker"
+
+  [exports.default.cache]
+  enabled = false
+
+[exports.CachedPages]
+type = "worker"
+
+  [exports.CachedPages.cache]
+  enabled = true
 
 [assets]
 directory = ".open-next/assets"
@@ -80,6 +106,11 @@ VENDOR_DIGEST_SEND_ENABLED = "true"
 # src/lib/__tests__/conditional-get.test.ts; flipping it back is a decision for
 # John, not a cleanup.
 CONDITIONAL_GET_PUBLIC_CACHE = "true"
+# OPE-1854 — "true" sends anonymous HTML GETs of allow-listed public pages
+# through the cached CachedPages entrypoint (src/lib/edge-page-cache.ts). GATED:
+# a mistake here serves one visitor's page to another, so it ships "false" and
+# only John flips it, here (a dashboard edit is wiped by the next deploy).
+EDGE_PAGE_CACHE = "false"
 # OPE-1394 — ENTRY_DEADLINES_INDEX, CAL1_SSR_MONTH and CAL2_VIEWS were RETIRED.
 # All three sat at "true" permanently (OPE-738 go-live 2026-09-02; CAL1/CAL2 per
 # OPE-994, John 2026-09-14), so their OFF branches were dead code and were
