@@ -46,6 +46,28 @@ const OUTCOME_OF: Record<string, string> = {
   [CARD_APPLIED_ACTION]: "card_applied",
 };
 
+/**
+ * OPE-1724 item 1 (John's ruling A, 2026-12-22) — a matched card whose fields
+ * were ALL held for review wrote nothing to the vendor row, so it must not read
+ * as "applied". Zay Wood's card (snap b321dd8b) counted as `card_applied` while
+ * its phone and email sat in review. Same `vendor.card_applied` row; the
+ * outcome is split on what the row says it wrote. A row with no `written`
+ * array at all (pre-OPE-1705 shape) stays `card_applied` — unknown is not zero.
+ */
+export const CARD_STAGED_ONLY_OUTCOME = "card_applied_staged_only";
+
+interface CardRowPayload {
+  photo_key?: string;
+  vendor_id?: unknown;
+  written?: unknown;
+  staged?: unknown;
+  already_pending?: unknown;
+  conflicts?: unknown;
+}
+
+const strings = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+
 export interface IntakeAccounting {
   window: { since: string; until: string };
   emails_in: number;
@@ -53,6 +75,14 @@ export interface IntakeAccounting {
   /** Emails whose fair was never resolved — the pipeline does not run on them. */
   emails_held_unmatched: number;
   outcomes: Record<string, number>;
+  /** OPE-1724 — each card counted as `card_applied_staged_only`, with the fields held for review. */
+  card_staged_only: Array<{
+    inbound_email_id: string;
+    photo_key: string;
+    vendor_id: string | null;
+    held_fields: string[];
+    conflicts: string[];
+  }>;
   /** Gallery attaches inferred from photos_stored on pre-2026-09-13 rows. */
   gallery_legacy_count: number;
   unaccounted_count: number;
@@ -89,6 +119,7 @@ export async function computeIntakeAccounting(
     );
 
   const decisions = new Map<string, Map<string, string>>(); // email → photo_key → outcome
+  const cardStagedOnly: IntakeAccounting["card_staged_only"] = [];
   const actions = Object.keys(OUTCOME_OF);
   for (const batch of chunkIds(emails.map((e) => e.id))) {
     const rows = await db
@@ -100,21 +131,39 @@ export async function computeIntakeAccounting(
       .from(adminActions)
       .where(and(inArray(adminActions.targetId, batch), inArray(adminActions.action, actions)));
     for (const r of rows) {
-      let key: string | undefined;
+      let p: CardRowPayload;
       try {
-        key = (JSON.parse(r.payload ?? "{}") as { photo_key?: string }).photo_key;
+        p = JSON.parse(r.payload ?? "{}") as CardRowPayload;
       } catch {
-        key = undefined;
+        p = {};
       }
+      const key = p.photo_key;
       if (!key || !r.targetId) continue;
       const m = decisions.get(r.targetId) ?? new Map<string, string>();
-      if (!m.has(key)) m.set(key, OUTCOME_OF[r.action]);
+      if (!m.has(key)) {
+        let outcome = OUTCOME_OF[r.action];
+        if (
+          r.action === CARD_APPLIED_ACTION &&
+          Array.isArray(p.written) &&
+          strings(p.written).length === 0
+        ) {
+          outcome = CARD_STAGED_ONLY_OUTCOME;
+          cardStagedOnly.push({
+            inbound_email_id: r.targetId,
+            photo_key: key,
+            vendor_id: typeof p.vendor_id === "string" ? p.vendor_id : null,
+            held_fields: [...new Set([...strings(p.staged), ...strings(p.already_pending)])],
+            conflicts: strings(p.conflicts),
+          });
+        }
+        m.set(key, outcome);
+      }
       decisions.set(r.targetId, m);
     }
   }
 
   const outcomes: Record<string, number> = Object.fromEntries(
-    Object.values(OUTCOME_OF).map((o) => [o, 0])
+    [...Object.values(OUTCOME_OF), CARD_STAGED_ONLY_OUTCOME].map((o) => [o, 0])
   );
   let photosIn = 0;
   let held = 0;
@@ -158,6 +207,7 @@ export async function computeIntakeAccounting(
     photos_in: photosIn,
     emails_held_unmatched: held,
     outcomes,
+    card_staged_only: cardStagedOnly.slice(0, 50),
     gallery_legacy_count: legacyGallery,
     unaccounted_count: unaccounted.length,
     unaccounted: unaccounted.slice(0, 50),

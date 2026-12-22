@@ -133,7 +133,7 @@ export function registerPhotoProposalTools(
         .max(365)
         .optional()
         .describe(
-          "Only proposals from the last N days. Omit for all time. With a window, the response also carries `intake_accounting` (OPE-978): photo-intake emails and photos in, the outcome each photo got (proposed, auto-written, performer, signage, gallery), and any photo with no recorded outcome, by name."
+          "Only proposals from the last N days. Omit for all time. With a window, the response also carries `intake_accounting` (OPE-978): photo-intake emails and photos in, the outcome each photo got (proposed, auto-written, performer, signage, gallery, card_applied — or card_applied_staged_only when a matched card wrote no field and everything it read is held for review, listed in card_staged_only), and any photo with no recorded outcome, by name."
         ),
       status: z
         .enum(PROPOSAL_STATUS_VALUES)
