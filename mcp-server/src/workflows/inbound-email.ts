@@ -77,6 +77,7 @@ import {
 import { isReplyToOurThread } from "../intent-fastpath.js";
 import {
   resolveOwedHuman,
+  findAnsweredColdSend,
   buildOwedHumanNotice,
   OWED_HUMAN_STATUS,
   OWED_HUMAN_NOTICE_SOURCE,
@@ -834,6 +835,51 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       }
     );
 
+    // OPE-1340 (John, 2026-12-22) — a reply to a CLAIM INVITE is an answer to
+    // our question ("Reply with the show names and dates and we'll add them to
+    // your page"), so it must reach a person, not the submit pipeline: read as
+    // a submission, "I'll be at the Fryeburg Fair in October" would become a
+    // PENDING event, and the shows a vendor names belong in the self-reported
+    // store, never in CONFIRMED event_vendors. Matched by the reply's own
+    // In-Reply-To/References against the invite's provider Message-ID (a claim
+    // invite is a cold send with no inbound row, so the thread join cannot see
+    // it). Fails OPEN to "not a claim-invite reply" — today's path.
+    let claimInviteReply = false;
+    try {
+      claimInviteReply = await step.do(
+        "claim-invite-reply/detect",
+        { retries: { limit: 2, delay: "5 seconds", backoff: "constant" }, timeout: "10 seconds" },
+        async () => {
+          const db = getDb(this.env.DB);
+          const [row] = await db
+            .select({
+              inReplyTo: inboundEmails.inReplyTo,
+              emailReferences: inboundEmails.emailReferences,
+              receivedAt: inboundEmails.receivedAt,
+            })
+            .from(inboundEmails)
+            .where(eq(inboundEmails.id, messageRowId))
+            .limit(1);
+          if (!row?.receivedAt) return false;
+          const hit = await findAnsweredColdSend(db, {
+            inReplyTo: row.inReplyTo,
+            emailReferences: row.emailReferences,
+            receivedAt: row.receivedAt,
+          });
+          return hit?.source === "email:claim-invite";
+        }
+      );
+    } catch (err) {
+      await logError(this.env.DB, {
+        source: SOURCE,
+        message:
+          "claim-invite-reply/detect failed; treating as not a claim-invite reply (OPE-1340)",
+        sessionId,
+        error: err,
+        context: { messageRowId },
+      });
+    }
+
     // OPE-1264 / OPE-1286 — recognise a promoter newsletter and record whose it
     // is. Runs for EVERY email (cheap: string markers + one promoter read only
     // when it IS a newsletter) and records its step every time, which is the
@@ -898,6 +944,12 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         extractFailReason: "blank-question",
         crossingDestinationRef: blankQuestion.obligationRef ?? undefined,
       };
+    } else if (claimInviteReply) {
+      // OPE-1340 — no dispatch, no automated reply: the person answered John's
+      // invite, so John answers. `thread/owed-human` (below) resolves this row
+      // as owed via the same Message-ID match and sends the operator notice.
+      routedToWorkflow = "short-circuit:claim-invite-reply";
+      result = { replyKind: null, status: OWED_HUMAN_STATUS, skipAdminDecision: true };
     } else if (unrouted?.ask) {
       // The row carrying this reply_kind IS the open hold — it is what the
       // ceiling counts next time this sender writes.

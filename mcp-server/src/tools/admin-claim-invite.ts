@@ -191,15 +191,13 @@ export const FOURTEEN_DAY_LINE =
  * before the 14-day line, on the default AND the personal-note path, from this
  * one constant so the two cannot drift.
  *
- * ⚠️ NOT LIVE (`OTHER_SHOWS_LIVE = false`). The same ruling made it conditional
- * on a reply to an `email:claim-invite` send reaching a human as an answer to our
- * message. Read 2026-10-20, it does not: `decideOwedHuman` (email-handlers/
- * owed-human.ts) owes a human only when the thread's previous send was
- * `reply:manual*`, and its previous-send lookup joins the ledger through
- * `inbound_email_id`, which a cold invite does not have — so a vendor answering
- * "I'll be at these shows" would be classified like any fresh inbound (possibly
- * a new submission, with an auto-ack). Reported on OPE-1340; flip this only
- * once that routing exists.
+ * LIVE since 2026-12-22 (John: build the routing, then switch it on). The
+ * ruling made it conditional on a reply to an `email:claim-invite` send reaching
+ * a person as an answer, not the submit pipeline or an auto-ack. That routing is
+ * `findAnsweredColdSend` (email-handlers/owed-human.ts): the workflow's
+ * `claim-invite-reply/detect` step matches the reply's In-Reply-To/References to
+ * the invite's provider Message-ID, skips dispatch, sends no automated reply,
+ * and the owed-human notice tells John.
  */
 export const OTHER_SHOWS_PARAGRAPH: Record<ClaimInviteEntityType, string> = {
   VENDOR:
@@ -209,7 +207,7 @@ export const OTHER_SHOWS_PARAGRAPH: Record<ClaimInviteEntityType, string> = {
   PERFORMER:
     "Playing at other fairs or festivals? Reply with where and when and we'll add them to your page.",
 };
-export const OTHER_SHOWS_LIVE = false;
+export const OTHER_SHOWS_LIVE = true;
 
 /** OPE-1507 — a personal note may be at most this long. */
 export const PERSONAL_NOTE_MAX = 2000;
