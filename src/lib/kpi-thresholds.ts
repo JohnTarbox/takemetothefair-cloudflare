@@ -89,15 +89,13 @@ export const KPI_THRESHOLDS: Record<KpiName, KpiThreshold> = {
     // RED means a real drop.
     // OPE-1658 (2026-11-16) — the numerator went back to ticket + application
     // clicks only ("Official Event Website" fallback clicks are their own
-    // tile). These 4.5%/3% were ruled on the combined numerator, so they are
-    // held (INDETERMINATE, value shown) until John rules a new pair from the
-    // 12-week split series posted on OPE-1658.
-    green: 0.045,
-    red: 0.03,
-    awaitingRebaseline:
-      "target held for re-baselining (OPE-1658): ticket + application clicks only since 2026-11-16",
+    // tile), and the badge was held INDETERMINATE until a new pair was ruled.
+    // John, 2026-12-22: green ≥ 2.0%, red < 1.25%, amber between, organic
+    // basis — from the split series (organic 1.5–2.1% since 09-29).
+    green: 0.02,
+    red: 0.0125,
     direction: "higher_better",
-    targetLabel: "re-baselining (OPE-1658)",
+    targetLabel: "≥ 2.0%",
     effort: "0.5 dev day",
     actionDescription: "Audit content quality; check destination engagement",
     href: "/admin/analytics",

@@ -63,7 +63,7 @@ export const OVERVIEW_KPI_TILES = {
     caveats:
       "OPE-1165: clicks record their traffic source from the day it shipped. Until 21 days of attributed clicks exist the rate shows 'not measured' and the badge is INDETERMINATE (out of the action queue); the footer then counts clicks from all sources. Attribution is per browser tab (utm → referrer → direct), close to but not identical with GA4's 30-minute session. No bot filter on clicks. Thresholds reset 2026-09-30 (OPE-265, John) from 8%/5% to 4.5%/3%: no 28- or 90-day window had reached 8%. Since OPE-265 the event-page button also falls back to the organizer source page when there is no ticket URL; from 2026-10-01 to 2026-11-16 those clicks were counted here (~85% of the numerator by mid-November). OPE-1658 split them out to the Official-site click rate tile; clicks before 10-01 carry no ctaSource and count here.",
     thresholds:
-      "Held INDETERMINATE (value shown, no alert, out of the action queue) while the target is re-baselined (OPE-1658): the old 4.5%/3% pair was ruled on the combined numerator. STALE still applies if GA4 data is over 96h old or the badge recompute stopped over 1h ago.",
+      "GREEN at 2.0% and up, RED below 1.25%, AMBER between (John, 2026-12-22, OPE-1658), on the organic basis. The old 4.5%/3% pair was ruled on the combined numerator; the badge was held INDETERMINATE from 2026-11-16 until this ruling. STALE still applies if GA4 data is over 96h old or the badge recompute stopped over 1h ago.",
   },
   "overview.official-site-click-rate": {
     measures:

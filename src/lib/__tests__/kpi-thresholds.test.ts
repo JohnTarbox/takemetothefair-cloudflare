@@ -27,17 +27,17 @@ describe("classifyKpi", () => {
     expect(classifyKpi("site_ctr", 0, FRESH)).toBe("RED");
   });
 
-  it("OPE-1658 — conversion_rate is held INDETERMINATE while its target is re-baselined", () => {
-    // The numerator changed (ticket + application only); the old 4.5%/3%
-    // pair must not grade it — not GREEN off the old target, and not RED
-    // (which would alert) on the true ~1–1.5%. Value-agnostic until re-ruled.
-    expect(KPI_THRESHOLDS.conversion_rate.awaitingRebaseline).toMatch(/OPE-1658/);
-    for (const v of [0.07, 0.045, 0.04, 0.012, 0.001]) {
-      expect(classifyKpi("conversion_rate", v, FRESH)).toBe("INDETERMINATE");
-    }
-    // No other KPI is held.
+  it("OPE-1658 — conversion_rate grades on John's 2026-12-22 pair: green ≥ 2.0%, red < 1.25%", () => {
+    expect(KPI_THRESHOLDS.conversion_rate.awaitingRebaseline).toBeUndefined();
+    expect(classifyKpi("conversion_rate", 0.025, FRESH)).toBe("GREEN");
+    expect(classifyKpi("conversion_rate", 0.02, FRESH)).toBe("GREEN"); // boundary: green is inclusive
+    expect(classifyKpi("conversion_rate", 0.0199, FRESH)).toBe("YELLOW");
+    expect(classifyKpi("conversion_rate", 0.0127, FRESH)).toBe("YELLOW"); // the 11-17 reading
+    expect(classifyKpi("conversion_rate", 0.0125, FRESH)).toBe("YELLOW"); // boundary: not below red
+    expect(classifyKpi("conversion_rate", 0.0124, FRESH)).toBe("RED");
+    // No KPI is held any more.
     for (const k of Object.keys(KPI_THRESHOLDS) as (keyof typeof KPI_THRESHOLDS)[]) {
-      if (k !== "conversion_rate") expect(KPI_THRESHOLDS[k].awaitingRebaseline).toBeUndefined();
+      expect(KPI_THRESHOLDS[k].awaitingRebaseline).toBeUndefined();
     }
   });
 
@@ -79,8 +79,8 @@ describe("classifyKpi", () => {
     });
 
     it("conversion_rate has 96h SLA (GA4 finalization lag + grace)", () => {
-      // Held INDETERMINATE (OPE-1658) inside the SLA; STALE still wins past it.
-      expect(classifyKpi("conversion_rate", 0.09, STALE_HOURS(95))).toBe("INDETERMINATE");
+      // Inside the SLA it grades normally; STALE wins past it.
+      expect(classifyKpi("conversion_rate", 0.09, STALE_HOURS(95))).toBe("GREEN");
       expect(classifyKpi("conversion_rate", 0.09, STALE_HOURS(97))).toBe("STALE");
     });
 
