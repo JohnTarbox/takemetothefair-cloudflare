@@ -48,6 +48,8 @@ interface PrintEventDay {
   closeTime: string | null;
   closed?: boolean | null;
   vendorOnly?: boolean | null;
+  /** OPE-1256 — the organizer publishes no hours for this day. */
+  hoursUnpublished?: boolean | number | null;
 }
 
 interface PrintEventSheetProps {
@@ -92,14 +94,21 @@ function formatTime12(time24: string | null | undefined): string | null {
 }
 
 const HOURS_UNKNOWN_COPY = "Hours not yet confirmed";
+/** OPE-1256 (John, 2026-12-22) — same wording as the event page's schedule. */
+const HOURS_UNPUBLISHED_COPY = "Hours not published by the organizer";
 
-function formatRange(open: string | null | undefined, close: string | null | undefined): string {
+/** Exported for tests only (OPE-1256). */
+export function formatRange(
+  open: string | null | undefined,
+  close: string | null | undefined,
+  hoursUnpublished?: boolean | number | null
+): string {
   const o = formatTime12(open);
   const c = formatTime12(close);
   if (o && c) return `${o} – ${c}`;
   if (o) return o;
   if (c) return c;
-  return HOURS_UNKNOWN_COPY;
+  return hoursUnpublished ? HOURS_UNPUBLISHED_COPY : HOURS_UNKNOWN_COPY;
 }
 
 function formatPrintDate(date: Date): string {
@@ -164,7 +173,10 @@ export function PrintEventSheet({ event, venue, promoter, canonicalUrl }: PrintE
   const uniformHours =
     publicDays.length > 1 &&
     publicDays.every(
-      (d) => d.openTime === publicDays[0].openTime && d.closeTime === publicDays[0].closeTime
+      (d) =>
+        d.openTime === publicDays[0].openTime &&
+        d.closeTime === publicDays[0].closeTime &&
+        Boolean(d.hoursUnpublished) === Boolean(publicDays[0].hoursUnpublished)
     );
 
   const venueDisplayName = venue ? displayVenueName(venue) : null;
@@ -269,14 +281,19 @@ export function PrintEventSheet({ event, venue, promoter, canonicalUrl }: PrintE
           </h2>
           {uniformHours ? (
             <p style={{ fontSize: "11pt" }}>
-              Daily: {formatRange(publicDays[0].openTime, publicDays[0].closeTime)}
+              Daily:{" "}
+              {formatRange(
+                publicDays[0].openTime,
+                publicDays[0].closeTime,
+                publicDays[0].hoursUnpublished
+              )}
             </p>
           ) : (
             <ul className="space-y-0.5">
               {publicDays.map((d) => (
                 <li key={d.id ?? d.date} className="flex gap-3" style={{ fontSize: "10.5pt" }}>
                   <span className="font-medium w-24 shrink-0">{formatShortDate(d.date)}</span>
-                  <span>{formatRange(d.openTime, d.closeTime)}</span>
+                  <span>{formatRange(d.openTime, d.closeTime, d.hoursUnpublished)}</span>
                 </li>
               ))}
             </ul>

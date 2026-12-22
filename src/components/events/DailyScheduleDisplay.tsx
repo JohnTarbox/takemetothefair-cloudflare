@@ -39,6 +39,15 @@ function formatTime(time24: string | null | undefined): string | null {
  *  Lives at module scope so PR 3's print sheet can re-import. */
 const HOURS_UNKNOWN_COPY = "Hours not yet confirmed";
 
+/** OPE-1256 (John, 2026-12-22) — a day marked `hours_unpublished` (the
+ *  organizer publishes no hours for it; someone checked and noted where) says
+ *  so, instead of implying the hours are still coming. Only those days. */
+const HOURS_UNPUBLISHED_COPY = "Hours not published by the organizer";
+
+/** True for either no-hours line — the note joins it with " — ". */
+const isNoHoursCopy = (range: string) =>
+  range === HOURS_UNKNOWN_COPY || range === HOURS_UNPUBLISHED_COPY;
+
 /** OPE-1069 — the organizer publishes no closing time: say so, rather than
  *  rendering a bare opening time the visitor cannot tell from missing data. */
 const NO_PUBLISHED_CLOSE_COPY = "no published closing time";
@@ -49,7 +58,8 @@ const NO_PUBLISHED_CLOSE_COPY = "no published closing time";
 function formatRange(
   open: string | null | undefined,
   close: string | null | undefined,
-  closeUnpublished?: boolean | number | null
+  closeUnpublished?: boolean | number | null,
+  hoursUnpublished?: boolean | number | null
 ): string {
   const o = formatTime(open);
   const c = formatTime(close);
@@ -57,7 +67,7 @@ function formatRange(
   if (o && closeUnpublished) return `Opens ${o} (${NO_PUBLISHED_CLOSE_COPY})`;
   if (o) return o; // half-known, surface what we have
   if (c) return c;
-  return HOURS_UNKNOWN_COPY;
+  return hoursUnpublished ? HOURS_UNPUBLISHED_COPY : HOURS_UNKNOWN_COPY;
 }
 
 function formatDateShort(dateStr: string): string {
@@ -80,7 +90,8 @@ function allSameHours(days: EventDay[]): boolean {
     (d) =>
       d.openTime === first.openTime &&
       d.closeTime === first.closeTime &&
-      Boolean(d.closeTimeUnpublished) === Boolean(first.closeTimeUnpublished)
+      Boolean(d.closeTimeUnpublished) === Boolean(first.closeTimeUnpublished) &&
+      Boolean(d.hoursUnpublished) === Boolean(first.hoursUnpublished)
   );
 }
 
@@ -160,7 +171,12 @@ export function DailyScheduleDisplay({
     hasAnyDayNote(openDays)
   ) {
     const only = openDays[0];
-    const range = formatRange(only.openTime, only.closeTime, only.closeTimeUnpublished);
+    const range = formatRange(
+      only.openTime,
+      only.closeTime,
+      only.closeTimeUnpublished,
+      only.hoursUnpublished
+    );
     const note = dayNote(only);
     return (
       <div className={className}>
@@ -169,7 +185,7 @@ export function DailyScheduleDisplay({
           <span>
             <span className="whitespace-nowrap">{formatDateShort(only.date)}:</span>{" "}
             <span className="text-foreground">{range}</span>
-            {range === HOURS_UNKNOWN_COPY ? ` — ${note}` : ` (${note})`}
+            {isNoHoursCopy(range) ? ` — ${note}` : ` (${note})`}
           </span>
         </p>
       </div>
@@ -203,7 +219,13 @@ export function DailyScheduleDisplay({
         <div className={className}>
           <p className="text-sm text-muted-foreground flex items-center gap-1">
             <Clock className="w-4 h-4" />
-            Daily: {formatRange(first.openTime, first.closeTime, first.closeTimeUnpublished)}
+            Daily:{" "}
+            {formatRange(
+              first.openTime,
+              first.closeTime,
+              first.closeTimeUnpublished,
+              first.hoursUnpublished
+            )}
           </p>
         </div>
       );
@@ -262,7 +284,9 @@ function RecurringScheduleView({
   const summaryUniformHoursLabel =
     uniformHours && openDays.length > 0 && !hoursUnknownWithNotes
       ? allHoursUnknown(openDays)
-        ? HOURS_UNKNOWN_COPY
+        ? openDays.every((d) => d.hoursUnpublished)
+          ? HOURS_UNPUBLISHED_COPY
+          : HOURS_UNKNOWN_COPY
         : `Open ${formatRange(openDays[0].openTime, openDays[0].closeTime, openDays[0].closeTimeUnpublished)}`
       : null;
 
@@ -310,7 +334,12 @@ function RecurringScheduleView({
               const showHours =
                 !uniformHours || hasVendorBadges || day.closed || hoursUnknownWithNotes;
               const note = dayNote(day);
-              const range = formatRange(day.openTime, day.closeTime, day.closeTimeUnpublished);
+              const range = formatRange(
+                day.openTime,
+                day.closeTime,
+                day.closeTimeUnpublished,
+                day.hoursUnpublished
+              );
               return (
                 <div
                   key={day.id}
@@ -363,7 +392,7 @@ function RecurringScheduleView({
                       {/* OPE-1063 — an unknown-hours day reads as one
                           sentence: "Hours not yet confirmed — <note>". */}
                       {note &&
-                        (range === HOURS_UNKNOWN_COPY ? (
+                        (isNoHoursCopy(range) ? (
                           <span className="text-muted-foreground"> — {note}</span>
                         ) : (
                           <span className="text-muted-foreground ml-2">({note})</span>
