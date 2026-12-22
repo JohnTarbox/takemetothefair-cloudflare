@@ -19,7 +19,25 @@
 export const VENDOR_LISTING_CACHE_TTL_SECONDS = 3600;
 
 /** Bump the `:vN` suffix when the cached value's SHAPE changes. */
-export const VENDOR_TYPES_CACHE_KEY = "cache:vendors:types:v1";
+// v2 (OPE-1296): the list became "types used by >= VENDOR_TYPE_FILTER_MIN_VENDORS
+// vendors"; the bump drops the cached full list at deploy instead of an hour later.
+export const VENDOR_TYPES_CACHE_KEY = "cache:vendors:types:v2";
+
+/**
+ * OPE-1296 (John, 2026-12-22, decision 1 option a) — the /vendors "Filter by
+ * Type" sidebar lists only types used by at least this many vendors. Measured
+ * 2026-12-22: 1,482 distinct free-text types, 868 used once; >= 3 keeps 412
+ * types covering 12,516 of 13,788 typed vendors (91%). Every type stays
+ * reachable by URL (/vendors?type=…) and by search, and the selected type is
+ * always listed (`typeFilterOptions`).
+ */
+export const VENDOR_TYPE_FILTER_MIN_VENDORS = 3;
+
+/** The sidebar list: the common types, plus the selected one, alphabetical. */
+export function typeFilterOptions(common: readonly string[], selected?: string): string[] {
+  if (!selected || common.includes(selected)) return [...common];
+  return [...common, selected].sort();
+}
 export const FEATURED_VENDORS_CACHE_KEY = "cache:vendors:featured:v1";
 
 /**

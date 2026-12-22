@@ -9,7 +9,9 @@ import {
   FEATURED_VENDORS_CACHE_KEY,
   VENDOR_LISTING_CACHE_TTL_SECONDS,
   VENDOR_TYPES_CACHE_KEY,
+  VENDOR_TYPE_FILTER_MIN_VENDORS,
   filterFeaturedByType,
+  typeFilterOptions,
 } from "@/lib/vendors/listing-cache";
 import { vendors, users } from "@/lib/db/schema";
 import { eq, and, isNotNull, isNull, sql } from "drizzle-orm";
@@ -155,10 +157,14 @@ async function getVendorTypesOnce() {
   const db = getCloudflareDb();
 
   try {
+    // OPE-1296 — only types used by >= VENDOR_TYPE_FILTER_MIN_VENDORS vendors.
+    // The full list was 1,309 links and 61% of this page's RSC payload.
     const results = await db
-      .selectDistinct({ vendorType: vendors.vendorType })
+      .select({ vendorType: vendors.vendorType })
       .from(vendors)
-      .where(isNotNull(vendors.vendorType));
+      .where(isNotNull(vendors.vendorType))
+      .groupBy(vendors.vendorType)
+      .having(sql`count(*) >= ${VENDOR_TYPE_FILTER_MIN_VENDORS}`);
 
     return results
       .map((v) => v.vendorType)
@@ -385,7 +391,7 @@ export default async function VendorsPage({
                   >
                     All Types
                   </Link>
-                  {vendorTypes.map((type) => (
+                  {typeFilterOptions(vendorTypes, params.type).map((type) => (
                     <Link
                       key={type}
                       href={`/vendors${buildQueryString({ type, q: params.q, hasEvents: params.hasEvents, favorites: params.favorites })}`}
