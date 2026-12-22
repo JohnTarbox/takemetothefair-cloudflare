@@ -41,6 +41,20 @@ export const STATE_MAP: Record<string, { code: string; name: string }> = {
   "rhode-island": { code: "RI", name: "Rhode Island" },
 };
 
+/**
+ * OPE-1267 (John, 2026-12-22, option B): the hub and the state's blog guide
+ * split the head term by intent instead of one canonicalising to the other.
+ * The hub owns craft and weekend searches; the guide owns the agricultural
+ * fair schedule. Both stay self-canonical, and each links to the other with
+ * anchor text for the intent it does NOT own. Only states with a ruling go here.
+ */
+const STATE_COMPANION_GUIDE: Record<string, { href: string; label: string }> = {
+  connecticut: {
+    href: "/blog/connecticut-fairs-and-festivals-2026-your-complete-guide",
+    label: "Connecticut agricultural fair schedule for 2026",
+  },
+};
+
 const STATE_DESCRIPTIONS: Record<string, string> = {
   maine:
     "Maine is home to some of New England's most beloved agricultural fairs, from the iconic Fryeburg Fair — the state's largest — to the Common Ground Country Fair celebrating organic farming. With over 25 county and community fairs, plus dozens of farmers markets and craft shows, Maine's fair season runs from spring through late fall.",
@@ -315,6 +329,16 @@ export async function StateEventsPage({ stateSlug, searchParams }: StateEventsPa
             about any fair's hours, prices or admission is asserted, per the
             ticket's grounding rule. */}
         <p className="mt-3 max-w-3xl text-sm leading-relaxed text-muted-foreground">{intro}</p>
+        {STATE_COMPANION_GUIDE[stateSlug] && (
+          <p className="mt-3 text-sm">
+            <Link
+              href={STATE_COMPANION_GUIDE[stateSlug].href}
+              className="font-medium text-royal hover:text-navy"
+            >
+              {STATE_COMPANION_GUIDE[stateSlug].label} &rarr;
+            </Link>
+          </p>
+        )}
 
         <nav className="mt-4 text-sm text-muted-foreground" aria-label="Breadcrumb">
           <Link href="/" className="hover:text-navy">
