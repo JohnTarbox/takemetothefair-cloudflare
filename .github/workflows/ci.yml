@@ -231,6 +231,11 @@ jobs:
     # with a Playwright version that supports the newer image.
     runs-on: ubuntu-24.04
     needs: [test, lint]
+    # OPE-1670 — issues:write is for the non-blocking alarm step only.
+    permissions:
+      contents: read
+      packages: read
+      issues: write
 
     steps:
       - name: Checkout code
@@ -404,19 +409,50 @@ jobs:
         env:
           E2E_BUILD: "1"
 
-      # mobile-safari is testMatch-scoped to *-mobile-*.spec.ts, so this adds
-      # ~8 tests rather than a fourth full pass of the suite.
-      - name: Run E2E tests
-        run: npm run test:e2e -- --project=chromium --project=mobile-safari
+      # OPE-1670 (John, 2026-12-22, option C) — the suite is tiered in
+      # e2e/tiers.json. Only the CRITICAL tier (key public pages, sign-in,
+      # submissions, CSP) can block a production deploy. The spec list is
+      # assigned on its own line so that scripts/e2e-tiers.mjs failing (an
+      # untiered spec) fails this step under bash -e instead of being swallowed
+      # inside a command substitution.
+      - name: Run E2E tests (critical path — blocks deploy)
+        run: |
+          specs=$(node scripts/e2e-tiers.mjs critical)
+          npm run test:e2e -- --project=chromium $specs
         env:
           CI: true
           AUTH_SECRET: ci-test-secret-at-least-32-characters-long
           NEXTAUTH_SECRET: ci-test-secret-at-least-32-characters-long
           NEXTAUTH_URL: http://localhost:3000
 
+      # OPE-1670 — everything else, including all of mobile-safari (whose
+      # failures have tracked the runner image, OPE-1652, not the code). It still
+      # runs on every CI; a failure is reported by the alarm step below and does
+      # not fail the job, so it cannot block a deploy. mobile-safari is
+      # testMatch-scoped to *-mobile-*.spec.ts + funnel-canary, so it only picks
+      # those files out of this list.
+      - name: Run E2E tests (extended — reports, never blocks)
+        id: e2e_extended
+        continue-on-error: true
+        run: |
+          specs=$(node scripts/e2e-tiers.mjs extended)
+          npm run test:e2e -- --project=chromium --project=mobile-safari $specs
+        env:
+          CI: true
+          AUTH_SECRET: ci-test-secret-at-least-32-characters-long
+          NEXTAUTH_SECRET: ci-test-secret-at-least-32-characters-long
+          NEXTAUTH_URL: http://localhost:3000
+
+      - name: Alarm on non-blocking E2E failure (main only)
+        if: steps.e2e_extended.outcome == 'failure' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WHAT: "E2E extended tier"
+        run: bash scripts/ci-nonblocking-alarm.sh
+
       - name: Upload Playwright report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: failure()
+        if: failure() || steps.e2e_extended.outcome == 'failure'
         with:
           name: playwright-report
           path: playwright-report/
@@ -426,6 +462,15 @@ jobs:
     name: Smoke Tests
     runs-on: ubuntu-latest
     needs: [test, lint]
+    # OPE-1670 — Smoke reads LIVE PRODUCTION, not the commit under test, so it
+    # can say nothing about whether this commit is safe to ship; its recent
+    # blocks were WAF challenges on the runner's network (AS14618). It reports
+    # and alarms (last step) but never blocks a deploy.
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: read
+      issues: write
 
     steps:
       - name: Checkout code
@@ -529,9 +574,17 @@ jobs:
       # OPE-1860's rule edit lands, and always empty on Dependabot PRs (they get
       # no repo secrets), which can still hit the challenge.
       - name: Run smoke tests
+        id: smoke_run
         env:
           SMOKE_BYPASS_TOKEN: ${{ secrets.SMOKE_BYPASS_TOKEN }}
         run: npm run test:smoke
+
+      - name: Alarm on smoke failure (main only)
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WHAT: "Smoke Tests (live production)"
+        run: bash scripts/ci-nonblocking-alarm.sh
 
       - name: Upload Playwright report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
