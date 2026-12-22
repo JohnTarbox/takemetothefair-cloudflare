@@ -32,7 +32,14 @@ export type IngestionMethod =
   // — their own words, on purpose, often before their site is updated. It
   // landed as `direct_scrape` because the label was not a map key and the
   // domain fallback saw a source_url. A different trust class from a scrape.
-  | "press_release";
+  | "press_release"
+  // OPE-1789 (2026-12-22): rolled forward from a prior edition, so the date is
+  // projected. Missing here, `isIngestionMethod` called these rows invalid and
+  // any source edit "filled the blank" with `direct_scrape`. Must stay equal to
+  // ROLLOVER_INGESTION_METHODS in src/lib/events/derived-date.ts (test-pinned).
+  | "annual_rollover"
+  | "auto_rollover"
+  | "manual_rollover";
 
 /** All values the ingestion_method column may take. Useful for Zod enums. */
 export const INGESTION_METHODS: readonly IngestionMethod[] = [
@@ -45,6 +52,9 @@ export const INGESTION_METHODS: readonly IngestionMethod[] = [
   "aggregator_import",
   "discovery",
   "press_release",
+  "annual_rollover",
+  "auto_rollover",
+  "manual_rollover",
 ] as const;
 
 /**

@@ -54,6 +54,10 @@ describe("reclassifySourceOnEdit (write-once)", () => {
     "direct_scrape",
     "aggregator_import",
     "admin_manual",
+    // OPE-1789 — the Belchertown Fair 2027 / Common Ground 2027 specimens.
+    "annual_rollover",
+    "auto_rollover",
+    "manual_rollover",
   ])("keeps %s against any source edit, label or URL", (m) => {
     for (const sourceName of [null, "daily-discovery", "eventbrite"]) {
       expect(

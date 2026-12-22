@@ -16,6 +16,7 @@
 import { describe, it, expect } from "vitest";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { hasRemoteMatch } from "next/dist/shared/lib/match-remote-pattern";
 
 const root = join(__dirname, "..", "..", "..");
 
@@ -26,7 +27,12 @@ async function loadConfig() {
       loader?: string;
       loaderFile?: string;
       unoptimized?: boolean;
-      remotePatterns?: Array<{ protocol?: string; hostname: string }>;
+      remotePatterns?: Array<{
+        protocol?: "http" | "https";
+        hostname: string;
+        pathname?: string;
+        search?: string;
+      }>;
     };
   };
 }
@@ -50,7 +56,7 @@ describe("OPE-1737 — next.config wires the Cloudflare image loader", () => {
 
   it("allows exactly the four render-time hosts; POSITIVE LANDMARK: the CDN host is one of them", async () => {
     const { images } = await loadConfig();
-    const hosts = (images?.remotePatterns ?? []).map((p) => p.hostname).sort();
+    const hosts = [...new Set((images?.remotePatterns ?? []).map((p) => p.hostname))].sort();
     expect(hosts).toContain("cdn.meetmeatthefair.com");
     expect(hosts).toEqual([
       "cdn.meetmeatthefair.com",
@@ -78,5 +84,39 @@ describe("OPE-1737 — next.config wires the Cloudflare image loader", () => {
       expect(url).not.toContain("/_next/image");
       expect(url.endsWith(GALLERY_SRC)).toBe(true);
     }
+  });
+});
+
+describe("OPE-409 — /_next/image cannot fetch private uploads", () => {
+  const CDN = "https://cdn.meetmeatthefair.com";
+  const KEY = "CAEv_abc-mail.gmail.com/0-IMG_1.jpg";
+
+  async function allowed(url: string) {
+    const { images } = await loadConfig();
+    return hasRemoteMatch([], images!.remotePatterns!, new URL(url));
+  }
+
+  it.each([
+    `${CDN}/events/be77e416/image-1.jpg`,
+    `${CDN}/vendors/adc1d1b4/photos/photo-1.webp`,
+    `${CDN}/venues/v1/hero.jpg`,
+    `${CDN}/promoters/p1/logo.png`,
+    "https://meetmeatthefair.com/og-default.png",
+  ])("POSITIVE LANDMARK: published image %s is allowed", async (url) => {
+    expect(await allowed(url)).toBe(true);
+  });
+
+  it.each([
+    `${CDN}/inbound-attachments/${KEY}`,
+    `${CDN}/inbound-attachments%2F${KEY}`,
+    `${CDN}/%69nbound-attachments/${KEY}`,
+    `${CDN}/events/../inbound-attachments/${KEY}`,
+    `${CDN}/events%2F..%2Finbound-attachments/${KEY}`,
+    `${CDN}/cdn-cgi/image/format=jpeg/inbound-attachments/${KEY}`,
+    `${CDN}/event-documents/x.jpg`,
+    `https://meetmeatthefair.com/cdn-cgi/image/format=jpeg/${CDN}/inbound-attachments/${KEY}`,
+    `https://meetmeatthefair.com/_next/image?url=${encodeURIComponent(`${CDN}/inbound-attachments/${KEY}`)}&w=640&q=75`,
+  ])("refuses %s", async (url) => {
+    expect(await allowed(url)).toBe(false);
   });
 });

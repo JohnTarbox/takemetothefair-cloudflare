@@ -12,6 +12,7 @@
  * so the 121-row cohort can only be recognised by `ingestion_method`.
  */
 import { describe, expect, it } from "vitest";
+import { isIngestionMethod } from "@takemetothefair/utils";
 import {
   DERIVED_DATE_EXPLANATION,
   DERIVED_DATE_SHORT,
@@ -116,6 +117,12 @@ describe("the copy says what is true", () => {
       "auto_rollover",
       "manual_rollover",
     ]);
+  });
+
+  it("every rollover method is a valid stored ingestion_method (OPE-1789)", () => {
+    // They were not, so editing a rolled row's source relabeled it
+    // `direct_scrape`, and update_event could not set the label back.
+    for (const m of ROLLOVER_INGESTION_METHODS) expect(isIngestionMethod(m)).toBe(true);
   });
 });
 

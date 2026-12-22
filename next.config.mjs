@@ -101,8 +101,26 @@ const nextConfig = {
     loader: "custom",
     loaderFile: "./src/lib/image-loader.ts",
     remotePatterns: [
-      { protocol: "https", hostname: "cdn.meetmeatthefair.com" },
-      { protocol: "https", hostname: "meetmeatthefair.com" },
+      // OPE-409 — `/_next/image` still answers even though no <Image> uses it
+      // (the custom loader does), and with no IMAGES binding OpenNext returns
+      // the ORIGINAL file. A bare cdn host therefore served every
+      // `inbound-attachments/` upload, GPS included: the Worker's own fetch is
+      // not subject to the WAF rule that blocks that prefix. So list the
+      // PUBLISHED prefixes; a new private prefix stays private by default.
+      ...["events", "vendors", "venues", "promoters"].map((prefix) => ({
+        protocol: "https",
+        hostname: "cdn.meetmeatthefair.com",
+        pathname: `/${prefix}/**`,
+        search: "",
+      })),
+      // Static files only. `/**` would let this endpoint fetch
+      // `/cdn-cgi/image/…/<cdn url>` or itself, reopening the same hole.
+      ...["/og-default.png", "/images/**", "/icons/**"].map((pathname) => ({
+        protocol: "https",
+        hostname: "meetmeatthefair.com",
+        pathname,
+        search: "",
+      })),
       { protocol: "https", hostname: "lh3.googleusercontent.com" },
       { protocol: "https", hostname: "graph.facebook.com" },
     ],
