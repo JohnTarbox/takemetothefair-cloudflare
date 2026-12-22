@@ -39,6 +39,26 @@ export function isSweepRefusal(status: string): boolean {
  */
 export const PARKED: SQL = sql`(${venues.geocodeRefusals} >= ${GEOCODE_PARK_AFTER} AND ${venues.geocodeLastRefusedAt} IS NOT NULL AND (${venues.updatedAt} IS NULL OR ${venues.updatedAt} <= ${venues.geocodeLastRefusedAt}))`;
 
+/** No pin at all: both coordinates NULL. */
+export const MISSING_COORDS: SQL = sql`(${venues.latitude} IS NULL AND ${venues.longitude} IS NULL)`;
+
+/**
+ * OPE-1741 (John's ruling 2026-12-22, option A) — the sweep's own work set: no
+ * pin, not FORMER, not parked. This is what the nightly `missing_only` sweep
+ * selects, so it is the only population the sweep can drain, and the only one
+ * `venues_missing_coords` counts.
+ */
+export const SWEEPABLE_MISSING: SQL = sql`(${MISSING_COORDS} AND ${venues.status} != 'FORMER' AND NOT ${PARKED})`;
+
+/**
+ * OPE-1741 — the complement: no pin, and only a person can move it. Parked
+ * venues (the geocoder refused them twice; an address edit un-parks them) and
+ * FORMER venues (never geocoded — placed by hand or not at all, OPE-1180).
+ * Counted by `venues_geocode_parked`, which is deliberately NOT wired to the
+ * frozen-queue alarm: no automated writer can drain it.
+ */
+export const NEEDS_HAND_FIX: SQL = sql`(${MISSING_COORDS} AND (${venues.status} = 'FORMER' OR ${PARKED}))`;
+
 /** Anything with drizzle's `run(sql)` — D1 in production, better-sqlite3 in tests. */
 interface RunsSql {
   run(query: SQL): unknown;

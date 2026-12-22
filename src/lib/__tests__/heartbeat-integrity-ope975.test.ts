@@ -310,6 +310,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "series-write-path": 336,
       "venue-decision-writer": 336,
       "venue-geocode-sweep": 48,
+      // OPE-1741 — a sweepable venue is pinned or parked within two nights.
+      "venue-geocode-outcome": 7 * 24,
       "inbound-citation-writer": 336,
       "email-defect-candidate-detector": 240,
       "newsletter-list-balance-canary": 48,
