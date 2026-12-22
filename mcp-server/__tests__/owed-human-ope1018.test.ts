@@ -234,3 +234,73 @@ describe("workflow wiring (source-level: the fix is an ordering and a gate)", ()
     expect(OWED_HUMAN_STATUS).toBe("awaiting_human");
   });
 });
+
+describe("OPE-1340 — a reply to a CLAIM INVITE is owed a person (cold send, matched by Message-ID)", () => {
+  const INVITE_MSG = "<Kq9ClaimInvite01@meetmeatthefair.com>";
+  function invite(sentAt: number, providerMessageId = INVITE_MSG, source = "email:claim-invite") {
+    raw
+      .prepare(
+        `INSERT INTO email_send_ledger (message_id, sent_at, source, status, provider_message_id, recipient) VALUES (?, ?, ?, 'sent', ?, 'vendor@example.com')`
+      )
+      .run(`q-${sentAt}-${source}`, sentAt, source, providerMessageId);
+  }
+
+  it("owes a person when the reply's In-Reply-To names the invite — even with no thread_id", async () => {
+    invite(1000);
+    inbound("r1", null, 2000, INVITE_MSG);
+    const v = await resolveOwedHuman(db as unknown as Db, "r1");
+    expect(v.owed).toBe(true);
+    expect(v.previousSendSource).toBe("email:claim-invite");
+  });
+
+  it("matches the bare (bracketless) form too, and via References", async () => {
+    invite(1000);
+    raw
+      .prepare(
+        `INSERT INTO inbound_emails (id, received_at, created_at, from_address, to_address, intent, thread_id, in_reply_to, email_references, subject, body_text_excerpt)
+         VALUES ('r2', 2000, 2000, 'vendor@example.com', 'john@meetmeatthefair.com', 'submit', 't9', NULL, ?, 'Re: claim', 'Fryeburg in October')`
+      )
+      .run(`<other@x.com> ${INVITE_MSG}`);
+    expect((await resolveOwedHuman(db as unknown as Db, "r2")).owed).toBe(true);
+  });
+
+  it("is NOT owed for an invite sent after the reply arrived, or for an automated send that asked nothing", async () => {
+    invite(3000);
+    inbound("r3", null, 2000, INVITE_MSG);
+    expect((await resolveOwedHuman(db as unknown as Db, "r3")).owed).toBe(false);
+    invite(1000, "<Kq9Ack@meetmeatthefair.com>", "reply:support-ack");
+    inbound("r4", null, 2000, "<Kq9Ack@meetmeatthefair.com>");
+    expect((await resolveOwedHuman(db as unknown as Db, "r4")).owed).toBe(false);
+  });
+
+  it("decideOwedHuman: a claim-invite parent needs no thread, a human parent still does", () => {
+    const base = { inReplyTo: OUR_MSG, emailReferences: null, threadId: null };
+    expect(decideOwedHuman({ ...base, previousSendSource: "email:claim-invite" })).toBe(true);
+    expect(decideOwedHuman({ ...base, previousSendSource: "reply:manual" })).toBe(false);
+    expect(
+      decideOwedHuman({
+        ...base,
+        inReplyTo: NEWSLETTER_MSG,
+        previousSendSource: "email:claim-invite",
+      })
+    ).toBe(false);
+  });
+
+  it("workflow: the detect step runs BEFORE dispatch, and its branch sends nothing and dispatches nothing", () => {
+    const SRC = readFileSync(
+      fileURLToPath(new URL("../src/workflows/inbound-email.ts", import.meta.url)),
+      "utf8"
+    );
+    const detect = SRC.indexOf('"claim-invite-reply/detect"');
+    const dispatch = SRC.indexOf('"dispatch",');
+    expect(detect).toBeGreaterThan(-1);
+    expect(dispatch).toBeGreaterThan(-1);
+    expect(detect).toBeLessThan(dispatch);
+    const branchAt = SRC.indexOf("} else if (claimInviteReply) {");
+    expect(branchAt).toBeGreaterThan(-1);
+    expect(branchAt).toBeLessThan(SRC.indexOf("result = await this.runSubmitPipeline("));
+    const branch = SRC.slice(branchAt, SRC.indexOf("} else if", branchAt + 10));
+    expect(branch).toContain("replyKind: null");
+    expect(branch).toContain("status: OWED_HUMAN_STATUS");
+  });
+});

@@ -162,12 +162,14 @@ describe("OPE-1340 — per-entity copy (Option A)", () => {
   });
 });
 
-describe("OPE-1340 — the 'other shows' paragraph (approved, NOT live)", () => {
-  it("is off today: absent from every live render", () => {
-    expect(OTHER_SHOWS_LIVE).toBe(false);
+describe("OPE-1340 — the 'other shows' paragraph (approved; live since 2026-12-22)", () => {
+  it("is on: present in every default render, for every entity type", () => {
+    expect(OTHER_SHOWS_LIVE).toBe(true);
     for (const entityType of ["VENDOR", "PROMOTER", "PERFORMER"] as const) {
       const r = renderInviteEmail({ entityType, name: "X", url: URL });
-      expect(r.html).not.toContain(OTHER_SHOWS_PARAGRAPH[entityType].slice(0, 30));
+      // First 12 chars: before any apostrophe, which the html part escapes.
+      expect(r.html).toContain(OTHER_SHOWS_PARAGRAPH[entityType].slice(0, 12));
+      expect(r.text).toContain(OTHER_SHOWS_PARAGRAPH[entityType].slice(0, 12));
     }
   });
 

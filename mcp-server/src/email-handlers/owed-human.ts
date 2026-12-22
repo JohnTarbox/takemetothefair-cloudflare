@@ -38,10 +38,63 @@
  * and the operator gets one email promptly. That email is what makes the
  * approved `thread-reply-ack` copy true. The copy itself is unchanged.
  */
-import { and, desc, eq, lt, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, ne } from "drizzle-orm";
 import { emailSendLedger, inboundEmails } from "../schema.js";
 import { isReplyToOurThread } from "../intent-fastpath.js";
+import { storedMessageIdForms } from "./message-id-forms.js";
 import type { Db } from "../db.js";
+
+/**
+ * OPE-1340 (John, 2026-12-22) — automated sends that ASK the recipient
+ * something, so their reply is owed a person exactly like a reply to
+ * `reply:manual`. The claim invite says "Reply with the show names and dates
+ * and we'll add them to your page"; without this, that reply took the automated
+ * path (classifier, dispatch, auto-ack) and nobody was told.
+ *
+ * A claim invite is a COLD send — no inbound row, so the thread join below
+ * never finds it. These are matched instead by the reply's own In-Reply-To /
+ * References against the ledger's `provider_message_id` (the OPE-1509 join).
+ */
+export const ANSWER_EXPECTED_SOURCES: ReadonlySet<string> = new Set(["email:claim-invite"]);
+
+/** Previous-send sources whose reply is owed a person. */
+export function expectsAnAnswer(source: string | null | undefined): boolean {
+  return isHumanSendSource(source) || (!!source && ANSWER_EXPECTED_SOURCES.has(source));
+}
+
+/**
+ * The newest answer-expecting cold send (today: a claim invite) that this
+ * reply's headers name and that went out BEFORE it arrived. Null when the
+ * headers name none. Bounded by `storedMessageIdForms` (≤80 binds).
+ */
+export async function findAnsweredColdSend(
+  db: Db,
+  input: { inReplyTo: string | null; emailReferences: string | null; receivedAt: Date }
+): Promise<{ source: string; sentAt: Date; recipient: string | null } | null> {
+  if (!isReplyToOurThread(input.inReplyTo, input.emailReferences)) return null;
+  const ids = storedMessageIdForms(input.inReplyTo, input.emailReferences);
+  if (ids.length === 0) return null;
+  const [hit] = await db
+    .select({
+      source: emailSendLedger.source,
+      sentAt: emailSendLedger.sentAt,
+      recipient: emailSendLedger.recipient,
+    })
+    .from(emailSendLedger)
+    .where(
+      and(
+        inArray(emailSendLedger.providerMessageId, ids),
+        inArray(emailSendLedger.source, [...ANSWER_EXPECTED_SOURCES]),
+        eq(emailSendLedger.status, "sent"),
+        lt(emailSendLedger.sentAt, input.receivedAt)
+      )
+    )
+    .orderBy(desc(emailSendLedger.sentAt))
+    .limit(1);
+  return hit && hit.source
+    ? { source: hit.source, sentAt: hit.sentAt, recipient: hit.recipient }
+    : null;
+}
 
 /** The status an owed-a-human row ends in. Free text column; filterable. */
 export const OWED_HUMAN_STATUS = "awaiting_human";
@@ -74,8 +127,12 @@ export function decideOwedHuman(input: {
   threadId: string | null;
   previousSendSource: string | null;
 }): boolean {
-  if (!input.threadId) return false;
   if (!isReplyToOurThread(input.inReplyTo, input.emailReferences)) return false;
+  // A cold send that asked a question (OPE-1340) is matched by Message-ID, not
+  // by thread, so it needs no thread_id. A human send is still thread-matched.
+  if (input.previousSendSource && ANSWER_EXPECTED_SOURCES.has(input.previousSendSource))
+    return true;
+  if (!input.threadId) return false;
   return isHumanSendSource(input.previousSendSource);
 }
 
@@ -104,11 +161,27 @@ export async function resolveOwedHuman(db: Db, messageRowId: string): Promise<Ow
     excerpt: row?.excerpt ?? null,
     receivedAt: row?.receivedAt ? row.receivedAt.toISOString() : null,
   };
-  if (!row || !row.threadId || !row.receivedAt) return none;
+  if (!row || !row.receivedAt) return none;
   // Cheap header test first — most inbound is not a reply to us at all.
   if (!isReplyToOurThread(row.inReplyTo, row.emailReferences)) return none;
 
-  const [prev] = await db
+  // OPE-1340 — the cold send this reply names (a claim invite), if any.
+  const cold = await findAnsweredColdSend(db, {
+    inReplyTo: row.inReplyTo,
+    emailReferences: row.emailReferences,
+    receivedAt: row.receivedAt,
+  });
+  if (!row.threadId) {
+    if (!cold) return none;
+    return {
+      ...none,
+      owed: true,
+      previousSendSource: cold.source,
+      previousSendAt: cold.sentAt.toISOString(),
+    };
+  }
+
+  const [threadPrev] = await db
     .select({ source: emailSendLedger.source, sentAt: emailSendLedger.sentAt })
     .from(emailSendLedger)
     .innerJoin(inboundEmails, eq(inboundEmails.id, emailSendLedger.inboundEmailId))
@@ -123,6 +196,11 @@ export async function resolveOwedHuman(db: Db, messageRowId: string): Promise<Ow
     .orderBy(desc(emailSendLedger.sentAt))
     .limit(1);
 
+  // The newer of the thread's last send and the named cold send wins.
+  const prev =
+    cold && (!threadPrev?.sentAt || cold.sentAt > threadPrev.sentAt)
+      ? { source: cold.source, sentAt: cold.sentAt }
+      : threadPrev;
   const previousSendSource = prev?.source ?? null;
   return {
     ...none,
