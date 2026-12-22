@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { isD1PlatformFault } from "@/lib/db/degraded";
 import { DegradedPanel } from "@/components/layout/degraded-panel";
 import { Suspense } from "react";
+import { EventsResultsSkeleton } from "./results-skeleton";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { parseListingPage } from "@/lib/listing-page-param";
@@ -641,8 +642,81 @@ export default async function EventsPage({
   const params = await searchParams;
 
   // OPE-1573 — a malformed ?page= 404s here, before auth() and any D1 query.
+  // It stays in the shell, ABOVE the Suspense boundary, so it still runs
+  // before anything streams (the middleware is the real 404; see there).
   if (parseListingPage(params.page) === null) notFound();
 
+  const viewMode = parseView(params.view);
+  // CAL1/CAL2 — the calendar view is the SSR calendar (Month + Agenda/Year/
+  // Week/Day sub-views). The CAL1_SSR_MONTH / CAL2_VIEWS flags that gated it
+  // were pinned "true" permanently (OPE-994) and retired in OPE-1394.
+  const useSsrCalendar = viewMode === "calendar";
+  // C2 — the `when` date filter (set by the homepage "This weekend/month" chips)
+  // is the one active filter not represented in the EventsFilter sidebar, so
+  // surface it as a dismissible pill. The ✕ clears `when` (and resets to page 1)
+  // while preserving every other active filter.
+  const whenLabel =
+    params.when === "week"
+      ? "This week"
+      : params.when === "weekend"
+        ? "This weekend"
+        : params.when === "month"
+          ? "This month"
+          : null;
+  const clearWhenParams = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (k !== "when" && k !== "page" && typeof v === "string" && v) clearWhenParams.set(k, v);
+  }
+  const clearWhenHref = clearWhenParams.toString()
+    ? `/events?${clearWhenParams.toString()}`
+    : "/events";
+
+  // OPE-1296 (decision 2, John) — the title, intro and "Filtered to" pill
+  // render at once; only the results wait on D1, behind their own Suspense
+  // boundary. This replaced the route-level `loading.tsx`, which blanked the
+  // header too. (The sub-routes — /events/fairs, /events/past… — keep their
+  // full-page skeleton via their own `loading.tsx`.)
+  return (
+    <div
+      className={`mx-auto ${useSsrCalendar ? "max-w-screen-2xl" : "max-w-7xl"} px-4 sm:px-6 lg:px-8 py-8 print:max-w-none print:px-0 print:py-0`}
+    >
+      <BreadcrumbSchema
+        items={[
+          { name: "Home", url: "https://meetmeatthefair.com" },
+          { name: "Events", url: "https://meetmeatthefair.com/events" },
+        ]}
+      />
+      <div className="mb-8 print:hidden">
+        <h1 className="text-3xl font-bold text-foreground">Browse Events</h1>
+        <p className="mt-2 text-muted-foreground">
+          Discover upcoming fairs, festivals, and community events
+        </p>
+        {whenLabel && (
+          <div className="mt-4 flex flex-wrap items-center gap-2">
+            <span className="text-sm text-muted-foreground">Filtered to:</span>
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber/40 bg-amber-light py-1 pl-3 pr-1.5 text-sm font-semibold text-secondary">
+              {whenLabel}
+              <Link
+                href={clearWhenHref}
+                aria-label={`Clear ${whenLabel} filter`}
+                className="inline-flex items-center justify-center rounded-full p-0.5 text-secondary/70 hover:bg-secondary/10 hover:text-secondary"
+              >
+                <X className="h-3.5 w-3.5" />
+              </Link>
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Keyed on the query so a filter change shows the skeleton again. */}
+      <Suspense key={JSON.stringify(params)} fallback={<EventsResultsSkeleton />}>
+        <EventsResults params={params} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function EventsResults({ params }: { params: SearchParams }) {
   // Get session to check if user is a vendor
   const session = await auth();
   const isVendor = session?.user?.role === "VENDOR";
@@ -694,36 +768,8 @@ export default async function EventsPage({
 
   const totalPages = Math.ceil(total / limit);
 
-  // C2 — the `when` date filter (set by the homepage "This weekend/month" chips)
-  // is the one active filter not represented in the EventsFilter sidebar, so
-  // surface it as a dismissible pill. The ✕ clears `when` (and resets to page 1)
-  // while preserving every other active filter.
-  const whenLabel =
-    params.when === "week"
-      ? "This week"
-      : params.when === "weekend"
-        ? "This weekend"
-        : params.when === "month"
-          ? "This month"
-          : null;
-  const clearWhenParams = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (k !== "when" && k !== "page" && typeof v === "string" && v) clearWhenParams.set(k, v);
-  }
-  const clearWhenHref = clearWhenParams.toString()
-    ? `/events?${clearWhenParams.toString()}`
-    : "/events";
-
   return (
-    <div
-      className={`mx-auto ${useSsrCalendar ? "max-w-screen-2xl" : "max-w-7xl"} px-4 sm:px-6 lg:px-8 py-8 print:max-w-none print:px-0 print:py-0`}
-    >
-      <BreadcrumbSchema
-        items={[
-          { name: "Home", url: "https://meetmeatthefair.com" },
-          { name: "Events", url: "https://meetmeatthefair.com/events" },
-        ]}
-      />
+    <>
       <ItemListSchema
         name="Upcoming Fairs & Festivals"
         description="Browse upcoming fairs, festivals, and community events"
@@ -742,28 +788,6 @@ export default async function EventsPage({
         hrefPrefix="/events"
         items={eventsList.map((e) => ({ id: e.id, slug: e.slug, name: e.name }))}
       />
-      <div className="mb-8 print:hidden">
-        <h1 className="text-3xl font-bold text-foreground">Browse Events</h1>
-        <p className="mt-2 text-muted-foreground">
-          Discover upcoming fairs, festivals, and community events
-        </p>
-        {whenLabel && (
-          <div className="mt-4 flex flex-wrap items-center gap-2">
-            <span className="text-sm text-muted-foreground">Filtered to:</span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber/40 bg-amber-light py-1 pl-3 pr-1.5 text-sm font-semibold text-secondary">
-              {whenLabel}
-              <Link
-                href={clearWhenHref}
-                aria-label={`Clear ${whenLabel} filter`}
-                className="inline-flex items-center justify-center rounded-full p-0.5 text-secondary/70 hover:bg-secondary/10 hover:text-secondary"
-              >
-                <X className="h-3.5 w-3.5" />
-              </Link>
-            </span>
-          </div>
-        )}
-      </div>
-
       {useSsrCalendar ? (
         // Calendar view: full-width grid (Google-Calendar-like). The site filters
         // move into a collapsible disclosure above the calendar so the 7-day grid
@@ -830,7 +854,7 @@ export default async function EventsPage({
           </main>
         </div>
       )}
-    </div>
+    </>
   );
 }
 

@@ -18,7 +18,9 @@ import {
   FEATURED_VENDORS_CACHE_KEY,
   VENDOR_LISTING_CACHE_TTL_SECONDS,
   VENDOR_TYPES_CACHE_KEY,
+  VENDOR_TYPE_FILTER_MIN_VENDORS,
   filterFeaturedByType,
+  typeFilterOptions,
 } from "../listing-cache";
 
 function memoryKv() {
@@ -152,5 +154,24 @@ describe("drizzle/0394 vendors(vendor_type, deleted_at, business_name) index", (
       /SEARCH vendors USING INDEX idx_vendors_type_deleted_business_name \(vendor_type=\? AND deleted_at=\?\)/
     );
     expect(after).not.toMatch(/TEMP B-TREE/);
+  });
+});
+
+describe("OPE-1296 — the type filter lists common types, plus the selected one", () => {
+  it("threshold is 3 (John, 2026-12-22, decision 1 option a)", () => {
+    expect(VENDOR_TYPE_FILTER_MIN_VENDORS).toBe(3);
+  });
+
+  it("a selected rare type is always listed, in alphabetical place", () => {
+    expect(typeFilterOptions(["Art", "Food"], "Candles")).toEqual(["Art", "Candles", "Food"]);
+  });
+
+  it("a selected common type is not duplicated; no selection leaves the list as is", () => {
+    expect(typeFilterOptions(["Art", "Food"], "Art")).toEqual(["Art", "Food"]);
+    expect(typeFilterOptions(["Art", "Food"])).toEqual(["Art", "Food"]);
+  });
+
+  it("the cache key moved past v1, so the cached full list is not served after deploy", () => {
+    expect(VENDOR_TYPES_CACHE_KEY).not.toBe("cache:vendors:types:v1");
   });
 });

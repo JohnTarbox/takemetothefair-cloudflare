@@ -978,10 +978,10 @@ const NONCE_ROUTING_PREFIXES = ["/admin", "/vendor", "/promoter"];
 /**
  * OPE-1573 — the paginated public listings whose `?page=` is parsed strictly.
  * The pages themselves call `notFound()` on a malformed value (#1800), which
- * skips the D1 work — but `(listing)/loading.tsx` puts them in a Suspense
- * boundary, so the 200 and the shell are already streamed by then and the
- * scanner gets a soft 404 (measured on prod 2026-11-16: `?page=2'%20UNION`
- * → 200). Only code that runs before render can set the status, so the
+ * skips the D1 work — but a route-level `loading.tsx` put them in a Suspense
+ * boundary, so the 200 and the shell were already streamed by then and the
+ * scanner got a soft 404 (measured on prod 2026-11-16: `?page=2'%20UNION`
+ * → 200). /events/past still has one (OPE-1296 kept the sub-route skeletons). Only code that runs before render can set the status, so the
  * real 404 is here. Same parser as the pages, so the two can never disagree.
  */
 const LISTING_PAGE_PATHS = new Set(["/events", "/events/past"]);

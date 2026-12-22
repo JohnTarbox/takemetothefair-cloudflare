@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { Suspense, cache } from "react";
+import { VenuesResultsSkeleton } from "./results-skeleton";
 import { Search, X, Heart, Calendar, Filter } from "lucide-react";
 import { getCloudflareDb } from "@/lib/cloudflare";
 import { venues, userFavorites } from "@/lib/db/schema";
@@ -196,19 +198,79 @@ async function getStates() {
 
 export const dynamic = "force-dynamic";
 
+/**
+ * OPE-1296 (decision 2, John) — the title and intro render at once; only the
+ * results wait on D1, behind their own Suspense boundary (this replaced the
+ * route-level `loading.tsx`, which blanked the header too). `cache()` makes the
+ * header's venue count and the results share ONE set of queries per request.
+ */
+const loadVenuesPage = cache(async (params: SearchParams) => {
+  const session = await auth();
+  const isLoggedIn = !!session?.user?.id;
+  const isAdmin = session?.user?.role === "ADMIN";
+  const favoriteUserId = isLoggedIn && params.favorites === "true" ? session.user.id : undefined;
+  const [venueList, states] = await Promise.all([getVenues(params, favoriteUserId), getStates()]);
+  return { isLoggedIn, isAdmin, venueList, states };
+});
+
+/** The "(1,234 venues)" suffix. Silent on failure — the results report it. */
+async function VenueCount({ params }: { params: SearchParams }) {
+  let totalCount: number;
+  try {
+    totalCount = (await loadVenuesPage(params)).venueList.length;
+  } catch {
+    return null;
+  }
+  if (totalCount <= 0) return null;
+  return (
+    <span className="ml-1 text-muted-foreground">
+      ({totalCount.toLocaleString()} {totalCount === 1 ? "venue" : "venues"})
+    </span>
+  );
+}
+
 export default async function VenuesPage({
   searchParams,
 }: {
   searchParams: Promise<SearchParams>;
 }) {
   const params = await searchParams;
-  const session = await auth();
-  const isLoggedIn = !!session?.user?.id;
-  const isAdmin = session?.user?.role === "ADMIN";
 
-  const favoriteUserId = isLoggedIn && params.favorites === "true" ? session.user.id : undefined;
+  return (
+    <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
+      <BreadcrumbSchema
+        items={[
+          { name: "Home", url: "https://meetmeatthefair.com" },
+          { name: "Venues", url: "https://meetmeatthefair.com/venues" },
+        ]}
+      />
+      <div className="mb-8">
+        <h1 className="text-3xl font-bold text-foreground">Venues</h1>
+        <p className="mt-2 text-muted-foreground">
+          Discover fairgrounds and event spaces hosting upcoming events
+          <Suspense fallback={null}>
+            <VenueCount params={params} />
+          </Suspense>
+        </p>
+        {/* OPE-40 — crawlable path to every venue (A–Z / by state), so detail
+            pages are reachable without deep ?page=N pagination. */}
+        <p className="mt-3">
+          <Link href="/venues/browse" className="font-medium text-navy hover:underline">
+            Browse all venues A–Z or by state →
+          </Link>
+        </p>
+      </div>
 
-  const [venueList, states] = await Promise.all([getVenues(params, favoriteUserId), getStates()]);
+      {/* Keyed on the query so a filter change shows the skeleton again. */}
+      <Suspense key={JSON.stringify(params)} fallback={<VenuesResultsSkeleton />}>
+        <VenuesResults params={params} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function VenuesResults({ params }: { params: SearchParams }) {
+  const { isLoggedIn, isAdmin, venueList, states } = await loadVenuesPage(params);
 
   const currentPage = Math.max(1, parseInt(params.page ?? "1", 10) || 1);
   const totalCount = venueList.length;
@@ -222,13 +284,7 @@ export default async function VenuesPage({
   const showingMissingGoogle = params.missingGoogle === "true";
 
   return (
-    <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
-      <BreadcrumbSchema
-        items={[
-          { name: "Home", url: "https://meetmeatthefair.com" },
-          { name: "Venues", url: "https://meetmeatthefair.com/venues" },
-        ]}
-      />
+    <>
       <ItemListSchema
         name="Fair & Festival Venues"
         description="Fairgrounds and event spaces hosting upcoming events"
@@ -247,25 +303,6 @@ export default async function VenuesPage({
         hrefPrefix="/venues"
         items={pageVenues.map((v) => ({ id: v.id, slug: v.slug, name: v.name }))}
       />
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-foreground">Venues</h1>
-        <p className="mt-2 text-muted-foreground">
-          Discover fairgrounds and event spaces hosting upcoming events
-          {totalCount > 0 && (
-            <span className="ml-1 text-muted-foreground">
-              ({totalCount.toLocaleString()} {totalCount === 1 ? "venue" : "venues"})
-            </span>
-          )}
-        </p>
-        {/* OPE-40 — crawlable path to every venue (A–Z / by state), so detail
-            pages are reachable without deep ?page=N pagination. */}
-        <p className="mt-3">
-          <Link href="/venues/browse" className="font-medium text-navy hover:underline">
-            Browse all venues A–Z or by state →
-          </Link>
-        </p>
-      </div>
-
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
         <aside className="lg:col-span-1">
           <MobileFilterDrawer>
@@ -439,6 +476,6 @@ export default async function VenuesPage({
           />
         </main>
       </div>
-    </div>
+    </>
   );
 }
