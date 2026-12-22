@@ -8,7 +8,9 @@ import {
   recordHostHeartbeat,
   HOST_SILENCE_THRESHOLD_MS,
   HOST_WATCH_CODE,
+  HOST_WATCHED_LANES,
   hostCode,
+  hostRefusedCode,
 } from "../src/host-silence-watch.js";
 import { createTestDb } from "./setup-db.js";
 import { agentHeartbeats } from "../src/schema.js";
@@ -18,6 +20,7 @@ vi.mock("../src/db.js", () => ({ getDb: () => harness.db }));
 
 const at = (iso: string) => new Date(iso);
 const minsAfter = (d: Date, m: number) => new Date(d.getTime() + m * 60_000);
+const hrs = (h: number) => h * 60;
 
 describe("decideHostState (OPE-1637)", () => {
   const now = at("2026-11-11T23:00:00Z");
@@ -32,7 +35,7 @@ describe("decideHostState (OPE-1637)", () => {
   });
 });
 
-describe("transitionToMail", () => {
+describe("transitionToMail / parseStampNote", () => {
   it("mails exactly on entering silent and on leaving it", () => {
     expect(transitionToMail("ok", "silent")).toBe("silent");
     expect(transitionToMail(undefined, "silent")).toBe("silent");
@@ -43,18 +46,24 @@ describe("transitionToMail", () => {
     expect(transitionToMail("dormant", "ok")).toBeNull();
     expect(transitionToMail(undefined, "ok")).toBeNull();
   });
-  it("parses only well-formed note parts", () => {
-    const m = parseStampNote("developer-claude-code=silent;junk;x=bogus");
-    expect([...m.entries()]).toEqual([["developer-claude-code", "silent"]]);
+  it("parses only well-formed note parts, including @minute stamps", () => {
+    const m = parseStampNote(
+      "host=silent;junk;x=Bogus!;refused:developer-organize=stuck@29421000;norun:developer-w1fca=stale"
+    );
+    expect([...m.entries()]).toEqual([
+      ["host", "silent"],
+      ["refused:developer-organize", "stuck@29421000"],
+      ["norun:developer-w1fca", "stale"], // a lane name with a digit must round-trip
+    ]);
     expect(parseStampNote(null).size).toBe(0);
   });
 });
 
-describe("runHostSilenceWatch end to end", () => {
+describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
   let db: any;
   let sent: any[];
   let env: any;
-  const lastFire = at("2026-11-11T05:30:00Z");
+  const t0 = at("2026-12-20T05:30:00Z");
 
   beforeEach(() => {
     ({ db: harness.db } = createTestDb());
@@ -67,63 +76,152 @@ describe("runHostSilenceWatch end to end", () => {
     };
   });
 
-  const stampRow = async () =>
+  const stampNote = async () =>
     (
       await db.select().from(agentHeartbeats).where(eq(agentHeartbeats.agentCode, HOST_WATCH_CODE))
-    )[0];
+    )[0]?.note as string;
+  const post = (lane: any, kind: any, m: number, note: string | null = null) =>
+    recordHostHeartbeat({} as any, lane, note, minsAfter(t0, m), kind);
+  const watch = (m: number) => runHostSilenceWatch(env, { now: minsAfter(t0, m) });
+  /** Every lane fires and runs at minute m (a healthy hour). */
+  const allHealthy = async (m: number) => {
+    for (const l of HOST_WATCHED_LANES) await post(l, "run", m);
+  };
 
-  it("replays an outage: one mail when it goes silent, none while it stays down, one when it clears", async () => {
-    await recordHostHeartbeat({} as any, "developer-claude-code", null, lastFire);
+  it("accepts all five lanes", () => {
+    expect([...HOST_WATCHED_LANES]).toEqual([
+      "developer-claude-code",
+      "developer-cardworks",
+      "developer-w1fca",
+      "developer-organize",
+      "developer-aprs",
+    ]);
+  });
 
-    // 06:00 — 30 min since the last fire: ok, nothing sent.
-    let r = await runHostSilenceWatch(env, { now: minsAfter(lastFire, 30) });
-    expect(r.verdicts[0].state).toBe("ok");
+  it("(a) replays a machine outage: one mail going silent, none while down, one when back", async () => {
+    await allHealthy(0);
+    let r = await watch(30);
+    expect(r.host.state).toBe("ok");
     expect(sent).toHaveLength(0);
 
-    // 07:00 — 90 min: silent → ONE mail.
-    r = await runHostSilenceWatch(env, { now: minsAfter(lastFire, 90) });
-    expect(r.verdicts[0].state).toBe("silent");
+    r = await watch(90);
+    expect(r.host.state).toBe("silent");
     expect(sent).toHaveLength(1);
-    expect(sent[0].subject).toContain("developer-claude-code host silent 90 min");
+    expect(sent[0].subject).toContain("Battleship silent 90 min");
     expect(sent[0].to).toBe("alert@example.com");
 
-    // 08:00 and 09:00 — still down: no repeat mail.
-    await runHostSilenceWatch(env, { now: minsAfter(lastFire, 150) });
-    await runHostSilenceWatch(env, { now: minsAfter(lastFire, 210) });
+    await watch(150);
+    await watch(210);
     expect(sent).toHaveLength(1);
-    expect((await stampRow()).note).toBe("developer-claude-code=silent");
+    expect(await stampNote()).toContain("host=silent");
 
-    // Cron comes back: a fresh stamp, then the next hourly check → ONE "back" mail.
-    await recordHostHeartbeat({} as any, "developer-claude-code", null, minsAfter(lastFire, 240));
-    r = await runHostSilenceWatch(env, { now: minsAfter(lastFire, 250) });
-    expect(r.verdicts[0].state).toBe("ok");
+    await allHealthy(240);
+    r = await watch(250);
+    expect(r.host.state).toBe("ok");
     expect(sent).toHaveLength(2);
-    expect(sent[1].subject).toContain("host is back");
+    expect(sent[1].subject).toContain("Battleship is back");
+  });
+
+  it("(a) one lane still firing keeps the machine alarm quiet", async () => {
+    await allHealthy(0);
+    await post("developer-aprs", "fire", 80);
+    const r = await watch(90);
+    expect(r.host.state).toBe("ok");
+    expect(sent.filter((m) => /Battleship/.test(m.subject))).toHaveLength(0);
   });
 
   it("stays dormant (and says so in its stamp) until the first host stamp exists", async () => {
-    const r = await runHostSilenceWatch(env, { now: lastFire });
-    expect(r.verdicts[0].state).toBe("dormant");
+    const r = await watch(0);
+    expect(r.host.state).toBe("dormant");
+    expect(r.lanes.every((l) => l.noRun === "dormant")).toBe(true);
     expect(sent).toHaveLength(0);
-    expect((await stampRow()).note).toBe("developer-claude-code=dormant");
-    expect((await stampRow()).kind).toBe("watchdog");
+    expect(await stampNote()).toContain("host=dormant");
+  });
+
+  it("(b) a refusal over 2h with no run since mails once, repeats every 4h, and clears once on the next run", async () => {
+    await allHealthy(0);
+    // Organize starts being refused at +30 and keeps being refused; cron keeps firing.
+    for (let m = 30; m <= hrs(9); m += 30) {
+      await post("developer-organize", "refused", m, "uncommitted changes: src/a.ts");
+      for (const l of HOST_WATCHED_LANES) if (l !== "developer-organize") await post(l, "run", m);
+    }
+    const [row] = await db
+      .select()
+      .from(agentHeartbeats)
+      .where(eq(agentHeartbeats.agentCode, hostRefusedCode("developer-organize")));
+    expect(row.lastSeenAt.toISOString()).toBe(minsAfter(t0, 30).toISOString()); // FIRST refusal kept
+
+    await watch(hrs(2)); // refused 1.5h: not yet
+    expect(sent).toHaveLength(0);
+    await watch(hrs(3)); // 2.5h: ONE mail with the reason
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toContain("developer-organize refused for 2.5 h");
+    expect(sent[0].text).toContain("uncommitted changes: src/a.ts");
+    await watch(hrs(4));
+    await watch(hrs(6));
+    expect(sent).toHaveLength(1); // no repeat inside 4h
+    await watch(hrs(7)); // 4h after the first mail: reminder
+    expect(sent).toHaveLength(2);
+    expect(sent[1].subject).toContain("still refused");
+    // (c) would also fire for organize around now; (b) already covers it.
+    expect(sent.some((m) => /no completed queue run/.test(m.subject))).toBe(false);
+
+    await post("developer-organize", "run", hrs(9) + 10);
+    await watch(hrs(10));
+    expect(sent).toHaveLength(3);
+    expect(sent[2].subject).toBe("✅ developer-organize is running again");
+    for (const l of HOST_WATCHED_LANES) await post(l, "run", hrs(10) + 30); // cron still alive
+    await watch(hrs(11));
+    expect(sent).toHaveLength(3); // exactly one "cleared"
+  });
+
+  it("(c) a lane with no completed run for 7h mails once, and once more when a run lands", async () => {
+    await allHealthy(0);
+    for (let m = 30; m <= hrs(8); m += 30) {
+      for (const l of HOST_WATCHED_LANES)
+        await post(l, l === "developer-w1fca" ? "fire" : "run", m);
+    }
+    await watch(hrs(6));
+    expect(sent).toHaveLength(0);
+    await watch(hrs(7) + 30);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toContain("developer-w1fca: no completed queue run for 8 h");
+    await watch(hrs(8));
+    expect(sent).toHaveLength(1);
+    await post("developer-w1fca", "run", hrs(8) + 5);
+    await watch(hrs(9));
+    expect(sent).toHaveLength(2);
+    expect(sent[1].subject).toContain("developer-w1fca completed a queue run again");
+  });
+
+  it("(c) a lane that fires but has NEVER posted a run goes stale 7h after the watch first sees it", async () => {
+    // Everyone else healthy; aprs only ever fires.
+    for (let m = 0; m <= hrs(9); m += 30) {
+      for (const l of HOST_WATCHED_LANES) await post(l, l === "developer-aprs" ? "fire" : "run", m);
+      if (m % 60 === 0) await watch(m + 1);
+    }
+    const aprs = sent.filter((m) => m.subject.includes("developer-aprs"));
+    expect(aprs).toHaveLength(1);
+    expect(aprs[0].subject).toContain("no completed queue run");
   });
 
   it("retries a mail whose send failed instead of recording it as sent", async () => {
-    await recordHostHeartbeat({} as any, "developer-claude-code", null, lastFire);
-    await runHostSilenceWatch(env, { now: minsAfter(lastFire, 30) }); // ok
+    await allHealthy(0);
+    await watch(30);
     env.EMAIL_JOBS.send = async () => {
       throw new Error("queue down");
     };
-    await runHostSilenceWatch(env, { now: minsAfter(lastFire, 90) });
-    expect((await stampRow()).note).toBe("developer-claude-code=ok");
+    await watch(90);
+    expect(await stampNote()).toContain("host=ok");
     env.EMAIL_JOBS.send = async (m: any) => void sent.push(m);
-    await runHostSilenceWatch(env, { now: minsAfter(lastFire, 150) });
+    await watch(150);
     expect(sent).toHaveLength(1);
   });
 
   it("writes host stamps as kind='host', never 'agent', so the daily watchdog can't be kept quiet by them", async () => {
-    await recordHostHeartbeat({} as any, "developer-claude-code", "fire", lastFire);
+    await post("developer-claude-code", "fire", 0, "fire");
+    await post("developer-cardworks", "run", 0);
+    await post("developer-organize", "refused", 0, "x");
     const [row] = await db
       .select()
       .from(agentHeartbeats)
