@@ -5,7 +5,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-// @ts-expect-error — plain .mjs script, no type declarations
 import { checkTiers } from "../../../scripts/e2e-tiers.mjs";
 
 const E2E = join(__dirname, "../../../e2e");
