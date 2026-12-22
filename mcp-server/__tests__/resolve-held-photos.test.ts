@@ -272,15 +272,20 @@ describe("resolveHeldPhotosFromReply (OPE-254)", () => {
     ).toBeNull();
   });
 
-  it("returns null when threaded but the reply names no known fair", async () => {
+  it("OPE-1263: threaded but naming no known fair → `unmatched`, photos still held, nothing attached", async () => {
     const { db } = createTestDb();
     const d = db as unknown as Db;
     await seedEvent(d);
     await seedHeldParent(d, { id: "held-1", messageId: MSG_A });
-    const { env } = mockAttachEnv();
-    expect(
-      await resolveHeldPhotosFromReply(env, d, trusted, replyRow({ bodyTextExcerpt: "thanks!" }))
-    ).toBeNull();
+    const { env, uploads } = mockAttachEnv();
+    const out = await resolveHeldPhotosFromReply(
+      env,
+      d,
+      trusted,
+      replyRow({ bodyTextExcerpt: "thanks!" })
+    );
+    expect(out).toEqual({ unmatched: true, parentCount: 1, heldPhotoCount: 1 });
+    expect(uploads).toEqual([]);
   });
 });
 

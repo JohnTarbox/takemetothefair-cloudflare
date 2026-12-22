@@ -1069,6 +1069,26 @@ ${SUPPORT_LINE}
 
 ${SIGN_OFF}`;
     }
+    // OPE-1263 — copy approved by John 2026-12-22 ("All three"), as written in
+    // the 2026-10-06 receipt on the ticket. Do not edit without a new approval.
+    case "photo-intake-reply-unmatched": {
+      const n = Number(params.photoCount ?? 0);
+      const noun = n === 1 ? "photo" : "photos";
+      const said = ((params.replyFirstLine as string | undefined) ?? "").trim() || "your reply";
+      return `Thanks — we got your reply, but we couldn't match "${said}" to a fair we list, so your ${n} ${noun} ${n === 1 ? "is" : "are"} still held.
+
+Any one of these will do it:
+
+  1. Reply with the link to the event's page on meetmeatthefair.com (e.g. https://meetmeatthefair.com/events/fryeburg-fair/2026), or
+  2. Reply with the fair's full name as it appears on our site, or
+  3. Resend the photos to photos+<event-slug>@meetmeatthefair.com.
+
+If the fair isn't on our site yet, just say so and we'll add it and attach your photos by hand.
+
+${SUPPORT_LINE}
+
+${SIGN_OFF}`;
+    }
     case "unsubscribe-ack": {
       return `You've been unsubscribed.
 
