@@ -18,6 +18,7 @@ interface KeyRow {
   created_at: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
+  test?: boolean;
 }
 
 const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "—");
@@ -25,6 +26,8 @@ const fmt = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "—
 export default function ApiKeysPage() {
   const [keys, setKeys] = useState<KeyRow[]>([]);
   const [name, setName] = useState("");
+  // OPE-1625: a TEST key can never publish; every write answers the dry-run report.
+  const [isTest, setIsTest] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [fresh, setFresh] = useState<{ key_id: string; secret: string } | null>(null);
@@ -49,7 +52,7 @@ export default function ApiKeysPage() {
       const res = await fetch("/api/promoter/api-keys", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({ name, test: isTest }),
       });
       const body = (await res.json()) as { key_id?: string; secret?: string; error?: string };
       if (!res.ok || !body.key_id || !body.secret) {
@@ -58,6 +61,7 @@ export default function ApiKeysPage() {
       }
       setFresh({ key_id: body.key_id, secret: body.secret });
       setName("");
+      setIsTest(false);
       await load();
     } finally {
       setBusy(false);
@@ -150,26 +154,42 @@ export default function ApiKeysPage() {
         </CardHeader>
         <CardContent>
           <form
-            className="flex gap-2"
+            className="space-y-3"
             onSubmit={(e) => {
               e.preventDefault();
               void create();
             }}
           >
-            <label htmlFor="key-name" className="sr-only">
-              Key name
+            <div className="flex gap-2">
+              <label htmlFor="key-name" className="sr-only">
+                Key name
+              </label>
+              <input
+                id="key-name"
+                className="flex-1 rounded-md border border-border bg-background px-3 py-2"
+                placeholder="What will use it, e.g. Website sync"
+                maxLength={80}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+              <Button type="submit" disabled={busy || !name.trim()}>
+                {busy ? "Creating…" : "Create key"}
+              </Button>
+            </div>
+            {/* OPE-1625: copy approved by John 2026-12-22, word for word. */}
+            <label htmlFor="key-test" className="flex items-start gap-2 text-sm">
+              <input
+                id="key-test"
+                type="checkbox"
+                className="mt-1"
+                checked={isTest}
+                onChange={(e) => setIsTest(e.target.checked)}
+              />
+              <span>
+                <strong>Test key</strong> — can&apos;t publish anything. Every call returns the
+                report of what would happen, and nothing goes live.
+              </span>
             </label>
-            <input
-              id="key-name"
-              className="flex-1 rounded-md border border-border bg-background px-3 py-2"
-              placeholder="What will use it, e.g. Website sync"
-              maxLength={80}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-            <Button type="submit" disabled={busy || !name.trim()}>
-              {busy ? "Creating…" : "Create key"}
-            </Button>
           </form>
         </CardContent>
       </Card>
@@ -195,7 +215,14 @@ export default function ApiKeysPage() {
               <tbody>
                 {keys.map((k) => (
                   <tr key={k.key_id} className="border-t border-border">
-                    <td className="py-2">{k.name}</td>
+                    <td className="py-2">
+                      {k.name}
+                      {k.test && (
+                        <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                          Test key
+                        </span>
+                      )}
+                    </td>
                     <td>
                       <code>{k.key_id}</code>
                     </td>
