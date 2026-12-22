@@ -43,6 +43,10 @@ jobs:
       # code is worse than a red badge. See the OPE-363 thread for the
       # diagnosis.
       - name: Run production verification
+        env:
+          # Same secret as deploy.yml and ci.yml (OPE-1860): skips the Amazon
+          # AS14618 crawler challenge when the runner lands on that network.
+          SMOKE_BYPASS_TOKEN: ${{ secrets.SMOKE_BYPASS_TOKEN }}
         run: npx tsx scripts/verify-production.ts
 
       - name: Upload screenshots and results

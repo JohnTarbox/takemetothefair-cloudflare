@@ -6,7 +6,13 @@
  *    Or: npx tsx scripts/verify-production.ts
  */
 
-import { chromium } from "playwright";
+import { chromium, devices, type BrowserContext } from "playwright";
+import {
+  SMOKE_TOKEN_HEADER,
+  describeWafBlock,
+  isProductionUrl,
+  smokeBypassToken,
+} from "../e2e/smoke-bypass";
 import { SYNTHETIC_COOKIE, SYNTHETIC_SOURCES } from "../src/lib/analytics/synthetic-traffic";
 
 const BASE_URL = process.env.BASE_URL || "https://meetmeatthefair.com";
@@ -29,13 +35,40 @@ function warn(name: string, detail: string) {
   results.push({ name, status: "WARN", detail });
 }
 
+/** Set when Cloudflare's WAF challenged a page load, so a failure can say so. */
+let wafBlock: string | null = null;
+
+/**
+ * Send OPE-1860's bypass token (production host only, see e2e/smoke-bypass.ts),
+ * and remember any page the WAF challenged. A challenge page never reaches
+ * `networkidle`, so without this the run dies as a bare 30s timeout.
+ */
+async function prepareContext(context: BrowserContext): Promise<void> {
+  const token = smokeBypassToken(BASE_URL, process.env.SMOKE_BYPASS_TOKEN);
+  if (token) {
+    await context.route("**/*", (route) => {
+      const req = route.request();
+      if (!isProductionUrl(req.url())) return route.continue();
+      return route.continue({ headers: { ...req.headers(), [SMOKE_TOKEN_HEADER]: token } });
+    });
+  }
+  context.on("response", (res) => {
+    if (wafBlock || !res.request().isNavigationRequest()) return;
+    wafBlock = describeWafBlock(res.url(), res.status(), res.headers());
+  });
+}
+
 async function main() {
   const browser = await chromium.launch();
   const context = await browser.newContext({
     viewport: { width: 1536, height: 864 },
-    userAgent:
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+    // Playwright's own desktop UA, which moves with the installed browser. This
+    // was a hardcoded Chrome/120 until the zone's "Outdated Chrome 120-126
+    // crawler challenge" WAF rule (2026-12-20) started challenging it, which
+    // failed the 2026-12-21 run on a healthy site.
+    userAgent: devices["Desktop Chrome"].userAgent,
   });
+  await prepareContext(context);
   // OPE-1498 — this spoofs a desktop Windows UA, so without the marker its
   // beacon rows (filter_applied etc.) read as a visitor's. Cookie, not header:
   // see src/lib/analytics/synthetic-traffic.ts.
@@ -468,6 +501,7 @@ async function main() {
       userAgent:
         "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148",
     });
+    await prepareContext(mobileContext);
 
     // Mobile homepage
     const mobileHome = await mobileContext.newPage();
@@ -741,6 +775,7 @@ async function main() {
 }
 
 main().catch((err) => {
+  if (wafBlock) console.error(`::error title=Blocked by Cloudflare WAF::${wafBlock}`);
   console.error("Script failed:", err);
   process.exit(1);
 });
