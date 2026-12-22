@@ -1,0 +1,25 @@
+{
+  "_comment": "OPE-1670 (John, 2026-12-22, option C). `critical` specs block a production deploy; `extended` specs run on every CI but only alarm. `excluded` specs are not run by CI's E2E job (they need auth fixtures or production). Every e2e/*.spec.ts must appear in exactly one list: scripts/e2e-tiers.mjs fails otherwise.",
+  "critical": [
+    "home.spec.ts",
+    "events.spec.ts",
+    "vendors.spec.ts",
+    "venues.spec.ts",
+    "auth.spec.ts",
+    "suggest-event.spec.ts",
+    "vendor-application.spec.ts",
+    "csp-nonce.spec.ts"
+  ],
+  "extended": [
+    "accessibility.spec.ts",
+    "admin.spec.ts",
+    "admin-workflow.spec.ts",
+    "calendar-day-links.spec.ts",
+    "import-url.spec.ts",
+    "soft-404.spec.ts",
+    "vendor-logo.spec.ts",
+    "funnel-canary.spec.ts",
+    "register-mobile-layout.spec.ts"
+  ],
+  "excluded": ["import-url-authenticated.spec.ts", "single-day-event.spec.ts", "smoke.spec.ts"]
+}
