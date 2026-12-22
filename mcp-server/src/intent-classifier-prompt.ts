@@ -135,8 +135,9 @@ export const INTENT_TAXONOMY_DOC = `INTENT TAXONOMY (pick exactly one per messag
                       when phrased as a question.
                       NOT event_question: a VENDOR/exhibitor asking about
                       selling AT the event — tables, booth or vendor fees,
-                      vendor applications, vendor space, "can I sell X
-                      there" — that is vendor_inquiry.
+                      vendor applications, vendor space, whether vendor
+                      spots are still open, "can I sell X there" — that is
+                      vendor_inquiry.
 - support:            General how-to / help / can-you-help questions about
                       the SITE that are not about one specific event and
                       don't fit the other buckets.
