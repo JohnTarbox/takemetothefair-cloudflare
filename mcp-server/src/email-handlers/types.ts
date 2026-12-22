@@ -166,6 +166,9 @@ export type ReplyKind =
   | "photo-intake-resolved"
   // OPE-1263 — a reply to a hold notice that names no fair we can match.
   | "photo-intake-reply-unmatched"
+  // OPE-1264 scope 6 — the reply to a forwarded organizer newsletter: one line
+  // per dated item, from its recorded outcome (inbound/newsletter-reply.ts).
+  | "newsletter-forward-ack"
   // OPE-325 — the image was a POSTER announcing an event, not a photo from
   // one. Asking "which fair?" about a flyer for a fair that doesn't exist yet
   // is unanswerable (the Maynard case), so this reply reports what the poster

@@ -1072,6 +1072,37 @@ ${SIGN_OFF}`;
     }
     // OPE-1263 — copy approved by John 2026-12-22 ("All three"), as written in
     // the 2026-10-06 receipt on the ticket. Do not edit without a new approval.
+    // OPE-1264 scope 6 — copy approved by John 2026-12-22 (1:28 PM ET main
+    // reply; 2:18 PM ET sign-off and both variants). Lines come from
+    // planNewsletterReply. Do not edit without a new approval.
+    case "newsletter-forward-ack": {
+      const promoter = ((params.newsletterPromoterName as string | undefined) ?? "").trim();
+      const opening = promoter
+        ? `Thanks for forwarding the ${promoter} newsletter!`
+        : "Thanks for forwarding this newsletter!";
+      if (params.newsletterNoDatedEvents === true) {
+        return `${opening}
+We read it, but didn't find any dated events in it, so nothing was added or changed.
+
+${SUPPORT_LINE}
+
+${SIGN_OFF}`;
+      }
+      const lines = Array.isArray(params.newsletterLines)
+        ? (params.newsletterLines as unknown[]).filter((l): l is string => typeof l === "string")
+        : [];
+      const notAdded = (params.newsletterNotAdded as string | undefined) ?? "";
+      return [
+        opening,
+        "We read it for dated events. Here's what we did with each one:",
+        ...lines.map((l) => `• ${l}`),
+        ...(notAdded ? [`Not added (no year given, or already past): ${notAdded}.`] : []),
+        "",
+        SUPPORT_LINE,
+        "",
+        SIGN_OFF,
+      ].join("\n");
+    }
     case "photo-intake-reply-unmatched": {
       const n = Number(params.photoCount ?? 0);
       const noun = n === 1 ? "photo" : "photos";

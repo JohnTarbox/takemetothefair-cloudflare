@@ -266,6 +266,12 @@ export const TEMPLATE_ASSERTIONS: Record<string, TemplateAssertion[]> = {
   // OPE-1263 — "your N photos are still held". "Still held" is true by
   // construction: this kind is chosen only when the resolver matched no fair.
   "photo-intake-reply-unmatched": [photoCountClaim()],
+  // OPE-1264 — every per-event line is rendered FROM its item's recorded
+  // outcome (matched / discrepancy / candidate created / skipped), and an
+  // outcome with no approved line withholds the reply (newsletter-reply.ts).
+  // The claims cannot diverge from the evidence because they are the evidence;
+  // reviewed, no extra predicate.
+  "newsletter-forward-ack": [],
   "photo-intake-poster": [photoCountClaim()],
 
   // ── Correction outcomes ─────────────────────────────────────────────────
