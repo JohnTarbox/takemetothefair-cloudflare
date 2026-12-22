@@ -102,7 +102,13 @@ import { runScheduledNewsletterListBalanceCanary } from "./newsletter-list-balan
 import { runScheduledBurstCapSelfTest } from "./burst-cap-selftest-canary.js";
 import { runScheduledOperatorQueueNotice } from "./operator-queue-notice.js";
 import { runAgentSilenceWatchdog } from "./agent-silence-watchdog.js";
-import { isWatchedLane, recordHostHeartbeat, runHostSilenceWatch } from "./host-silence-watch.js";
+import {
+  isHostPostKind,
+  isWatchedLane,
+  NOTE_MAX,
+  recordHostHeartbeat,
+  runHostSilenceWatch,
+} from "./host-silence-watch.js";
 import { runDeployLagWatch } from "./deploy-lag-watch.js";
 import { runScheduledCpiScanWatchdog } from "./cpi-scan-watchdog.js";
 import {
@@ -1150,17 +1156,20 @@ async function handleHostHeartbeat(request: Request, env: Env): Promise<Response
   if (!presented || !(await timingSafeEqualString(presented, env.HOST_HEARTBEAT_TOKEN))) {
     return json({ ok: false, error: "unauthorized" }, 401);
   }
-  let body: { agentCode?: unknown; note?: unknown };
+  let body: { agentCode?: unknown; note?: unknown; kind?: unknown };
   try {
     body = (await request.json()) as typeof body;
   } catch {
     return json({ ok: false, error: "invalid_json" }, 400);
   }
   if (!isWatchedLane(body.agentCode)) return json({ ok: false, error: "lane_not_watched" }, 400);
-  const note = typeof body.note === "string" ? body.note.slice(0, 200) : null;
+  // OPE-1889 — `kind` is fire (default) | run | refused.
+  const kind = body.kind === undefined || body.kind === null ? "fire" : body.kind;
+  if (!isHostPostKind(kind)) return json({ ok: false, error: "invalid_kind" }, 400);
+  const note = typeof body.note === "string" ? body.note.slice(0, NOTE_MAX) : null;
   const now = new Date();
-  await recordHostHeartbeat(env.DB, body.agentCode, note, now);
-  return json({ ok: true, agentCode: body.agentCode, lastSeenAt: now.toISOString() }, 200);
+  await recordHostHeartbeat(env.DB, body.agentCode, note, now, kind);
+  return json({ ok: true, agentCode: body.agentCode, kind, lastSeenAt: now.toISOString() }, 200);
 }
 
 async function handleWorkflowEndpoints(
