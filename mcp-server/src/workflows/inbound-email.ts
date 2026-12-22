@@ -143,6 +143,7 @@ import {
 } from "../inbound/promoter-contact-capture.js";
 import { linkOutreachReplies } from "../inbound/outreach-reply-link.js";
 import { processNewsletter } from "../inbound/newsletter-process.js";
+import { prepareNewsletterReply } from "../inbound/newsletter-reply.js";
 import {
   createNewsletterCandidates,
   newsletterLaneOwns,
@@ -984,8 +985,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     } else if (newsletterLane && (intent === "submit" || intent === "new_event")) {
       // OPE-1286 — the switch-over. The submit pipeline reads one event out of
       // a newsletter (or none, and answers `no-url`); the lane below itemizes
-      // every dated mention instead. No reply: the newsletter copy is gated on
-      // John (OPE-1264), and the shadow-mode rows were already silent.
+      // every dated mention instead. No reply here: the lane's own reply
+      // (OPE-1264 scope 6) is planned after the lane finishes, below.
       routedToWorkflow = "newsletter-lane";
       result = { replyKind: null, status: "replied" };
     } else {
@@ -1470,6 +1471,56 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         } else if (result.status === "held") {
           // OPE-1265 parked lists@ issues for this lane. It has run: no longer held.
           result = { ...result, status: "replied" };
+        }
+      }
+      // OPE-1264 scope 6 — answer the person who forwarded it (copy approved
+      // 2026-12-22). Only when the lane owned the email outright and finished,
+      // and only when every item has an approved line; otherwise no reply, as
+      // before. The plan is a step so a replay sends the same thing.
+      if (
+        laneDone &&
+        routedToWorkflow === "newsletter-lane" &&
+        result.replyKind === null &&
+        !result.suppressReply
+      ) {
+        try {
+          const plan = await step.do(
+            "newsletter/reply-plan",
+            {
+              retries: { limit: 2, delay: "5 seconds", backoff: "constant" },
+              timeout: "20 seconds",
+            },
+            async () => prepareNewsletterReply(getDb(this.env.DB), messageRowId)
+          );
+          if (plan.send) {
+            result = {
+              ...result,
+              replyKind: "newsletter-forward-ack",
+              replyParams: {
+                ...(result.replyParams ?? {}),
+                newsletterPromoterName: plan.promoterName,
+                newsletterLines: plan.lines,
+                newsletterNotAdded: plan.notAdded,
+                newsletterNoDatedEvents: plan.noDatedEvents,
+              },
+            };
+          } else {
+            await logError(this.env.DB, {
+              level: "info",
+              source: SOURCE,
+              message: `newsletter reply withheld: ${plan.reason} (OPE-1264)`,
+              sessionId,
+              context: { messageRowId, reason: plan.reason },
+            });
+          }
+        } catch (err) {
+          await logError(this.env.DB, {
+            source: SOURCE,
+            message: "newsletter/reply-plan failed; no reply sent (OPE-1264)",
+            sessionId,
+            error: err,
+            context: { messageRowId },
+          });
         }
       }
     }
