@@ -310,17 +310,33 @@ export interface ReplyResolveOutcome {
 }
 
 /**
+ * OPE-1263 — the reply threads to a hold, but names no fair we can match. The
+ * photos stay held; the caller tells the sender so (`photo-intake-reply-unmatched`).
+ */
+export interface ReplyUnmatchedOutcome {
+  unmatched: true;
+  /** Held parents the reply threaded to. */
+  parentCount: number;
+  /** Photos still held across those parents and their same-burst siblings. */
+  heldPhotoCount: number;
+}
+
+/**
  * Defect 2 — resolve held photos from a threaded reply that names the fair.
  * Returns null (→ fall through to normal correction handling) when this isn't a
- * held-photo reply: not trusted+authenticated, not threaded to a held parent, or
- * the named fair doesn't resolve.
+ * held-photo reply: not trusted+authenticated, or not threaded to a held parent.
+ *
+ * OPE-1263 — when it IS a held-photo reply but the named fair doesn't resolve,
+ * returns `{ unmatched: true, … }` instead of null. Before, that case fell
+ * through to `correction-ack`, which OPE-1240 withholds as a reply to our own
+ * ack, so the sender who did what the hold notice asked heard nothing.
  */
 export async function resolveHeldPhotosFromReply(
   env: GeneralPhotoEnv,
   db: Db,
   ctx: HandlerCtx,
   row: InboundEmail
-): Promise<ReplyResolveOutcome | null> {
+): Promise<ReplyResolveOutcome | ReplyUnmatchedOutcome | null> {
   // Writes downstream (event_photos) — trusted + authenticated only, same gate
   // as the auto-write eligibility on the main intake path.
   if (ctx.emailAuth !== "pass" || ctx.senderTrust !== "trusted") return null;
@@ -330,7 +346,15 @@ export async function resolveHeldPhotosFromReply(
   if (parents.length === 0) return null;
 
   const event = await resolveTargetEventFromReply(db, row.subject, row.bodyTextExcerpt);
-  if (!event) return null;
+  if (!event) {
+    // Read-only: count what is still held so the reply's "N photos" is a fact.
+    const burst = [...parents, ...(await findSiblingHolds(db, parents, row.fromAddress))];
+    const heldPhotoCount = burst.reduce(
+      (n, p) => n + generalPhotosFromRefs(p.attachmentRefs).length,
+      0
+    );
+    return { unmatched: true, parentCount: parents.length, heldPhotoCount };
+  }
 
   // Only once the reply is known to thread to a hold AND name a real fair: a
   // sibling is never a reason to act, just more of what the reply answered.

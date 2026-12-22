@@ -164,6 +164,8 @@ export type ReplyKind =
   // without re-sending. Sent by the correction handler, not the photo-intake
   // one, because the reply lands as intent=correction.
   | "photo-intake-resolved"
+  // OPE-1263 — a reply to a hold notice that names no fair we can match.
+  | "photo-intake-reply-unmatched"
   // OPE-325 — the image was a POSTER announcing an event, not a photo from
   // one. Asking "which fair?" about a flyer for a fair that doesn't exist yet
   // is unanswerable (the Maynard case), so this reply reports what the poster

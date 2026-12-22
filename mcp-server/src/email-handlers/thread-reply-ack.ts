@@ -159,16 +159,18 @@ export function isOwnAutomaticReply(source: string | null | undefined): boolean 
  *    "reply with the fair's name"; this reports that the photos were attached
  *    (OPE-254). Withholding it would leave the sender not knowing it worked.
  *
- * ⚠️ OPE-1263 HOOK — the unmatched-photo-hold reply (proposed kind
- * `photo-intake-reply-unmatched`, copy awaiting John) belongs HERE when it is
- * built. Until then an unmatched reply falls through to `correction-ack`, which
- * this rule withholds: the sender hears nothing, and the correction lane's
- * `admin_actions` row + support obligation still reach a human.
+ *  - `photo-intake-reply-unmatched` (OPE-1263, copy approved 2026-12-22) — the
+ *    sender answered the hold notice but named no fair we can match; this says
+ *    so and that the photos are still held. Before it, the reply fell through
+ *    to `correction-ack`, which this rule withholds, so the sender heard nothing.
  *
  * Keep this list to replies that carry the outcome the parent requested. A
  * generic ack or a submit-pipeline verdict is not one (John, 2026-09-30).
  */
-export const ANSWERS_TO_OWN_AUTOMATIC_REPLY: readonly ReplyKind[] = ["photo-intake-resolved"];
+export const ANSWERS_TO_OWN_AUTOMATIC_REPLY: readonly ReplyKind[] = [
+  "photo-intake-resolved",
+  "photo-intake-reply-unmatched",
+];
 
 /**
  * True when the message replies to one of our automatic replies and to nothing

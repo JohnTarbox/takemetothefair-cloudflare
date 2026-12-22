@@ -263,6 +263,9 @@ export const TEMPLATE_ASSERTIONS: Record<string, TemplateAssertion[]> = {
   "photo-intake-held": [photoCountClaim()],
   "photo-intake-unresolved": [photoCountClaim()],
   "photo-intake-resolved": [photoCountClaim()],
+  // OPE-1263 — "your N photos are still held". "Still held" is true by
+  // construction: this kind is chosen only when the resolver matched no fair.
+  "photo-intake-reply-unmatched": [photoCountClaim()],
   "photo-intake-poster": [photoCountClaim()],
 
   // ── Correction outcomes ─────────────────────────────────────────────────

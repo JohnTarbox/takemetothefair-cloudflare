@@ -55,6 +55,7 @@ import { eq, isNotNull } from "drizzle-orm";
 import { combinedSimilarity, isListingQuestion } from "@takemetothefair/utils";
 import type { HandlerFn, HandlerResult } from "./types.js";
 import { resolveHeldPhotosFromReply } from "../photo/resolve-held-photos.js";
+import { senderAuthoredText } from "./sender-authored-text.js";
 import { openObligationIfOwed } from "./open-obligation.js";
 
 const SOURCE = "mcp:email-handler:correction";
@@ -83,7 +84,12 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
   // held `photo-intake-unresolved` batch AND names a resolvable fair, resolve
   // + attach those photos and reply with the outcome — no re-send needed.
   // Returns null for everything else (normal corrections fall through).
-  const photo = await resolveHeldPhotosFromReply(env, db, ctx, row);
+  const photoReply = await resolveHeldPhotosFromReply(env, db, ctx, row);
+  // OPE-1263 — threaded to a hold but named no fair we can match. Remembered
+  // here and answered at the end, AFTER the normal correction row and support
+  // obligation are written, so a human still sees it exactly as before.
+  const unmatchedHold = photoReply && "unmatched" in photoReply ? photoReply : null;
+  const photo = photoReply && !("unmatched" in photoReply) ? photoReply : null;
   if (photo) {
     return {
       replyKind: "photo-intake-resolved",
@@ -260,6 +266,26 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
   // This covers `claim_request` too — it rides this handler by design.
   const obligationRef = await openObligationIfOwed(env, db, row, SOURCE);
 
+  if (unmatchedHold) {
+    // OPE-1263 — copy approved by John 2026-12-22 ("All three"). This reply is
+    // the answer the hold notice asked for, so it is exempt from the OPE-1240
+    // reply-to-own-ack rule (ANSWERS_TO_OWN_AUTOMATIC_REPLY). It skips the 7-day
+    // admin pause for the same reason `photo-intake-resolved` does: what we tell
+    // the sender is a fact now (nothing matched, photos still held), and the
+    // correction row + obligation above already put it in front of a person.
+    return {
+      replyKind: "photo-intake-reply-unmatched",
+      replyParams: {
+        subject: row.subject ?? "",
+        photoCount: unmatchedHold.heldPhotoCount,
+        replyFirstLine: firstLineOf(senderAuthoredText(row.bodyTextExcerpt) || row.subject || ""),
+      },
+      status: "replied",
+      skipAdminDecision: true,
+      crossingDestinationRef: obligationRef,
+    };
+  }
+
   return {
     // OPE-1134 — a claim_request rides this handler but is not a correction.
     replyKind: row.classifiedIntent === "claim_request" ? "claim-request-ack" : "correction-ack",
@@ -268,6 +294,19 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
     crossingDestinationRef: obligationRef,
   };
 };
+
+/**
+ * OPE-1263 — "the first line of what you wrote, up to 80 characters", for the
+ * unmatched-hold reply. Exported for unit tests.
+ */
+export function firstLineOf(text: string, max = 80): string {
+  const line =
+    text
+      .split("\n")
+      .find((l) => l.trim().length > 0)
+      ?.trim() ?? "";
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
 
 /** Pull the first `meetmeatthefair.com/events/<slug>` slug from text,
  *  or null if none found. Exported for unit tests. */
