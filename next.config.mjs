@@ -9,9 +9,7 @@ const nextConfig = {
   // Lint job already gates on both (`npm run lint`, `typecheck:all`), and Next's in-build type-check worker has no heap flag and
   // OOMs at its 4 GB default on this codebase. Every other build — the deploy's
   // OpenNext build and local `npm run build` — still runs both.
-  ...(process.env.E2E_BUILD === "1"
-    ? { typescript: { ignoreBuildErrors: true } }
-    : {}),
+  ...(process.env.E2E_BUILD === "1" ? { typescript: { ignoreBuildErrors: true } } : {}),
   // MIG1 (2026-06-11) — force metadata to render BLOCKING, in the <head>, for
   // every client.
   //
@@ -69,7 +67,7 @@ const nextConfig = {
       ["core", "charts", "components", "features", "renderers"].map((sub) => [
         `echarts/${sub}`,
         { browser: `./node_modules/echarts/${sub}.js`, default: "./src/lib/empty-module.ts" },
-      ]),
+      ])
     ),
   },
   images: {
@@ -101,8 +99,26 @@ const nextConfig = {
     loader: "custom",
     loaderFile: "./src/lib/image-loader.ts",
     remotePatterns: [
-      { protocol: "https", hostname: "cdn.meetmeatthefair.com" },
-      { protocol: "https", hostname: "meetmeatthefair.com" },
+      // OPE-409 — `/_next/image` still answers even though no <Image> uses it
+      // (the custom loader does), and with no IMAGES binding OpenNext returns
+      // the ORIGINAL file. A bare cdn host therefore served every
+      // `inbound-attachments/` upload, GPS included: the Worker's own fetch is
+      // not subject to the WAF rule that blocks that prefix. So list the
+      // PUBLISHED prefixes; a new private prefix stays private by default.
+      ...["events", "vendors", "venues", "promoters"].map((prefix) => ({
+        protocol: "https",
+        hostname: "cdn.meetmeatthefair.com",
+        pathname: `/${prefix}/**`,
+        search: "",
+      })),
+      // Static files only. `/**` would let this endpoint fetch
+      // `/cdn-cgi/image/…/<cdn url>` or itself, reopening the same hole.
+      ...["/og-default.png", "/images/**", "/icons/**"].map((pathname) => ({
+        protocol: "https",
+        hostname: "meetmeatthefair.com",
+        pathname,
+        search: "",
+      })),
       { protocol: "https", hostname: "lh3.googleusercontent.com" },
       { protocol: "https", hostname: "graph.facebook.com" },
     ],
