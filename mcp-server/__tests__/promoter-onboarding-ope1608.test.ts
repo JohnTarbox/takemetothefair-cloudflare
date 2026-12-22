@@ -207,7 +207,21 @@ describe("OPE-1608 — the draft waits for enrichment", () => {
     });
     expect(bodyText).toContain("Wings & Wheels, July 10, 2027 to July 11, 2027");
     expect(bodyText).toContain("/events/wings-and-wheels");
-    expect(bodyText).toContain("applied directly");
+    expect(bodyText).toContain(
+      "updates you send us from it fill in missing details right away. Changes to dates, the event name or the venue get a quick check by us first."
+    );
+    expect(bodyText).not.toContain("applied directly");
+  });
+
+  it("an unvalidated sender gets no own-address sentence (John 2026-12-22: only where true)", () => {
+    const { bodyText } = composeOnboardingDraft({
+      subject: "x",
+      firstName: null,
+      orgName: "OHTM",
+      validated: false,
+      events: [],
+    });
+    expect(bodyText).not.toContain("own address");
   });
 
   it("a failed pass retries, then times out and still drafts", async () => {
