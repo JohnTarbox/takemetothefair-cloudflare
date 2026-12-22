@@ -33,6 +33,7 @@ const VALID_INTENTS = new Set([
   "claim_request",
   "vendor_inquiry",
   "promoter_onboarding",
+  "event_question",
   "support",
   "press",
   "unsubscribe",
