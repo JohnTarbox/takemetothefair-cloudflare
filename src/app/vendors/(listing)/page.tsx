@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { isD1PlatformFault } from "@/lib/db/degraded";
 import { DegradedPanel } from "@/components/layout/degraded-panel";
 import Link from "next/link";
+import { Suspense, cache } from "react";
+import { VendorsResultsSkeleton } from "./results-skeleton";
 import { Search, X, Heart, Calendar } from "lucide-react";
 import { getCloudflareDb, getCloudflareRateLimitKv } from "@/lib/cloudflare";
 import { kvReadThrough } from "@/lib/kv-read-through";
@@ -251,43 +253,50 @@ async function getFeaturedVendorsOnce(): Promise<FeaturedVendor[]> {
 
 export const dynamic = "force-dynamic";
 
+/**
+ * OPE-1296 (decision 2, John) — the page shell (title, intro, newsletter)
+ * renders at once; only the results wait on D1, behind their own Suspense
+ * boundary. This replaces the route-level `loading.tsx`, which blanked the
+ * whole page — header included — until every query had finished.
+ *
+ * `loadVendorsPage` is wrapped in React `cache()` so the header's vendor count
+ * and the results share ONE set of queries per request (same `params` object).
+ */
+const loadVendorsPage = cache(async (params: SearchParams) => {
+  const session = await auth();
+  const isLoggedIn = !!session?.user?.id;
+  const favoriteUserId = isLoggedIn && params.favorites === "true" ? session.user.id : undefined;
+  const currentPage = Math.max(1, parseInt(params.page ?? "1", 10) || 1);
+  const [listing, vendorTypes, featuredVendors] = await Promise.all([
+    getVendors(params, currentPage, favoriteUserId),
+    getVendorTypes(),
+    getFeaturedVendors(params.type),
+  ]);
+  return { isLoggedIn, currentPage, listing, vendorTypes, featuredVendors };
+});
+
+/** The "(13,788 vendors)" suffix. Silent on failure — the results report it. */
+async function VendorCount({ params }: { params: SearchParams }) {
+  let totalCount: number;
+  try {
+    totalCount = (await loadVendorsPage(params)).listing.totalCount;
+  } catch {
+    return null;
+  }
+  if (totalCount <= 0) return null;
+  return (
+    <span className="ml-1 text-muted-foreground">
+      ({totalCount.toLocaleString()} {totalCount === 1 ? "vendor" : "vendors"})
+    </span>
+  );
+}
+
 export default async function VendorsPage({
   searchParams,
 }: {
   searchParams: Promise<SearchParams>;
 }) {
   const params = await searchParams;
-  const session = await auth();
-  const isLoggedIn = !!session?.user?.id;
-
-  const favoriteUserId = isLoggedIn && params.favorites === "true" ? session.user.id : undefined;
-  const currentPage = Math.max(1, parseInt(params.page ?? "1", 10) || 1);
-
-  let loaded: [
-    Awaited<ReturnType<typeof getVendors>>,
-    Awaited<ReturnType<typeof getVendorTypes>>,
-    Awaited<ReturnType<typeof getFeaturedVendors>>,
-  ];
-  try {
-    loaded = await Promise.all([
-      getVendors(params, currentPage, favoriteUserId),
-      getVendorTypes(),
-      getFeaturedVendors(params.type),
-    ]);
-  } catch (e) {
-    // OPE-790 rework (John, 10-04) — an honest degraded panel, not the error
-    // boundary, when a D1 platform blip survives the retry. Our own query
-    // defects still throw.
-    if (isD1PlatformFault(e)) return <DegradedPanel what="vendors" retryHref="/vendors" />;
-    throw e;
-  }
-  const [{ vendors: pageVendors, totalCount }, vendorTypes, featuredVendors] = loaded;
-
-  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
-
-  const hasFilters = params.type || params.q || params.favorites || params.hasEvents;
-  const showingFavorites = params.favorites === "true";
-  const showingWithEvents = params.hasEvents === "true";
 
   return (
     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-8">
@@ -297,6 +306,65 @@ export default async function VendorsPage({
           { name: "Vendors", url: "https://meetmeatthefair.com/vendors" },
         ]}
       />
+      <div className="mb-8">
+        <h1 className="text-3xl font-bold text-foreground">Vendor Directory</h1>
+        <p className="mt-2 text-muted-foreground">
+          Meet the artisans, food vendors, and businesses at our events
+          <Suspense fallback={null}>
+            <VendorCount params={params} />
+          </Suspense>
+        </p>
+        {/* OPE-40 — crawlable path to every vendor (A–Z / by state), so detail
+            pages are reachable without deep ?page=N pagination. */}
+        <p className="mt-3">
+          <Link href="/vendors/browse" className="font-medium text-navy hover:underline">
+            Browse all vendors A–Z or by state →
+          </Link>
+        </p>
+      </div>
+
+      {/* OPE-1209 — the vendor newsletter, primary on the vendor directory.
+          Before this the only signup here was the footer's attendee form, so
+          an exhibitor who subscribed from this page joined the weekend list.
+          The footer's form stays, labelled with its own name. */}
+      <NewsletterSignupBlock source="vendors-directory" audience="vendor" />
+
+      {/* Keyed on the query so a filter change shows the skeleton again
+          instead of leaving the previous results on screen. */}
+      <Suspense key={JSON.stringify(params)} fallback={<VendorsResultsSkeleton />}>
+        <VendorsResults params={params} />
+      </Suspense>
+    </div>
+  );
+}
+
+async function VendorsResults({ params }: { params: SearchParams }) {
+  let loaded: Awaited<ReturnType<typeof loadVendorsPage>>;
+  try {
+    loaded = await loadVendorsPage(params);
+  } catch (e) {
+    // OPE-790 rework (John, 10-04) — an honest degraded panel, not the error
+    // boundary, when a D1 platform blip survives the retry. Our own query
+    // defects still throw.
+    if (isD1PlatformFault(e)) return <DegradedPanel what="vendors" retryHref="/vendors" />;
+    throw e;
+  }
+  const {
+    isLoggedIn,
+    currentPage,
+    listing: { vendors: pageVendors, totalCount },
+    vendorTypes,
+    featuredVendors,
+  } = loaded;
+
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
+
+  const hasFilters = params.type || params.q || params.favorites || params.hasEvents;
+  const showingFavorites = params.favorites === "true";
+  const showingWithEvents = params.hasEvents === "true";
+
+  return (
+    <>
       <ItemListSchema
         name="Fair & Festival Vendors"
         description="Artisans, food vendors, and businesses at fairs and festivals"
@@ -319,31 +387,6 @@ export default async function VendorsPage({
           name: v.displayName ?? v.businessName,
         }))}
       />
-      <div className="mb-8">
-        <h1 className="text-3xl font-bold text-foreground">Vendor Directory</h1>
-        <p className="mt-2 text-muted-foreground">
-          Meet the artisans, food vendors, and businesses at our events
-          {totalCount > 0 && (
-            <span className="ml-1 text-muted-foreground">
-              ({totalCount.toLocaleString()} {totalCount === 1 ? "vendor" : "vendors"})
-            </span>
-          )}
-        </p>
-        {/* OPE-40 — crawlable path to every vendor (A–Z / by state), so detail
-            pages are reachable without deep ?page=N pagination. */}
-        <p className="mt-3">
-          <Link href="/vendors/browse" className="font-medium text-navy hover:underline">
-            Browse all vendors A–Z or by state →
-          </Link>
-        </p>
-      </div>
-
-      {/* OPE-1209 — the vendor newsletter, primary on the vendor directory.
-          Before this the only signup here was the footer's attendee form, so
-          an exhibitor who subscribed from this page joined the weekend list.
-          The footer's form stays, labelled with its own name. */}
-      <NewsletterSignupBlock source="vendors-directory" audience="vendor" />
-
       <FeaturedVendorsSection vendors={featuredVendors} />
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
@@ -491,6 +534,6 @@ export default async function VendorsPage({
           />
         </main>
       </div>
-    </div>
+    </>
   );
 }
