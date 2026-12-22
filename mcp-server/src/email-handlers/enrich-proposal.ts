@@ -528,6 +528,7 @@ export async function stageEnrichOnMatch(
     applied: string[];
     overwritten?: string[];
     errors?: Record<string, string>;
+    held?: Record<string, string>;
   } | null = null;
   const eligible = Object.keys(disposition.proposals).filter((f) => AUTO_APPLY_FIELDS.has(f));
   // OPE-1529 — one timestamp for this match's audit rows. The applied row is
@@ -614,6 +615,7 @@ export async function stageEnrichOnMatch(
           applied: r.applied.map((a) => a.field),
           ...(overwritten.length ? { overwritten } : {}),
           ...(Object.keys(r.errors).length ? { errors: r.errors } : {}),
+          ...(Object.keys(r.held).length ? { held: r.held } : {}),
         };
       }
     }

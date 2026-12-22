@@ -39,7 +39,12 @@ import {
   stageEnrichOnMatch,
   ENRICH_PROPOSED_ACTION,
 } from "../src/email-handlers/enrich-proposal.js";
-import { ENRICH_APPLIED_ACTION } from "../src/email-handlers/enrich-auto-apply.js";
+import {
+  CUT_OFF_REASON,
+  ENRICH_APPLIED_ACTION,
+  endsOnSentenceBoundary,
+  AUTO_APPLY_FIELDS,
+} from "../src/email-handlers/enrich-auto-apply.js";
 import { chooseTrustedVenueDateReply } from "../src/email-handlers/trusted-no-url-reply.js";
 import { registerInboundReadTools } from "../src/tools/admin-inbound-read.js";
 
@@ -168,8 +173,10 @@ describe("OPE-1660 — a3e8acb9 as prod has it (sender has no trust row)", () =>
       reason: "not trusted, not a validated contact, not the promoter's domain",
       applied: [],
     });
+    // John 2026-12-22 (check b): vendor_fee_notes is never eligible.
+    expect(payload.autoApply.eligible).not.toContain("vendor_fee_notes");
     expect(payload.autoApply.eligible).toEqual(
-      expect.arrayContaining(["indoor_outdoor", "vendor_fee_notes", "parking_notes"])
+      expect.arrayContaining(["indoor_outdoor", "parking_notes"])
     );
   });
 
@@ -238,6 +245,21 @@ describe("OPE-1660 — a3e8acb9 once the sender IS trusted", () => {
     expect(p.fields.map((f: { field: string }) => f.field)).toContain("indoor_outdoor");
   });
 
+  it("John 2026-12-22: ONLY indoor_outdoor applies — the cut-off parking text and the wrong-edition fee note stay staged, with the reason on the row", async () => {
+    const r = await stage();
+    expect((r as { applied: string[] }).applied).toEqual(["indoor_outdoor"]);
+    const ev = db.select().from(events).where(eq(events.id, EVENT)).get()!;
+    expect(ev.parkingNotes ?? null).toBeNull();
+    expect(ev.vendorFeeNotes ?? null).toBeNull();
+    const [staged] = actions(ENRICH_PROPOSED_ACTION);
+    const payload = JSON.parse(staged.payloadJson!);
+    expect(Object.keys(payload.proposals)).toEqual(
+      expect.arrayContaining(["parking_notes", "vendor_fee_notes"])
+    );
+    expect(payload.autoApply.held).toEqual({ parking_notes: CUT_OFF_REASON });
+    expect(payload.autoApply.eligible).not.toContain("vendor_fee_notes");
+  });
+
   it("get_inbound_email lists the WRITE, not only the staged row", async () => {
     await stage();
     const out = await getInboundEmail();
@@ -263,5 +285,30 @@ describe("OPE-1660 — a3e8acb9 once the sender IS trusted", () => {
       staged: true,
     });
     expect(choice?.replyKind).toBe("trusted-listing-match");
+  });
+});
+
+describe("OPE-1506 safety checks (John 2026-12-22)", () => {
+  it("(a) a visitor note must end on a sentence boundary with balanced brackets", () => {
+    for (const ok of [
+      "There is a ramp at the back of the building.",
+      "Customers may park in the Grange lot!",
+      'Parking is free ("lot B").',
+      "Use the side door (by the kitchen).",
+    ])
+      expect(endsOnSentenceBoundary(ok), ok).toBe(true);
+    for (const cut of [
+      "please move your vehicle out of the way (to the other parking lot, to the",
+      "Free parking in the Grange lot",
+      "Parking is behind the hall (lot B.",
+      "Is there parking?" + " (",
+    ])
+      expect(endsOnSentenceBoundary(cut), cut).toBe(false);
+  });
+
+  it("(b) vendor_fee_notes is never auto-applied, while the fee amounts still are", () => {
+    expect(AUTO_APPLY_FIELDS.has("vendor_fee_notes")).toBe(false);
+    expect(AUTO_APPLY_FIELDS.has("vendor_fee_min_cents")).toBe(true);
+    expect(AUTO_APPLY_FIELDS.has("parking_notes")).toBe(true);
   });
 });

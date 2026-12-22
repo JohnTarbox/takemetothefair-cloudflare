@@ -99,12 +99,44 @@ const VISITOR_NOTE_COLUMNS = {
   accessibility_notes: "accessibilityNotes",
 } as const;
 
-export const AUTO_APPLY_FIELDS: ReadonlySet<string> = new Set([
-  ...Object.keys(SCALAR_COLUMNS),
-  ...Object.keys(VISITOR_NOTE_COLUMNS),
-  "pet_friendly",
-  "event_days.hours",
-]);
+/**
+ * John, 2026-12-22 (OPE-1506 / OPE-1660, safety check b): `vendor_fee_notes` is
+ * never auto-applied, for any sender. On 11-16 and 11-17 the extracted note came
+ * from text about a DIFFERENT edition's applications ("Discounts available for
+ * early applications", in a paragraph about next year's shows). It stays staged
+ * for a human. The fee amounts (`vendor_fee_min/max_cents`) still apply.
+ */
+export const NEVER_AUTO_APPLY: ReadonlySet<string> = new Set(["vendor_fee_notes"]);
+
+export const AUTO_APPLY_FIELDS: ReadonlySet<string> = new Set(
+  [
+    ...Object.keys(SCALAR_COLUMNS),
+    ...Object.keys(VISITOR_NOTE_COLUMNS),
+    "pet_friendly",
+    "event_days.hours",
+  ].filter((f) => !NEVER_AUTO_APPLY.has(f))
+);
+
+/**
+ * John, 2026-12-22 (safety check a): parking / accessibility text cut off
+ * mid-sentence is never auto-applied. The visitor-facts splitter breaks on
+ * newlines, so a hard-wrapped email line arrives as a "sentence" that stops
+ * mid-clause — the specimen was "please move your vehicle out of the way (to
+ * the other parking lot, to the". A value applies only if it ENDS on . ! or ?
+ * (closing quotes/brackets after it are fine) and its brackets balance.
+ * Anything else stays staged. Deliberately strict: a terse unpunctuated bullet
+ * ("Free parking in the Grange lot") is staged too — a human approves it in
+ * one click, while a fragment on a public page is wrong until someone notices.
+ */
+export function endsOnSentenceBoundary(text: string): boolean {
+  const t = text.trim();
+  if (!/[.!?]["'\u201d\u2019)\]]*$/.test(t)) return false;
+  const opens = (t.match(/[([]/g) ?? []).length;
+  const closes = (t.match(/[)\]]/g) ?? []).length;
+  return opens === closes;
+}
+
+export const CUT_OFF_REASON = "cut off mid-sentence; staged for review (John 2026-12-22)";
 
 /** The amendment's overwrite set: every auto-apply field except hours. */
 export const OVERWRITE_FIELDS: ReadonlySet<string> = new Set(
@@ -393,6 +425,8 @@ export async function applyEmptyFields(
   notApplied: Record<string, unknown>;
   notOverwritten: Record<string, unknown>;
   errors: Record<string, string>;
+  /** Fields a safety check held back (staged, not written), with the reason. */
+  held: Record<string, string>;
 }> {
   const applied: AppliedField[] = [];
   const notApplied: Record<string, unknown> = {};
@@ -404,6 +438,7 @@ export async function applyEmptyFields(
   const now = new Date();
 
   const errors: Record<string, string> = {};
+  const held: Record<string, string> = {};
   const run = async (field: string, raw: unknown, overwrite: boolean) => {
     const miss = overwrite ? notOverwritten : notApplied;
     try {
@@ -418,7 +453,7 @@ export async function applyEmptyFields(
   };
   for (const [field, raw] of Object.entries(args.proposals)) await run(field, raw, false);
   for (const [field, raw] of Object.entries(args.overwrites ?? {})) await run(field, raw, true);
-  return { applied, notApplied, notOverwritten, errors };
+  return { applied, notApplied, notOverwritten, errors, held };
 
   /**
    * The guard for one events column: empty for a fill; for an overwrite, the
@@ -553,6 +588,11 @@ export async function applyEmptyFields(
       const fact = raw as { value: string; excerpt: string };
       if (!fact?.value || !fact.excerpt || fact.value.length > VISITOR_NOTE_MAX) {
         miss[field] = raw;
+        return;
+      }
+      if (!endsOnSentenceBoundary(fact.value)) {
+        miss[field] = raw;
+        held[field] = CUT_OFF_REASON;
         return;
       }
       const colKey = VISITOR_NOTE_COLUMNS[field as keyof typeof VISITOR_NOTE_COLUMNS];
