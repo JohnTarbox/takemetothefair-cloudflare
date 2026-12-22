@@ -50,7 +50,12 @@ import { inArray, isNull, and, gt, ne, sql } from "drizzle-orm";
 import { logError } from "@/lib/logger";
 import { geocodeVenueRow } from "@/lib/venues/geocode-one";
 import { fillVenueGoogleAmenities } from "@/lib/venues/google-amenity-fill";
-import { PARKED, isSweepRefusal, recordSweepRefusal } from "@/lib/venues/geocode-sweep-park";
+import {
+  PARKED,
+  SWEEPABLE_MISSING,
+  isSweepRefusal,
+  recordSweepRefusal,
+} from "@/lib/venues/geocode-sweep-park";
 import {
   nextCursor,
   type GeocodeOutcome,
@@ -161,11 +166,11 @@ export const POST = withInternalKey(
         .from(venues)
         .where(
           and(
-            isNull(venues.latitude),
-            ne(venues.status, "FORMER"),
-            isNull(venues.longitude),
-            // OPE-408 rework — skip parked venues (see GEOCODE_PARK_AFTER).
-            sql`NOT ${PARKED}`,
+            // OPE-1741 — the SAME fragment `venues_missing_coords` counts and
+            // the `venue-geocode-outcome` probe watches, so the queue, the probe
+            // and the selector can never disagree about the work set. It skips
+            // FORMER and parked venues (OPE-408 rework, GEOCODE_PARK_AFTER).
+            SWEEPABLE_MISSING,
             body.after_id ? gt(venues.id, body.after_id) : undefined
           )
         )

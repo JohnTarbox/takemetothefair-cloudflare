@@ -44,6 +44,7 @@ import type { AnyColumn, SQL } from "drizzle-orm";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { classifyQueueDrain, type QueueFlow } from "@/lib/queue-freeze";
 import { loadQueueFreezeThresholds } from "@/lib/queue-freeze-thresholds";
+import { NEEDS_HAND_FIX, SWEEPABLE_MISSING } from "@/lib/venues/geocode-sweep-park";
 import { DUPLICATE_FLAGS_HREF, loadDuplicateFlagFlow } from "@/lib/duplicates/flag-queue";
 import type { Db } from "./shared";
 import type { QueueDrainCard } from "./types";
@@ -806,28 +807,41 @@ export async function unconfirmedAuthEmailFlow(
 }
 
 /**
- * OPE-408 — venues with no coordinates.
+ * OPE-1741 — `venues_missing_coords` was redefined to the sweep's own work set
+ * on this date. A snapshot from before it counted parked + FORMER venues too
+ * (63 on 2026-12-22), so a depth delta across the change would report ~60
+ * venues as "geocoded" that nobody touched. Only snapshots on or after this date
+ * feed the outflow delta; until one exists the row says "pending snapshot
+ * history", exactly as it did when the queue was new.
+ */
+export const VENUES_MISSING_COORDS_REDEFINED_ON = "2026-12-23";
+
+/**
+ * OPE-408 — venues with no coordinates THAT THE NIGHTLY SWEEP CAN STILL PIN.
  *
  * `venues_geocode` shipped (OPE-207) "for batch backfill AND every future new
  * venue"; only the backfill half was wired, so pins appeared only when a human
  * remembered. Missing-coords went 0% (Jan–Apr) -> 52% (Aug), and that curve is
  * not decaying data quality — it is TIME SINCE THE LAST MANUAL SWEEP.
  *
- * The failure was not that geocoding broke. It was that nobody could see it
- * drifting, which is why this belongs in the inventory rather than in a
- * one-off report: a venue with no pin silently breaks photo matching,
- * distance/near-me and every map surface.
+ * OPE-1741 (John, 2026-12-22, option A) — this row now counts ONLY the sweep's
+ * work set (`SWEEPABLE_MISSING`: not parked, not FORMER). Before, it counted
+ * every unpinned venue, and 62 of its 63 were parked or FORMER: rows the sweep
+ * is designed never to retry. So the queue could not move, its frozen RED was
+ * accurate for 185 days, and the RED said nothing a person could act on. Those
+ * venues are now `venues_geocode_parked`, below.
  *
  * `oldestOpenAgeHours` is the load-bearing column. Depth alone cannot separate
  * "25 venues created today, sweep runs at 08:30" from "25 venues that have sat
  * unpinned since May" — the first is healthy, the second is the drift.
  *
  * Outflow is a snapshot delta: geocoding fills columns in place and stamps no
- * "geocoded_at", so there is no timestamp to count. Null until history exists.
+ * "geocoded_at", so there is no timestamp to count. Null until history exists
+ * (from VENUES_MISSING_COORDS_REDEFINED_ON).
  */
-async function venuesMissingCoordsFlow(db: Db, now: Date): Promise<QueueDrainRow> {
+export async function venuesMissingCoordsFlow(db: Db, now: Date): Promise<QueueDrainRow> {
   const d = (days: number) => new Date(now.getTime() - days * DAY_MS);
-  const missing = and(isNull(venues.latitude), isNull(venues.longitude));
+  const missing = SWEEPABLE_MISSING;
   const [depth, inflow1d, inflow7d, inflow14d, oldest] = await Promise.all([
     cnt(db, venues, missing),
     cnt(db, venues, and(missing, gte(venues.createdAt, d(1)))),
@@ -853,7 +867,8 @@ async function venuesMissingCoordsFlow(db: Db, now: Date): Promise<QueueDrainRow
     .where(
       and(
         eq(queueDrainSnapshots.queueName, "venues_missing_coords"),
-        lt(queueDrainSnapshots.snapshotDate, utcDate(now))
+        lt(queueDrainSnapshots.snapshotDate, utcDate(now)),
+        gte(queueDrainSnapshots.snapshotDate, VENUES_MISSING_COORDS_REDEFINED_ON)
       )
     )
     .orderBy(sql`${queueDrainSnapshots.snapshotDate} desc`)
@@ -868,7 +883,7 @@ async function venuesMissingCoordsFlow(db: Db, now: Date): Promise<QueueDrainRow
 
   return {
     queueName: "venues_missing_coords",
-    label: "Venues missing coordinates",
+    label: "Venues missing coordinates (the nightly sweep can still pin these)",
     href: QUEUE_DRAIN_HREF,
     depth,
     inflow7d,
@@ -881,6 +896,46 @@ async function venuesMissingCoordsFlow(db: Db, now: Date): Promise<QueueDrainRow
     drainRatio7d: ratio(sumStored(6), inflow7d),
     // OPE-1556 — null only until snapshot history exists; declared, not silent.
     flowExclusion: sumStored(6) === null ? "pending snapshot history" : undefined,
+  };
+}
+
+/**
+ * OPE-1741 — venues with no pin that only a PERSON can fix: parked by the
+ * geocoder (refused twice; an address edit un-parks them and they move back to
+ * `venues_missing_coords` on their own) or FORMER (never geocoded, OPE-1180).
+ *
+ * Depth and age only, for human address review (see OPE-1351). Flows are
+ * excluded on purpose, so the frozen-queue alarm skips this row by design: no
+ * automated writer can drain it, and a RED nobody but a person can clear is the
+ * 185-day alarm this split exists to retire.
+ */
+export async function venuesGeocodeParkedFlow(db: Db, now: Date): Promise<QueueDrainRow> {
+  const [depth, oldest] = await Promise.all([
+    cnt(db, venues, NEEDS_HAND_FIX),
+    db
+      .select({ oldest: sql<number | null>`min(${venues.createdAt})` })
+      .from(venues)
+      .where(NEEDS_HAND_FIX),
+  ]);
+  const oldestSec = oldest[0]?.oldest ?? null;
+  const exclusion =
+    "only a person can move these (an address edit un-parks a venue; FORMER venues are pinned by hand), so there is no automated outflow to measure";
+  return {
+    queueName: "venues_geocode_parked",
+    label: "Venues needing a hand-fixed address or pin (parked by the geocoder, or FORMER)",
+    href: QUEUE_DRAIN_HREF,
+    depth,
+    inflow7d: 0,
+    outflow7d: null,
+    inflow14d: 0,
+    outflow14d: null,
+    oldestOpenAgeHours:
+      oldestSec != null ? (now.getTime() / 1000 - Number(oldestSec)) / 3600 : null,
+    inflow1d: 0,
+    outflow1d: null,
+    drainRatio7d: null,
+    unmeasured: { flows: exclusion },
+    flowExclusion: exclusion,
   };
 }
 
@@ -1018,6 +1073,8 @@ export async function gatherQueueFlows(db: Db, now: Date): Promise<QueueDrainRow
     // OPE-408 — coverage gap, not a work queue: rows nobody has to action, but
     // whose depth+age is the only visible signal that geocoding has drifted.
     venuesMissingCoordsFlow(db, now),
+    // OPE-1741 — the unpinned venues only a person can fix; depth only, no RED.
+    venuesGeocodeParkedFlow(db, now),
     // OPE-413 — the only queue in this list with members of the public waiting
     // on the other end. Reached 138 days unwatched.
     pendingSubmissionsFlow(db, now),

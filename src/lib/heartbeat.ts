@@ -77,6 +77,7 @@ import {
 import { oldestOwedRuleChangeFollowup } from "@takemetothefair/db-schema/feed-backtest";
 import { SITE_URL } from "@takemetothefair/constants";
 import { NEAR_DUPLICATE_SWEEP_ACTION } from "@/lib/duplicates/near-duplicate-sweep";
+import { SWEEPABLE_MISSING } from "@/lib/venues/geocode-sweep-park";
 import { FULL_SWEEP_TYPES } from "@/lib/duplicates/full-sweep-types";
 import {
   ENRICH_NOTHING_STAGED_ACTION,
@@ -2593,6 +2594,41 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
         adminActions.createdAt,
         eq(adminActions.action, "venue.geocode.sweep")
       ),
+  },
+  {
+    // OPE-1741 — the sweep's OUTCOME, beside the run probe above.
+    //
+    // `venue-geocode-sweep` proves the cron fired. It was green for 185 days
+    // while `venues_missing_coords` moved zero rows, because every unpinned
+    // venue was parked or FORMER and the sweep skipped them all, correctly.
+    // That probe stays: a dead cron must still page within 48h.
+    //
+    // This one watches the work set itself (`SWEEPABLE_MISSING`, the fragment
+    // the sweep selects with). A sweepable venue leaves it within two nights
+    // either way: pinned, or refused twice and parked. So a venue still in the
+    // set 7 days after it entered (created, or edited out of parking) means the
+    // sweep is not processing it: the cron is down, every lookup errors (errors
+    // never park), or the selection broke. Evidence = when the oldest such
+    // venue entered (`updated_at`, else `created_at`); an empty set is healthy
+    // now. Seeded ENABLED in drizzle/0455.
+    //
+    // Limit, stated: an unrelated edit to a stuck venue bumps `updated_at` and
+    // restarts its clock. Edits are rare next to a 7-day window.
+    name: "venue-geocode-outcome",
+    ownerOpe: "OPE-1741",
+    label: "Venue geocode sweep outcome (no sweepable venue left unpinned 7 days)",
+    priority: "P1",
+    expectedWindowHours: 7 * 24,
+    lastEvidenceAt: async (db) => {
+      const [r] = await db
+        .select({
+          since: sql<number | null>`min(coalesce(${venues.updatedAt}, ${venues.createdAt}))`,
+        })
+        .from(venues)
+        .where(SWEEPABLE_MISSING);
+      const since = r?.since != null ? new Date(Number(r.since) * 1000) : null;
+      return demandConditionalEvidence(since, null, new Date());
+    },
   },
   {
     // OPE-540 — the inbound pipeline's citation writer RAN.
