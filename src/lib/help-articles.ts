@@ -363,13 +363,32 @@ Find your organization on the [Promoters](/promoters) page, then use the claim l
 
 **Why claim?** Your events reach fairgoers across New England either way — but claiming means the dates, hours, and details come from you, not from whatever public sources we found. Corrections at the source beat corrections after the fact.`;
 
-const PROMOTER_LIST_EVENT = `Two paths:
+// OPE-1624 — copy approved by John 2026-12-22 ("Yes, publish it"), word for
+// word, from the 2026-11-16 draft. Every line was re-checked against what works
+// that day before publishing. Do not edit without a new approval.
+const PROMOTER_LIST_EVENT = `Listing on Meet Me at the Fair is free.
 
-**No account needed:** [Suggest an event](/suggest-event) — anyone can submit an event, and our team reviews it before it goes live. You can also email event details to us; our system reads and processes email submissions.
+Pick whichever is easiest for you.
 
-**With a promoter account:** create and manage listings from your dashboard, with an event wizard that walks you through dates, venue, categories, description, and images in one sitting.
+**Email us.** Send a link, a flyer or a schedule to [submit@meetmeatthefair.com](mailto:submit@meetmeatthefair.com). We'll enter it for you. One event or a whole season is fine.
 
-Every event is reviewed for completeness before publication. The more you provide — exact dates, venue, hours, ticket info, an image — the better your listing performs.`;
+**Use the form.** No account needed. [Suggest an event](/suggest-event). We review every listing before it goes live.
+
+**Manage your own events.** Claim your organization's page, then add and edit events yourself. [How to claim your organization](/help/claim-your-organization).
+
+**Already have a calendar on your website?** Tell us where it is. We check it every 6 hours and pick up new events as you post them.
+
+**Running a whole season of shows? Upload a spreadsheet.** Download our template from your promoter page.
+
+**Send events from your own system.** Your website or ticketing system can send events to us directly. [Read the developer guide](/help/promoters/api).
+
+**Write from your organization's email.** When you email us from your organization's own address, we can confirm it's really you. Updates you send that way fill in missing details right away. Changes to dates, the event name or the venue get a quick check by us first.
+
+**What helps most:** exact dates and hours, the address, admission, a link to your own page, and a photo. If you take vendors, tell us how to apply and the deadline.
+
+Questions? Write to [hello@meetmeatthefair.com](mailto:hello@meetmeatthefair.com).
+
+[Read more: why and how to list your event.](/blog/list-your-event-free-how-promoters-get-their-fairs-and-shows-on-meet-me-at-the-fair)`;
 
 const PROMOTER_MANAGE_APPLICATIONS = `Claimed promoters see applications to their events from the dashboard. Each application carries a status you control: mark vendors **Approved**, **Waitlisted**, **Confirmed**, or **Rejected**; vendors can mark themselves **Interested** or **Withdrawn**, and you can send **Invited** to vendors you want.
 
@@ -387,7 +406,6 @@ const PROMOTER_SYNDICATION = `Yes — and that's good for you. Meet Me at the Fa
 
 // OPE-1621 — the change ping. Code samples are 4-space indented (see the
 // header note); the PHP has no `${`, so it is safe inside this template literal.
-
 
 // --- For Venues (placeholder — no seed content yet) ------------------------
 
@@ -565,9 +583,9 @@ export const HELP_ARTICLES: HelpArticle[] = [
   },
   {
     slug: "list-an-event",
-    title: "How do I list an event?",
-    description:
-      "Two ways to get your event listed — suggest one, or manage them from a promoter account.",
+    // OPE-1624 — the approved heading.
+    title: "Ways to send us your events",
+    description: "Listing on Meet Me at the Fair is free. Pick whichever is easiest for you.",
     category: "For Promoters",
     audience: "For promoters",
     body: PROMOTER_LIST_EVENT,
