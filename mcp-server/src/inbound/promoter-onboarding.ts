@@ -265,7 +265,7 @@ export function composeOnboardingDraft(input: {
   );
   if (input.validated) {
     blocks.push(
-      "Since your note came from your organization's own address, updates you send us from it are applied directly."
+      "Since your note came from your organization's own address, updates you send us from it fill in missing details right away. Changes to dates, the event name or the venue get a quick check by us first."
     );
   }
   blocks.push("Do you have other events coming up that we should include?");
