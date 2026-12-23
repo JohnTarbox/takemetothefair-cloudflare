@@ -3650,6 +3650,26 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     lastEvidenceAt: (db) => maxTs(db, eventEditProposals, eventEditProposals.createdAt),
   },
   {
+    name: "source-dispositions",
+    ownerOpe: "OPE-1894",
+    label: "Per-source dispositions written for routed inbound submissions",
+    priority: "P1",
+    // ⚠️ 30 days is a PLACEHOLDER sized from one measurement: 48 submit
+    // routings in the 90 days to 2026-12-23 (37 fan-outs, 11 declines), so a
+    // normal gap is days, and a month of silence means the writer stopped.
+    // Every routed submission writes the record (it is written before any
+    // branch returns), so this reads the stamp column directly. Seeded live
+    // in drizzle/0465.
+    expectedWindowHours: 30 * 24,
+    lastEvidenceAt: (db) =>
+      maxTs(
+        db,
+        inboundEmails,
+        inboundEmails.sourceDispositionsAt,
+        isNotNull(inboundEmails.sourceDispositions)
+      ),
+  },
+  {
     // OPE-1834 — the occurred-sweep drafts next year's page (hidden PENDING,
     // ingestion_method auto_rollover) when an annual event ends. It produced
     // nothing for months because two gates refused every row, and nothing said

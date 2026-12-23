@@ -6119,6 +6119,16 @@ export const inboundEmails = sqliteTable(
      */
     attachmentOcr: text("attachment_ocr"),
     /**
+     * OPE-1894 — one disposition per source found in the email: every body URL
+     * (including those past the cap and the denylisted / AI-answer ones), the
+     * body pseudo-source, and every attachment. JSON array of
+     * `{ kind, ref, disposition }`; vocabulary in mcp-server/src/source-dispositions.ts.
+     * NULL = the submit routing never ran for this row (and every row before
+     * drizzle/0465). `source_dispositions_at` is when it was last written.
+     */
+    sourceDispositions: text("source_dispositions"),
+    sourceDispositionsAt: integer("source_dispositions_at", { mode: "timestamp" }),
+    /**
      * OPE-403 — how many of this email's photos actually reached `event_photos`.
      *
      * `resulting_event_id` answers "which fair did we decide these are from",

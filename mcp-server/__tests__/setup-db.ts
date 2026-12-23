@@ -1394,6 +1394,8 @@ const SCHEMA_SQL = `
     -- OPE-68 (2026-07-03) — drizzle/0146 poster/PDF attachment refs (JSON).
     attachment_refs TEXT,
     attachment_ocr TEXT,
+    source_dispositions TEXT,
+    source_dispositions_at INTEGER,
     attachment_skips TEXT,
     raw_size INTEGER,
     error TEXT,

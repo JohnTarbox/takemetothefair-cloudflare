@@ -44,6 +44,11 @@ import {
 import { ENRICH_APPLIED_ACTION } from "../email-handlers/enrich-auto-apply.js";
 import { buildVendorInquiryBriefing } from "../inbound/vendor-inquiry-briefing.js";
 import { jsonContent } from "../helpers.js";
+import {
+  safeParseArray,
+  summarizeDispositions,
+  type SourceDisposition,
+} from "../source-dispositions.js";
 import { mainAppFetch, type MainAppEnv } from "../main-app-fetch.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
@@ -108,7 +113,7 @@ export function registerInboundReadTools(
   // --- get_inbound_email ---------------------------------------------------
   server.tool(
     "get_inbound_email",
-    "Read one inbound email in full — the INPUT side of a submission. Returns sender, subject, the complete body (not the 500-char excerpt), the parsed URL, classifier intent, workflow instance id, reply kind, resulting event, attachment refs/skips, and an OCR summary per attachment. Use this before writing any finding about a submission, so the finding cites what arrived rather than inferring it from the row that came out. Read-only. Admin only.",
+    "Read one inbound email in full — the INPUT side of a submission. Returns sender, subject, the complete body (not the 500-char excerpt), the parsed URL, classifier intent, workflow instance id, reply kind, resulting event, attachment refs/skips, an OCR summary per attachment, and (OPE-1894) one disposition per source found — every body URL, the body and each attachment, as attempted / extracted / no-event / failed:<why> / skipped:<why>. Use this before writing any finding about a submission, so the finding cites what arrived rather than inferring it from the row that came out. Read-only. Admin only.",
     {
       inbound_email_id: z.string().describe("inbound_emails.id"),
       include_body_html: z
@@ -145,6 +150,9 @@ export function registerInboundReadTools(
       const ocr = safeJson<OcrRecord[]>(row.attachmentOcr, []);
       const refs = safeJson<unknown[]>(row.attachmentRefs, []);
       const skips = safeJson<unknown[]>(row.attachmentSkips, []);
+      const sourceDispositions = row.sourceDispositions
+        ? safeParseArray<SourceDisposition>(row.sourceDispositions)
+        : null;
 
       // The events this email produced. `resulting_event_id` is singular — an
       // email that created six events records one — so this reports the column
@@ -499,6 +507,17 @@ export function registerInboundReadTools(
             attachment_count: row.attachmentCount,
             attachment_refs: refs,
             attachment_skips: skips,
+            // OPE-1894 — one disposition per source this email carried: every
+            // body URL (past the cap, denylisted and AI-answer ones included),
+            // the body, each attachment. `null` = the submit routing never ran
+            // for this row (or it predates drizzle/0465).
+            source_dispositions: sourceDispositions,
+            source_dispositions_summary: sourceDispositions
+              ? summarizeDispositions(sourceDispositions)
+              : null,
+            source_dispositions_at: row.sourceDispositionsAt
+              ? row.sourceDispositionsAt.toISOString()
+              : null,
             attachment_ocr: ocr.map((o) => ({
               key: o.key,
               name: o.name,
