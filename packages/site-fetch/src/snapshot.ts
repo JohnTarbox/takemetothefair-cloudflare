@@ -27,6 +27,7 @@ import {
   BROWSER_RENDERING_GOTO,
   readApiErrorDetail,
   type BrowserRenderingEnv,
+  type FetchOutcome,
 } from "./browser-rendering";
 
 export type SnapshotFormat = "content" | "markdown" | "links" | "screenshot" | "pdf";
@@ -223,7 +224,8 @@ function isRetryable(a: Extract<Attempt, { ok: false }>): boolean {
 
 /**
  * Capture `formats` from one page load. On failure, when the request asked for
- * more than the essentials, retry ONCE with markdown + links only.
+ * more than the essentials, retry ONCE with the essentials only (markdown +
+ * links unless the caller names its own).
  *
  * The first hop is SSRF-checked here; later hops happen inside Cloudflare's
  * browser and cannot be (same documented residual as `/content`).
@@ -232,7 +234,15 @@ export async function snapshotViaBrowserRendering(
   url: string,
   env: BrowserRenderingEnv,
   formats: readonly SnapshotFormat[],
-  opts: { fetchImpl?: typeof fetch } = {}
+  opts: {
+    fetchImpl?: typeof fetch;
+    /**
+     * What the one retry keeps (default markdown + links). A caller that
+     * extracts from the rendered HTML passes `["content", "links"]`, so a
+     * failed extra format never costs it the page source (OPE-1693 step 2).
+     */
+    essentialFormats?: readonly SnapshotFormat[];
+  } = {}
 ): Promise<SnapshotOutcome> {
   if (!env.CLOUDFLARE_ACCOUNT_ID || !env.CLOUDFLARE_BROWSER_RENDERING_TOKEN) {
     return {
@@ -271,13 +281,14 @@ export async function snapshotViaBrowserRendering(
     CLOUDFLARE_BROWSER_RENDERING_TOKEN: env.CLOUDFLARE_BROWSER_RENDERING_TOKEN,
   };
   const fetchImpl = opts.fetchImpl ?? fetch;
+  const essentials = normalizeSnapshotFormats(opts.essentialFormats ?? SNAPSHOT_ESSENTIAL_FORMATS);
   const wanted = normalizeSnapshotFormats(formats);
 
   const first = await attemptSnapshot(url, creds, wanted, fetchImpl);
   if (first.ok) {
     return { ok: true, formats: wanted, ...first.capture, ...first.meta, browserMsUsed: first.ms };
   }
-  const dropped = wanted.filter((f) => !SNAPSHOT_ESSENTIAL_FORMATS.includes(f));
+  const dropped = wanted.filter((f) => !essentials.includes(f));
   if (dropped.length === 0 || !isRetryable(first)) {
     return {
       ok: false,
@@ -287,7 +298,6 @@ export async function snapshotViaBrowserRendering(
       browserMsUsed: first.ms,
     };
   }
-  const essentials = [...SNAPSHOT_ESSENTIAL_FORMATS];
   const second = await attemptSnapshot(url, creds, essentials, fetchImpl);
   const ms = sumMs(first.ms, second.ms);
   if (second.ok) {
@@ -307,5 +317,54 @@ export async function snapshotViaBrowserRendering(
     userMessage: second.userMessage,
     browserMsUsed: ms,
     firstError: first.error,
+  };
+}
+
+/** The formats the HTML-reading escalation asks for, and keeps on a retry. */
+export const SNAPSHOT_HTML_FORMATS: readonly SnapshotFormat[] = ["content", "links"];
+
+/**
+ * OPE-1693 step 2 — the Browser-Rendering escalation as ONE `/snapshot` call,
+ * shaped like `fetchViaBrowserRendering` (`/content`) so the extraction that
+ * reads its HTML is unchanged. What it adds: the post-redirect `finalUrl`
+ * (the `/content` path never had one) and the browser time used.
+ *
+ * Asks for `content` + `links` and keeps both on a retry, so nothing can be
+ * dropped and a page costs one browser load, as `/content` did. No screenshot:
+ * nothing reads one yet, and under `/snapshot` an extra format is an extra way
+ * for the whole request to fail.
+ */
+export async function fetchViaBrowserSnapshot(
+  url: string,
+  env: BrowserRenderingEnv,
+  opts: { fetchImpl?: typeof fetch } = {}
+): Promise<FetchOutcome & { browserMsUsed?: number | null }> {
+  const snap = await snapshotViaBrowserRendering(url, env, SNAPSHOT_HTML_FORMATS, {
+    fetchImpl: opts.fetchImpl,
+    essentialFormats: SNAPSHOT_HTML_FORMATS,
+  });
+  if (!snap.ok) {
+    return {
+      ok: false,
+      status: snap.status,
+      error: snap.error,
+      userMessage: snap.userMessage,
+      browserMsUsed: snap.browserMsUsed,
+    };
+  }
+  if (typeof snap.content !== "string") {
+    return {
+      ok: false,
+      status: snap.status ?? null,
+      error: "browser-snapshot-no-content",
+      userMessage: "Could not fetch page. Try pasting the content manually.",
+      browserMsUsed: snap.browserMsUsed,
+    };
+  }
+  return {
+    ok: true,
+    html: snap.content,
+    finalUrl: snap.finalUrl,
+    browserMsUsed: snap.browserMsUsed,
   };
 }

@@ -601,7 +601,16 @@ export interface EscalatingFetchResult {
  */
 export async function fetchWithEscalation(
   url: string,
-  env: BrowserRenderingEnv
+  env: BrowserRenderingEnv,
+  opts: {
+    /**
+     * OPE-1693 step 2 — the browser call to escalate to. Default: `/content`
+     * (unchanged for every caller that does not pass this). Promoter
+     * enrichment passes `fetchViaBrowserSnapshot` from ./snapshot; it is
+     * injected rather than imported here because snapshot.ts imports this file.
+     */
+    escalate?: (url: string, env: BrowserRenderingEnv) => Promise<FetchOutcome>;
+  } = {}
 ): Promise<EscalatingFetchResult> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
@@ -618,9 +627,16 @@ export async function fetchWithEscalation(
   if (!shouldEscalate(standard)) {
     return { html: null, fetchMethod: "failed", standard };
   }
-  const escalated = await fetchViaBrowserRendering(url, env);
+  const escalated = await (opts.escalate ?? fetchViaBrowserRendering)(url, env);
   if (escalated.ok) {
-    return { html: escalated.html, fetchMethod: "browser-rendering", standard, escalated };
+    return {
+      html: escalated.html,
+      fetchMethod: "browser-rendering",
+      // Only `/snapshot` reports where the browser landed; `/content` does not.
+      finalUrl: escalated.finalUrl,
+      standard,
+      escalated,
+    };
   }
   return { html: null, fetchMethod: "failed", standard, escalated };
 }

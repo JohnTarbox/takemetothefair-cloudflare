@@ -531,7 +531,7 @@ async function addContactPageProposals(
 
   const link = findContactLink(homepageHtml, homepageUrl);
   if (!link) return null;
-  const page = await fetchVendorSite(link, env);
+  const page = await fetchVendorSite(link, env, { browser: "snapshot" });
   if (!page.ok || !page.html) return null;
   const pageUrl = page.finalUrl ?? link;
 
@@ -628,7 +628,9 @@ export async function processPromoterEnrichmentJob(
   }
 
   const sourceUrl = row.website.trim();
-  const fetched = await fetchVendorSite(sourceUrl, env);
+  // OPE-1693 step 2 (John's option A): plain fetch first, unchanged; when it
+  // is refused, the browser fallback is one `/snapshot` load, not `/content`.
+  const fetched = await fetchVendorSite(sourceUrl, env, { browser: "snapshot" });
 
   // --- Fetch failure → BLOCKED (+ mapped reason), stamp, ack ---
   if (!fetched.ok || !fetched.html) {
