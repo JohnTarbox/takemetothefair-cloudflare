@@ -295,6 +295,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "test-submission-runs": 30 * 24,
       // OPE-1625 piece 3 — PLACEHOLDER, dormant until the [TEST] route is announced.
       "test-submission-email": 30 * 24,
+      // OPE-1625 piece 2 — PLACEHOLDER: armed at ship; promoter use of the box is unmeasured.
+      "test-submission-prefill": 30 * 24,
       // OPE-1503 — measured post-tuning: longest gap between new rows 102h.
       "discrepancy-detection": 240,
       // OPE-1083 armed it at 336h (longest gap 166h); OPE-1735 re-measured: gaps

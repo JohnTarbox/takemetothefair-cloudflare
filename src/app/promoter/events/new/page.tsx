@@ -30,6 +30,12 @@ import {
   usePreview,
 } from "@/components/test-submission/preview-button";
 import { portalFormToFields } from "@/lib/test-submission/form-fields";
+import { PrefillBox, type PrefillFilled } from "@/components/test-submission/prefill-box";
+import { PREFILL_SOURCE_LABEL } from "@/lib/test-submission/prefill";
+import {
+  extractedToPortalPrefill,
+  type PortalPrefillField,
+} from "@/lib/test-submission/prefill-portal";
 
 interface Venue {
   id: string;
@@ -196,6 +202,13 @@ function CreateEventWizard() {
   const [saving, setSaving] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
+  // OPE-1625 piece 2 — fields the "Start from a flyer or link" box filled, and
+  // where from, so each one carries its source tag until the person edits it.
+  const [prefilled, setPrefilled] = useState<{
+    source: string;
+    fields: Set<PortalPrefillField>;
+    venueNote: string | null;
+  } | null>(null);
 
   const stageIndex = WIZARD_STEPS.findIndex((s) => s.key === stage);
 
@@ -305,11 +318,33 @@ function CreateEventWizard() {
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
   ) => {
     const { name, value, type } = e.target as HTMLInputElement;
+    untag(name);
     setForm((prev) => ({
       ...prev,
       [name]: type === "checkbox" ? (e.target as HTMLInputElement).checked : value,
     }));
   };
+
+  // OPE-1625 piece 2 — a field the person has edited is theirs, not ours.
+  function untag(field: string) {
+    setPrefilled((prev) => {
+      if (!prev || !prev.fields.has(field as PortalPrefillField)) return prev;
+      const fields = new Set(prev.fields);
+      fields.delete(field as PortalPrefillField);
+      return { ...prev, fields };
+    });
+  }
+
+  const applyPrefill = (r: PrefillFilled) => {
+    const { patch, filled, venueNote } = extractedToPortalPrefill(r.extracted, venues);
+    setForm((prev) => ({ ...prev, ...(patch as Partial<FormState>) }));
+    if (patch.startDate || patch.endDate) setDiscontinuousDates(false);
+    setPrefilled({ source: PREFILL_SOURCE_LABEL[r.kind], fields: new Set(filled), venueNote });
+  };
+
+  /** "Event Name (from your flyer)" while the box's value is untouched. */
+  const tagged = (label: string, field: PortalPrefillField) =>
+    prefilled?.fields.has(field) ? `${label} (${prefilled.source})` : label;
 
   const handleDaysChange = useCallback((days: EventDayInput[]) => {
     setEventDays(days);
@@ -464,8 +499,9 @@ function CreateEventWizard() {
 
           {stage === "basics" && (
             <div className="space-y-4">
+              <PrefillBox onFilled={applyPrefill} />
               <Input
-                label="Event Name"
+                label={tagged("Event Name", "name")}
                 name="name"
                 value={form.name}
                 onChange={handleChange}
@@ -474,7 +510,7 @@ function CreateEventWizard() {
               />
               <div>
                 <label className="block text-sm font-medium text-foreground mb-1">
-                  Description
+                  {tagged("Description", "description")}
                 </label>
                 <textarea
                   name="description"
@@ -527,18 +563,29 @@ function CreateEventWizard() {
                     </select>
                   </div>
                 ) : (
-                  <VenueComboSearch
-                    venues={venues}
-                    selectedVenueId={form.venueId}
-                    onVenueSelect={(venueId) => {
-                      setForm((prev) => ({ ...prev, venueId }));
-                    }}
-                    disabled={saving}
-                  />
+                  <>
+                    {prefilled?.fields.has("venueId") && (
+                      <p className="text-sm text-muted-foreground">Venue ({prefilled.source})</p>
+                    )}
+                    {prefilled?.venueNote && !form.venueId && (
+                      <p className="text-sm text-amber-800">
+                        Venue {prefilled.source}: {prefilled.venueNote}. Pick it below, or add it.
+                      </p>
+                    )}
+                    <VenueComboSearch
+                      venues={venues}
+                      selectedVenueId={form.venueId}
+                      onVenueSelect={(venueId) => {
+                        untag("venueId");
+                        setForm((prev) => ({ ...prev, venueId }));
+                      }}
+                      disabled={saving}
+                    />
+                  </>
                 )}
               </div>
               <Input
-                label="Categories (comma-separated)"
+                label={tagged("Categories (comma-separated)", "categories")}
                 name="categories"
                 value={form.categories}
                 onChange={handleChange}
@@ -552,7 +599,7 @@ function CreateEventWizard() {
                 placeholder="family-friendly, outdoor, music"
               />
               <Input
-                label="Image URL"
+                label={tagged("Image URL", "imageUrl")}
                 type="url"
                 name="imageUrl"
                 value={form.imageUrl}
@@ -594,7 +641,7 @@ function CreateEventWizard() {
                 <>
                   <div className="grid grid-cols-2 gap-4">
                     <Input
-                      label="Start Date"
+                      label={tagged("Start Date", "startDate")}
                       type="date"
                       name="startDate"
                       value={form.startDate}
@@ -602,7 +649,7 @@ function CreateEventWizard() {
                       required
                     />
                     <Input
-                      label="Start Time"
+                      label={tagged("Start Time", "startTime")}
                       type="time"
                       name="startTime"
                       value={form.startTime}
@@ -611,7 +658,7 @@ function CreateEventWizard() {
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <Input
-                      label="End Date"
+                      label={tagged("End Date", "endDate")}
                       type="date"
                       name="endDate"
                       value={form.endDate}
@@ -619,7 +666,7 @@ function CreateEventWizard() {
                       required
                     />
                     <Input
-                      label="End Time"
+                      label={tagged("End Time", "endTime")}
                       type="time"
                       name="endTime"
                       value={form.endTime}
@@ -643,7 +690,7 @@ function CreateEventWizard() {
                 <h3 className="font-medium text-sm text-foreground mb-3">Tickets</h3>
                 <div className="grid grid-cols-2 gap-4">
                   <Input
-                    label="Min Ticket Price"
+                    label={tagged("Min Ticket Price", "ticketPriceMin")}
                     type="number"
                     name="ticketPriceMin"
                     value={form.ticketPriceMin}
@@ -653,7 +700,7 @@ function CreateEventWizard() {
                     step="0.01"
                   />
                   <Input
-                    label="Max Ticket Price"
+                    label={tagged("Max Ticket Price", "ticketPriceMax")}
                     type="number"
                     name="ticketPriceMax"
                     value={form.ticketPriceMax}
@@ -665,7 +712,7 @@ function CreateEventWizard() {
                 </div>
                 <div className="mt-3">
                   <Input
-                    label="Ticket URL"
+                    label={tagged("Ticket URL", "ticketUrl")}
                     type="url"
                     name="ticketUrl"
                     value={form.ticketUrl}
@@ -681,7 +728,7 @@ function CreateEventWizard() {
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
                 <Input
-                  label="Min Booth Fee ($)"
+                  label={tagged("Min Booth Fee ($)", "vendorFeeMin")}
                   type="number"
                   name="vendorFeeMin"
                   value={form.vendorFeeMin}
@@ -689,7 +736,7 @@ function CreateEventWizard() {
                   placeholder="0.00"
                 />
                 <Input
-                  label="Max Booth Fee ($)"
+                  label={tagged("Max Booth Fee ($)", "vendorFeeMax")}
                   type="number"
                   name="vendorFeeMax"
                   value={form.vendorFeeMax}
@@ -698,7 +745,7 @@ function CreateEventWizard() {
                 />
               </div>
               <Input
-                label="Fee Details"
+                label={tagged("Fee Details", "vendorFeeNotes")}
                 name="vendorFeeNotes"
                 value={form.vendorFeeNotes}
                 onChange={handleChange}
@@ -707,7 +754,7 @@ function CreateEventWizard() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm font-medium text-foreground mb-1">
-                    Indoor / Outdoor
+                    {tagged("Indoor / Outdoor", "indoorOutdoor")}
                   </label>
                   <select
                     name="indoorOutdoor"
@@ -740,7 +787,7 @@ function CreateEventWizard() {
                 </div>
               </div>
               <Input
-                label="Estimated Attendance"
+                label={tagged("Estimated Attendance", "estimatedAttendance")}
                 type="number"
                 name="estimatedAttendance"
                 value={form.estimatedAttendance}
@@ -757,14 +804,14 @@ function CreateEventWizard() {
                   className="h-4 w-4 rounded border-border"
                 />
                 <label htmlFor="walkInsAllowed" className="text-sm text-foreground">
-                  Walk-in vendors accepted
+                  {tagged("Walk-in vendors accepted", "walkInsAllowed")}
                 </label>
               </div>
 
               <div className="border-t pt-4 mt-2">
                 <h3 className="font-medium text-sm text-foreground mb-3">Vendor Application</h3>
                 <Input
-                  label="Application Deadline"
+                  label={tagged("Application Deadline", "applicationDeadline")}
                   type="date"
                   name="applicationDeadline"
                   value={form.applicationDeadline}
@@ -772,7 +819,7 @@ function CreateEventWizard() {
                 />
                 <div className="mt-3">
                   <Input
-                    label="Application URL"
+                    label={tagged("Application URL", "applicationUrl")}
                     type="url"
                     name="applicationUrl"
                     value={form.applicationUrl}
@@ -782,7 +829,7 @@ function CreateEventWizard() {
                 </div>
                 <div className="mt-3">
                   <label className="block text-sm font-medium text-foreground mb-1">
-                    Application Instructions
+                    {tagged("Application Instructions", "applicationInstructions")}
                   </label>
                   <textarea
                     name="applicationInstructions"

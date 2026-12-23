@@ -8391,9 +8391,9 @@ export const testSubmissionRuns = sqliteTable(
     id: text("id")
       .primaryKey()
       .$defaultFn(() => crypto.randomUUID()),
-    /** preview_form · check_calendar · api_dry_run · email */
+    /** preview_form · check_calendar · api_dry_run · email · prefill (flyer/link box) */
     channel: text("channel", {
-      enum: ["preview_form", "check_calendar", "api_dry_run", "email"],
+      enum: ["preview_form", "check_calendar", "api_dry_run", "email", "prefill"],
     }).notNull(),
     items: integer("items").notNull(),
     outcomeNew: integer("outcome_new").notNull(),
