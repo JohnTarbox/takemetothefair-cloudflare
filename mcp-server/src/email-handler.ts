@@ -411,6 +411,7 @@ export async function handleInboundEmail(
           senderIdentity,
           threadColumns,
           attachmentCount,
+          attachments: effectiveAttachments,
           rawSize: message.rawSize,
           messageId: (parsed.messageId || "").trim() || null,
           reason: nonActionable.reason,
@@ -452,6 +453,7 @@ export async function handleInboundEmail(
       senderIdentity,
       threadColumns,
       attachmentCount,
+      attachments: effectiveAttachments,
       rawSize: message.rawSize,
       messageId: (parsed.messageId || "").trim() || null,
     };
@@ -782,6 +784,7 @@ export async function handleInboundEmail(
               senderIdentity,
               threadColumns,
               attachmentCount,
+              attachments: effectiveAttachments,
               rawSize: message.rawSize,
               messageId: (parsed.messageId || "").trim() || null,
               reason: "gsc-milestone-ingested",
@@ -875,6 +878,7 @@ export async function handleInboundEmail(
         message,
         parsed,
         attachmentCount,
+        attachments: effectiveAttachments,
         routing,
       });
       // OPE-803 — record what the triple detector saw on this quarantined row.
@@ -1637,7 +1641,35 @@ export type AttachmentSkipReason =
    *  image type that executes script). */
   | "unrecognized-content"
   /** The R2 put threw. The only reason here that is unambiguously a fault. */
-  | "put-failed";
+  | "put-failed"
+  /** OPE-467 recheck — the message itself was quarantined or held without
+   *  processing (spam, our own loopback, automated mail), so capture never ran
+   *  BY POLICY. Recorded so the policy reads as a decision, not a loss: before
+   *  this, every spam row with an attachment showed up as `unaccounted`. */
+  | "not-captured:quarantined";
+
+/** OPE-467 recheck — the skips for a message whose attachments are not
+ *  captured at all (the spam-quarantine and audit-noop terminal rows). One
+ *  entry per attachment, in arrival order, so the accounting invariant
+ *  `attachment_count == stored + skipped` holds on those rows too. Returns
+ *  null for no attachments, matching the main insert's "null when empty". */
+export function quarantinedAttachmentSkips(
+  attachments: ReadonlyArray<{
+    filename: string | null;
+    mimeType: string;
+    content: ArrayBuffer | Uint8Array | string;
+  }>
+): string | null {
+  if (attachments.length === 0) return null;
+  const skips: AttachmentSkip[] = attachments.map((a, i) => ({
+    index: i,
+    name: sanitizeAttachmentName(a.filename, i),
+    mimeType: a.mimeType || "application/octet-stream",
+    size: attachmentBytes(a.content)?.byteLength ?? 0,
+    reason: "not-captured:quarantined",
+  }));
+  return JSON.stringify(skips);
+}
 
 /** OPE-1578 — true when this skip describes a file we DID store. */
 export function isStoredSkip(skip: Pick<AttachmentSkip, "reason">): boolean {
@@ -2941,6 +2973,9 @@ export async function insertSpamAuditRow(
     message: ForwardableEmailMessage;
     parsed: Email;
     attachmentCount: number;
+    /** OPE-467 recheck — REQUIRED, the same list `attachmentCount` counts
+     *  (outer + forwarded-nested), so each can be recorded as a policy skip. */
+    attachments: Parameters<typeof quarantinedAttachmentSkips>[0];
     routing: RoutingDecision;
   }
   // OPE-803 — returns the id it generated, so the caller can attach the
@@ -2964,6 +2999,7 @@ export async function insertSpamAuditRow(
     message,
     parsed,
     attachmentCount,
+    attachments,
     routing,
   } = args;
   const now = new Date();
@@ -2990,6 +3026,7 @@ export async function insertSpamAuditRow(
         ...threadColumns,
         parsedUrl: null,
         attachmentCount,
+        attachmentSkips: quarantinedAttachmentSkips(attachments),
         rawSize: message.rawSize,
         error: null,
         messageId,
@@ -3119,6 +3156,9 @@ export async function insertAuditNoopRow(
     senderIdentity: SenderIdentityColumns;
     threadColumns: ThreadColumns;
     attachmentCount: number;
+    /** OPE-467 recheck — REQUIRED for the same reason as the body columns
+     *  above: an optional field would silently reproduce the gap. */
+    attachments: Parameters<typeof quarantinedAttachmentSkips>[0];
     rawSize: number | null;
     messageId: string | null;
     reason: string;
@@ -3159,6 +3199,7 @@ export async function insertAuditNoopRow(
       ...args.threadColumns,
       parsedUrl: null,
       attachmentCount: args.attachmentCount,
+      attachmentSkips: quarantinedAttachmentSkips(args.attachments),
       rawSize: args.rawSize,
       error: null,
       messageId: args.messageId,

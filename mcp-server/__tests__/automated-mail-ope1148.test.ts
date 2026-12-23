@@ -280,6 +280,7 @@ describe("OPE-1148 — held rows are stored, findable and salvageable", () => {
       senderIdentity: {} as never,
       threadColumns: {} as never,
       attachmentCount: 0,
+      attachments: [],
       rawSize: 1,
       messageId: "<fc@x>",
       reason: "forwarding-confirmation:forwarding-noreply@google.com",
