@@ -24,6 +24,12 @@ import { WelcomeBanner } from "@/components/onboarding/welcome-banner";
 import { STATES, STATE_CODES, type StateCode } from "@/lib/states";
 import { parseWallClockInVenueZone } from "@/lib/datetime";
 import { normalizeEventDate } from "@/lib/event-dates";
+import {
+  PreviewButton,
+  PreviewPanel,
+  usePreview,
+} from "@/components/test-submission/preview-button";
+import { portalFormToFields } from "@/lib/test-submission/form-fields";
 
 interface Venue {
   id: string;
@@ -393,6 +399,8 @@ function CreateEventWizard() {
   };
 
   const selectedVenue = venues.find((v) => v.id === form.venueId);
+  // OPE-1625 — Preview: a dry run of the form as it stands; saves nothing.
+  const preview = usePreview(() => portalFormToFields(form, selectedVenue ?? null));
   const startDateTimeStr =
     form.startDate && form.startTime ? `${form.startDate}T${form.startTime}` : null;
   const endDateTimeStr = form.endDate && form.endTime ? `${form.endDate}T${form.endTime}` : null;
@@ -798,21 +806,26 @@ function CreateEventWizard() {
             />
           )}
 
+          {stage === "review" && <PreviewPanel state={preview.state} />}
+
           <div className="flex items-center justify-between pt-4 border-t">
             <Button type="button" variant="outline" onClick={goBack} disabled={stageIndex === 0}>
               <ArrowLeft className="w-4 h-4 mr-1" />
               Back
             </Button>
             {stage === "review" ? (
-              <Button
-                type="button"
-                onClick={handleFinalSubmit}
-                isLoading={submitting}
-                disabled={submitting}
-              >
-                <CheckCircle2 className="w-4 h-4 mr-1" />
-                Submit for approval
-              </Button>
+              <div className="flex items-center gap-2">
+                <PreviewButton onClick={preview.run} loading={preview.state.kind === "loading"} />
+                <Button
+                  type="button"
+                  onClick={handleFinalSubmit}
+                  isLoading={submitting}
+                  disabled={submitting}
+                >
+                  <CheckCircle2 className="w-4 h-4 mr-1" />
+                  Submit for approval
+                </Button>
+              </div>
             ) : (
               <Button type="button" onClick={goNext} disabled={saving}>
                 {saving ? "Saving…" : "Next"}
