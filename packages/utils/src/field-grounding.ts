@@ -161,6 +161,74 @@ export function sourceNamesDayWithYear(isoDate: string, source: string): boolean
   return patterns.some((re) => re.test(source));
 }
 
+const WEEKDAYS = [
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+  "saturday",
+] as const;
+
+/** sun|sunday|sundays|sun. → 0 … sat → 6; anything else → null. */
+function weekdayIndex(token: string): number | null {
+  const t = token.toLowerCase().replace(/\.$/, "");
+  for (let i = 0; i < WEEKDAYS.length; i++) {
+    const full = WEEKDAYS[i];
+    if (t === full || t === `${full}s` || t === full.slice(0, 3)) return i;
+  }
+  // Common irregular abbreviations.
+  const extra: Record<string, number> = { tues: 2, weds: 3, thur: 4, thurs: 4 };
+  return extra[t] ?? null;
+}
+
+/**
+ * Text a weekday may be separated from its month-day by and still govern it:
+ * punctuation, the START of a range ("Sundays (June 14 – Sept 27)" governs
+ * Sept 27 too), and range words. Anything else — a sentence, another event's
+ * name — breaks the link, so "every Sunday. The fair is June 15" names no
+ * weekday for June 15.
+ */
+const WEEKDAY_BRIDGE = new RegExp(
+  `^[\\s,.:;()\\-–—/]*(?:(?:from\\s+)?(?:${MONTHS.map((m) => m.slice(0, 3)).join("|")})[a-z]*\\.?\\s+\\d{1,2}(?:st|nd|rd|th)?\\s*(?:[-–—]|to|through|thru|until)\\s*)?[\\s,.:;()\\-–—/]*$`,
+  "i"
+);
+
+/**
+ * OPE-1893 — the weekdays the source attaches to this month-day, from every
+ * written occurrence of it: "Sunday, June 14", "Sun June 14th", and the
+ * recurring shape "Sundays (June 14 – Sept 27)", where the weekday governs
+ * both ends of the range. Empty when the source names the day with no
+ * weekday next to it, which is the usual case and decides nothing.
+ */
+export function sourceWeekdaysForDay(isoDate: string, source: string): number[] {
+  const [y, m, d] = isoDate.split("-").map(Number);
+  if (!y || !m || !d) return [];
+  const abbrev = MONTHS[m - 1].slice(0, 3);
+  const dayRe = new RegExp(`\\b${abbrev}[a-z]*\\.?\\s+0?${d}(?!\\d)(?:st|nd|rd|th)?`, "gi");
+  const weekdayTokenRe =
+    /\b(sundays?|mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sun|mon|tues?|weds?|thurs?|thu|fri|sat)\.?(?![a-z])/gi;
+  const found = new Set<number>();
+  for (const match of source.matchAll(dayRe)) {
+    const at = match.index ?? 0;
+    const windowStart = Math.max(0, at - 48);
+    const before = source.slice(windowStart, at);
+    // The NEAREST weekday token before the day, if the text between them is
+    // only a bridge (punctuation or the start of a range).
+    let nearest: { index: number; token: string } | null = null;
+    for (const w of before.matchAll(weekdayTokenRe)) {
+      nearest = { index: (w.index ?? 0) + w[0].length, token: w[1] };
+    }
+    if (!nearest) continue;
+    const between = before.slice(nearest.index);
+    if (!WEEKDAY_BRIDGE.test(between)) continue;
+    const idx = weekdayIndex(nearest.token);
+    if (idx !== null) found.add(idx);
+  }
+  return [...found];
+}
+
 /** Days a year-less mention may sit in the past and still mean this year's date. */
 export const YEARLESS_DAY_LOOKBACK_DAYS = 60;
 
@@ -273,6 +341,31 @@ export function groundEventDates(input: GroundDatesInput): FieldGrounding[] {
     }
     const day = sourceNamesDay(value, source);
     if (day.hit) {
+      // OPE-1893 — the source pins the weekday but not the year. "Sundays
+      // (June 14 – Sept 27)" is true of 2026 and of no nearby year, so a value
+      // whose weekday disagrees got its year from the resolver, not the
+      // source: next-occurrence resolution (OPE-531) turns last summer's
+      // schedule into 2027-06-14, a MONDAY. That is a contradiction, not an
+      // absence, so it drops (`unsupported`) and the row stays dateless and
+      // PENDING — scope 3: leave the year unresolved rather than invent one.
+      // When the year IS written with the day, a weekday mismatch is the
+      // source's own typo and decides nothing here.
+      const stated = sourceWeekdaysForDay(value, source);
+      if (stated.length > 0 && !sourceNamesDayWithYear(value, source)) {
+        const actual = new Date(`${value}T12:00:00Z`).getUTCDay();
+        if (!stated.includes(actual)) {
+          out.push({
+            field,
+            verdict: "unsupported",
+            reason:
+              `the source names ${value.slice(5)} as a ` +
+              `${stated.map((s) => WEEKDAYS[s]).join("/")} with no year; ` +
+              `${value} is a ${WEEKDAYS[actual]}, so the year did not come from the source`,
+            span: day.span,
+          });
+          continue;
+        }
+      }
       // OPE-1332 — the day is named; is THIS year? Only when the year is part
       // of the date expression itself, or when the year-less day's own next
       // occurrence is this one. Otherwise the year came from some other
