@@ -191,7 +191,8 @@ describe("every send site that can email about an inbound row asks heldSendReaso
     [
       "src/workflows/inbound-email.ts",
       /env\.EMAIL\.send\(|env\.EMAIL_JOBS\.send\(|sendEmailJob\(/g,
-      3,
+      // 4 since OPE-1625 piece 3 (the `[TEST]` report send, gated like the rest).
+      4,
     ],
     ["src/inbound-email-stale-sweep.ts", /env\.EMAIL\.send\(/g, 1],
   ];

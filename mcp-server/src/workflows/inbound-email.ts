@@ -96,7 +96,7 @@ import {
   ZERO_CONFIDENCE_UNCLEAR_REASON,
 } from "../email-handlers/ack-suppression.js";
 import { isZeroConfidenceUnclear } from "../email-handlers/automated-mail.js";
-import { inboundEmails, adminActions, events } from "../schema.js";
+import { inboundEmails, adminActions, events, emailSendLedger } from "../schema.js";
 import { logError } from "../logger.js";
 import {
   classifyDomainTier,
@@ -248,6 +248,15 @@ import { seedDiscoveryCandidate } from "../goodwill/seed-discovery.js";
 import { sendEmailJob } from "../email-jobs.js";
 import { guardedFetch } from "@takemetothefair/site-fetch";
 import { mainAppFetchUrl } from "../main-app-fetch.js";
+import {
+  MAX_TEST_URLS,
+  TEST_REPORTS_PER_SENDER_PER_DAY,
+  TEST_REPORT_SOURCE,
+  buildTestReportEmail,
+  stripTestTag,
+  takesTestRoute,
+  type TestReportItem,
+} from "../email-handlers/test-submission.js";
 
 /** OPE-1787 — RFC 9309 §2.5: a crawler may parse only the first 500 KiB. */
 const ROBOTS_MAX_BYTES = 500 * 1024;
@@ -573,6 +582,36 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         }
       }
     );
+
+    // ───── OPE-1625 piece 3: the `[TEST]` email route ─────────────────
+    // `[TEST]` at the start of the subject on mail to submit@: read it the way
+    // a real submission is read, answer with the dry-run report, and write
+    // nothing else. It branches HERE, before dispatch, so none of the steps
+    // that write for a real submission (events, citations, contact capture,
+    // obligations, outreach links) runs. Spam and the solicitation screen land
+    // on the `spam` intent and never reach this branch (acceptance 5).
+    const isTest = await step.do(
+      "test-submission/detect",
+      { retries: { limit: 2, delay: "5 seconds", backoff: "constant" }, timeout: "10 seconds" },
+      async () => {
+        const [r] = await getDb(this.env.DB)
+          .select({ subject: inboundEmails.subject, toAddress: inboundEmails.toAddress })
+          .from(inboundEmails)
+          .where(eq(inboundEmails.id, messageRowId))
+          .limit(1);
+        return !!r && takesTestRoute({ intent, subject: r.subject, toAddress: r.toAddress });
+      }
+    );
+    if (isTest) {
+      const t = await this.runTestSubmission(step, messageRowId, sessionId);
+      return {
+        messageRowId,
+        intent,
+        finalStatus: "replied" as const,
+        replyKind: t.sent ? "test-report" : null,
+        error: null,
+      };
+    }
 
     // ───── Step 2: dispatch (per-intent) ────────────────────────────
     let result: HandlerResult;
@@ -2632,6 +2671,288 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       }).catch(() => {});
       return { outcome: "exhausted" as const, screenedOut, obligationRef };
     });
+  }
+
+  /**
+   * OPE-1625 piece 3 — a `[TEST]` email to submit@. Reads the links, the
+   * flyers and the body with the real pipeline's own calls (submitFetch,
+   * submitExtract, ocrAttachments, submitFreeTextExtract), sends the events
+   * read to the main app's dry-run engine, and emails the report to the sender
+   * only, in the wording John approved on 2026-12-22. Writes no event,
+   * citation, contact or obligation; the inbound row is marked done, the send
+   * is ledgered, and the main app records one `test_submission_runs` note.
+   *
+   * Rate limit: TEST_REPORTS_PER_SENDER_PER_DAY reports per sender per 24h,
+   * counted from the send ledger. Past it the test is not answered.
+   */
+  private async runTestSubmission(
+    step: WorkflowStep,
+    messageRowId: string,
+    sessionId: string
+  ): Promise<{ sent: boolean; outcome: string }> {
+    const row = await step.do(
+      "test-submission/load-row",
+      { retries: { limit: 2, delay: "5 seconds", backoff: "constant" }, timeout: "10 seconds" },
+      async () => {
+        const db = getDb(this.env.DB);
+        const [r] = await db
+          .select({
+            fromAddress: inboundEmails.fromAddress,
+            subject: inboundEmails.subject,
+            messageId: inboundEmails.messageId,
+            bodyText: inboundEmails.bodyText,
+            bodyTextExcerpt: inboundEmails.bodyTextExcerpt,
+            attachmentCount: inboundEmails.attachmentCount,
+            attachmentRefs: inboundEmails.attachmentRefs,
+            repliesSuppressedReason: inboundEmails.repliesSuppressedReason,
+          })
+          .from(inboundEmails)
+          .where(eq(inboundEmails.id, messageRowId))
+          .limit(1);
+        if (!r) throw new NonRetryableError(`inbound_emails row not found: ${messageRowId}`);
+        const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const [c] = await db
+          .select({ n: sql<number>`count(*)` })
+          .from(emailSendLedger)
+          .where(
+            and(
+              eq(emailSendLedger.recipient, r.fromAddress),
+              eq(emailSendLedger.source, TEST_REPORT_SOURCE),
+              gte(emailSendLedger.sentAt, since)
+            )
+          );
+        return { ...r, recentReports: Number(c?.n ?? 0) };
+      }
+    );
+
+    const finish = async (sent: boolean, outcome: string) => {
+      await step.do(
+        "test-submission/mark-done",
+        { retries: { limit: 2, delay: "5 seconds", backoff: "constant" }, timeout: "10 seconds" },
+        async () => {
+          await getDb(this.env.DB)
+            .update(inboundEmails)
+            .set({
+              status: "replied",
+              replyKind: sent ? "test-report" : null,
+              routedToWorkflow: "test-submission",
+              error: null,
+            })
+            .where(eq(inboundEmails.id, messageRowId));
+        }
+      );
+      await logError(this.env.DB, {
+        level: "info",
+        source: SOURCE,
+        message: `test submission (OPE-1625): ${outcome}`,
+        sessionId,
+        context: { messageRowId, outcome },
+      }).catch(() => {});
+      return { sent, outcome };
+    };
+
+    if (row.recentReports >= TEST_REPORTS_PER_SENDER_PER_DAY)
+      return finish(false, `rate-limited (${row.recentReports} reports in 24h)`);
+
+    type TestEvent = {
+      kind: "flyer" | "page" | "email";
+      sourceUrl: string | null;
+      event: Record<string, unknown>;
+    };
+    const found: TestEvent[] = [];
+    const keep = (kind: TestEvent["kind"], sourceUrl: string | null, evs: unknown[]) => {
+      for (const ev of evs as Array<Record<string, unknown>>) {
+        // The real pipeline's minimum-fields gate: a name plus a date or a venue.
+        if (!ev?.name || !(ev.startDate || ev.venueName)) continue;
+        if (found.length < 10) found.push({ kind, sourceUrl, event: ev });
+      }
+    };
+
+    const bodyRaw = row.bodyText ?? row.bodyTextExcerpt ?? "";
+    const urls = extractAllUrls(bodyRaw, "", 10)
+      .filter((u) => !isAiAnswerLink(u))
+      .slice(0, MAX_TEST_URLS);
+    for (let i = 0; i < urls.length; i++) {
+      try {
+        const fetched = await step.do(
+          `test-submission/url[${i}]/fetch`,
+          { retries: { limit: 1, delay: "5 seconds", backoff: "constant" }, timeout: "30 seconds" },
+          () => submitFetch(this.env, urls[i], { sender: row.fromAddress })
+        );
+        // OPE-1408 — what the extractor saw, as on every URL path (first URL, like the fan-outs).
+        if (i === 0)
+          await this.persistExtractContextStep(
+            step,
+            "test-submission/persist-extract-context",
+            fetched.content,
+            messageRowId
+          );
+        const extracted = await step.do(
+          `test-submission/url[${i}]/extract`,
+          {
+            retries: { limit: 1, delay: "10 seconds", backoff: "constant" },
+            timeout: EXTRACT_STEP_TIMEOUT,
+          },
+          () => submitExtract(this.env, fetched, "")
+        );
+        keep("page", extracted.url || urls[i], extracted.events);
+      } catch {
+        // A link we can't read adds nothing to the report, as on the real path.
+      }
+    }
+
+    if (row.attachmentCount > 0 && row.attachmentRefs) {
+      const refs = row.attachmentRefs;
+      let flyers: SubmitSource[] = [];
+      try {
+        flyers = await step.do(
+          "test-submission/ocr-attachments",
+          {
+            retries: { limit: 1, delay: "10 seconds", backoff: "constant" },
+            timeout: "200 seconds",
+          },
+          () => this.ocrAttachments(refs, messageRowId)
+        );
+      } catch {
+        flyers = [];
+      }
+      for (let i = 0; i < flyers.length; i++) {
+        const f = flyers[i];
+        if (f.kind !== "attachment") continue;
+        try {
+          const extracted = await step.do(
+            `test-submission/attachment[${i}]/extract`,
+            {
+              retries: { limit: 1, delay: "10 seconds", backoff: "constant" },
+              timeout: EXTRACT_STEP_TIMEOUT,
+            },
+            () => submitFreeTextExtract(this.env, f.text)
+          );
+          keep("flyer", null, extracted.events);
+        } catch {
+          // An unreadable flyer adds nothing.
+        }
+      }
+    }
+
+    // The body is read only when no link or flyer gave an event: a body that
+    // says "here's our fair" beside a link would otherwise report it twice.
+    const prose = submissionProseText(bodyRaw, stripTestTag(row.subject));
+    if (found.length === 0 && bodyHasProseSubstance(stripSignature(prose))) {
+      try {
+        const extracted = await step.do(
+          "test-submission/body/extract",
+          {
+            retries: { limit: 1, delay: "10 seconds", backoff: "constant" },
+            timeout: EXTRACT_STEP_TIMEOUT,
+          },
+          () => submitFreeTextExtract(this.env, prose)
+        );
+        keep("email", null, extracted.events);
+      } catch {
+        // No event in the prose.
+      }
+    }
+
+    let items: TestReportItem[] = [];
+    if (found.length > 0) {
+      try {
+        items = await step.do(
+          "test-submission/assess",
+          {
+            retries: { limit: 2, delay: "10 seconds", backoff: "exponential" },
+            timeout: "60 seconds",
+          },
+          async () => {
+            const res = await mainAppFetchUrl(
+              this.env,
+              `${this.env.MAIN_APP_URL}/api/internal/test-submission/email`,
+              {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY),
+                },
+                body: JSON.stringify({ events: found }),
+              }
+            );
+            if (!res.ok) throw new Error(`test-submission assess ${res.status}`);
+            const body = (await res.json()) as { items?: TestReportItem[] };
+            return body.items ?? [];
+          }
+        );
+      } catch (err) {
+        // Without the engine's judgment there is no honest report to send.
+        await logError(this.env.DB, {
+          source: SOURCE,
+          message: "test submission (OPE-1625): assess failed; no report sent",
+          sessionId,
+          error: err,
+          context: { messageRowId, events: found.length },
+        }).catch(() => {});
+        return finish(false, "assess-failed");
+      }
+    }
+
+    const sent = await step.do(
+      "test-submission/send-report",
+      { retries: { limit: 2, delay: "10 seconds", backoff: "exponential" }, timeout: "30 seconds" },
+      async () => {
+        const db = getDb(this.env.DB);
+        const msg = buildTestReportEmail(items, row.subject);
+        const ledgerId = `test-report-${messageRowId}`;
+        // A retried step must not send twice: the ledger row is written after the send.
+        const [prior] = await db
+          .select({ status: emailSendLedger.status })
+          .from(emailSendLedger)
+          .where(eq(emailSendLedger.messageId, ledgerId))
+          .limit(1);
+        if (prior?.status === "sent") return true;
+        const held = heldSendReason(row, isAutoReplyEnabled(this.env), AUTO_REPLY_HELD_REASON);
+        if (held || !this.env.EMAIL) {
+          await ledgerEmailSend(db, {
+            messageId: ledgerId,
+            recipient: row.fromAddress,
+            source: TEST_REPORT_SOURCE,
+            subject: msg.subject,
+            status: "stubbed",
+            provider: "stub",
+            error: held ?? "no EMAIL binding",
+            inboundEmailId: messageRowId,
+            bodyHtml: msg.html,
+            bodyText: msg.text,
+          });
+          return false;
+        }
+        const headers: Record<string, string> = {};
+        if (row.messageId) {
+          headers["In-Reply-To"] = row.messageId;
+          headers["References"] = row.messageId;
+        }
+        const sendRes = await this.env.EMAIL.send({
+          from: DEFAULT_FROM,
+          to: row.fromAddress,
+          subject: msg.subject,
+          html: msg.html,
+          text: msg.text,
+          headers,
+        });
+        await ledgerEmailSend(db, {
+          messageId: ledgerId,
+          recipient: row.fromAddress,
+          source: TEST_REPORT_SOURCE,
+          subject: msg.subject,
+          status: "sent",
+          provider: "cf-email",
+          providerMessageId: sendRes?.messageId ?? null,
+          inboundEmailId: messageRowId,
+          bodyHtml: msg.html,
+          bodyText: msg.text,
+        });
+        return true;
+      }
+    );
+    return finish(sent, sent ? `report sent (${items.length} event(s))` : "report held");
   }
 
   private async runSubmitPipeline(

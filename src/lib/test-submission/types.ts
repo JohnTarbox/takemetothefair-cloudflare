@@ -11,7 +11,13 @@
 
 /** Where a value came from, in the promoter's words. */
 export type SourceLabel =
-  "from your calendar feed" | "from the linked page" | "from the form" | "from your API request";
+  | "from your calendar feed"
+  | "from the linked page"
+  | "from the form"
+  | "from your API request"
+  // OPE-1625 piece 3 — the `[TEST]` email route's two other sources.
+  | "from your flyer"
+  | "from your email";
 
 export type ReadFieldKey =
   | "name"

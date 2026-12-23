@@ -107,7 +107,8 @@ describe("wiring — every URL extract persists its context first", () => {
 
   it("finds every URL extract site — the scan is not vacuous", () => {
     // single-URL submit path, multi-source fan-out, multi-URL pipeline.
-    expect(extractSites().length).toBe(3);
+    // 4 since OPE-1625 piece 3 (the `[TEST]` email route's URL read).
+    expect(extractSites().length).toBe(4);
   });
 
   it("each site calls persistExtractContextStep between its fetch and the AI call", () => {
