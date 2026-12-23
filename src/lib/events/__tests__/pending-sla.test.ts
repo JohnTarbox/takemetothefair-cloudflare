@@ -24,7 +24,8 @@ const SCHEMA_SQL = `
   CREATE TABLE events (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL,
     status TEXT NOT NULL, created_at INTEGER, start_date INTEGER,
-    suggester_email TEXT, merged_into TEXT, updated_at INTEGER, source_name TEXT
+    suggester_email TEXT, merged_into TEXT, updated_at INTEGER, source_name TEXT,
+    ingestion_method TEXT
   );
   CREATE TABLE tunable_thresholds (
     key TEXT PRIMARY KEY, value REAL NOT NULL, unit TEXT NOT NULL,
@@ -190,5 +191,19 @@ describe("the digest summary", () => {
     const line = summarizePendingSla(await getPendingSlaReport(db, NOW));
     expect(line).toContain("1 with someone waiting");
     expect(line).toContain("1 already past their date");
+  });
+});
+
+describe("OPE-1834 — rollover drafts are their own queue", () => {
+  it("a PENDING auto_rollover draft is not a submission awaiting review; a NULL method still is", async () => {
+    seed("sub", { created: daysAgo(5), start: daysAhead(60) });
+    seed("draft", { created: daysAgo(5), start: daysAhead(300) });
+    raw.prepare(`UPDATE events SET ingestion_method = 'auto_rollover' WHERE id = 'draft'`).run();
+    const report = await getPendingSlaReport(db, NOW);
+    expect(report.totalPending).toBe(1);
+    const ids = [...report.waiting, ...report.routine, ...report.imminent, ...report.expired].map(
+      (r) => r.id
+    );
+    expect(ids).not.toContain("draft");
   });
 });
