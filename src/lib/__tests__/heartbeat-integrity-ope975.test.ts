@@ -295,7 +295,7 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "published-hours-write": 60 * 24,
       // OPE-1625 piece 4 — PLACEHOLDER: test traffic was never recorded before; re-size.
       "test-submission-runs": 30 * 24,
-      // OPE-1625 piece 3 — PLACEHOLDER, dormant until the [TEST] route is announced.
+      // OPE-1625 piece 3 — PLACEHOLDER: armed when the help page announced the [TEST] route.
       "test-submission-email": 30 * 24,
       // OPE-1625 piece 2 — PLACEHOLDER: armed at ship; promoter use of the box is unmeasured.
       "test-submission-prefill": 30 * 24,

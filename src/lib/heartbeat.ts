@@ -3722,10 +3722,8 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
   {
     // OPE-1625 piece 3 — the `[TEST]` email route records one channel='email'
     // row per answered test, through /api/internal/test-submission/email. Seeded
-    // DORMANT (drizzle/0462, enabled_at NULL): no organizer has been told the
-    // route exists yet (the help-page line is unapproved), so silence today is
-    // expected. Arm it once the route is announced; size the window from the
-    // first month of email rows.
+    // dormant (drizzle/0462), armed by drizzle/0466 with the help-page line that
+    // announces the route. Size the window from the first month of email rows.
     name: "test-submission-email",
     ownerOpe: "OPE-1625",
     label: "[TEST] emails to submit@ answered with a test report",

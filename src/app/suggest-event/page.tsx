@@ -26,7 +26,9 @@ import {
   PreviewPanel,
   usePreview,
 } from "@/components/test-submission/preview-button";
+import { PREFILL_BUTTON } from "@/components/test-submission/prefill-box";
 import { suggestFormToFields } from "@/lib/test-submission/form-fields";
+import { PREFILL_SOURCE_LABEL } from "@/lib/test-submission/prefill";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -150,6 +152,9 @@ export default function SuggestEventPage() {
   const [url, setUrl] = useState("");
   const [manualPaste, setManualPaste] = useState(false);
   const [pastedContent, setPastedContent] = useState("");
+  const [flyer, setFlyer] = useState<File | null>(null);
+  // What the flyer said, kept to tag the fields still holding it.
+  const [flyerData, setFlyerData] = useState<ExtractedEventData | null>(null);
 
   // Fetched content state
   const [fetchedContent, setFetchedContent] = useState("");
@@ -302,6 +307,7 @@ export default function SuggestEventPage() {
     }
 
     setError("");
+    setFlyerData(null);
 
     if (manualPaste) {
       if (!pastedContent.trim()) {
@@ -351,6 +357,45 @@ export default function SuggestEventPage() {
     }
   };
 
+  // OPE-1625 (John, 2026-12-23) — start from a flyer photo or PDF. The prefill
+  // endpoint reads it (dry run, saves nothing); from there the wizard is the
+  // same as for a link: duplicate check, venue match, review.
+  const handleFlyer = async () => {
+    if (!flyer) return;
+    const body = new FormData();
+    body.append("file", flyer);
+    // A flyer has no source page: drop anything left from a link or a paste.
+    setUrl("");
+    setPastedContent("");
+    setFetchedContent("");
+    setFetchedJsonLd(null);
+    setConfidence({});
+    setConfirmedVenueId(null);
+    setError("");
+    setStep("extracting");
+    // The file input remounts empty when this step comes back.
+    setFlyer(null);
+    try {
+      const res = await fetch("/api/v1/prefill-event", { method: "POST", body });
+      const data = (await res.json()) as {
+        extracted?: ExtractedEventData;
+        error?: { message: string };
+      };
+      if (!res.ok || !data.extracted) {
+        setError(data.error?.message ?? "We could not read that.");
+        setStep("url-input");
+        return;
+      }
+      setExtractedData(data.extracted);
+      setFlyerData(data.extracted);
+      setStep("duplicate-check");
+      await handleDuplicateCheck(data.extracted, "");
+    } catch {
+      setError("We could not reach the server. Try again.");
+      setStep("url-input");
+    }
+  };
+
   // Step: AI Extract
   const handleExtract = async (
     content: string,
@@ -388,14 +433,14 @@ export default function SuggestEventPage() {
   };
 
   // Step: Check for duplicates
-  const handleDuplicateCheck = async (eventData: ExtractedEventData) => {
+  const handleDuplicateCheck = async (eventData: ExtractedEventData, sourceUrl: string = url) => {
     try {
       setDedupStagesSkipped(null);
       const res = await fetch("/api/suggest-event/check-duplicate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sourceUrl: url || undefined,
+          sourceUrl: sourceUrl || undefined,
           name: eventData.name || undefined,
           startDate: eventData.startDate || undefined,
         }),
@@ -576,6 +621,8 @@ export default function SuggestEventPage() {
     setUrl("");
     setManualPaste(false);
     setPastedContent("");
+    setFlyer(null);
+    setFlyerData(null);
     setFetchedContent("");
     setFetchedJsonLd(null);
     setExtractedData({
@@ -621,7 +668,16 @@ export default function SuggestEventPage() {
   };
 
   // Confidence badge component
-  const ConfidenceBadge = ({ field }: { field: string }) => {
+  const ConfidenceBadge = ({ field }: { field: keyof ExtractedEventData }) => {
+    // A flyer read has no confidence scores; say where the value came from
+    // until the person changes it.
+    if (flyerData?.[field] && flyerData[field] === extractedData[field]) {
+      return (
+        <span className="ml-1 text-xs font-normal text-muted-foreground">
+          ({PREFILL_SOURCE_LABEL.flyer})
+        </span>
+      );
+    }
     const level = confidence[field];
     if (!level) return null;
 
@@ -835,6 +891,22 @@ export default function SuggestEventPage() {
                 </div>
               </>
             )}
+
+            <div className="border-t border-border pt-4">
+              <Label htmlFor="flyer">Upload a flyer (photo or PDF)</Label>
+              <div className="flex flex-wrap items-center gap-2 mt-1">
+                <input
+                  id="flyer"
+                  type="file"
+                  accept="image/*,application/pdf"
+                  onChange={(e) => setFlyer(e.target.files?.[0] ?? null)}
+                  className="block flex-1 min-w-0 text-sm"
+                />
+                <Button type="button" variant="outline" onClick={handleFlyer} disabled={!flyer}>
+                  {PREFILL_BUTTON}
+                </Button>
+              </div>
+            </div>
           </CardContent>
         </Card>
       )}
@@ -855,7 +927,7 @@ export default function SuggestEventPage() {
         <Card>
           <CardContent className="py-12 text-center">
             <Sparkles className="w-12 h-12 text-purple-600 mx-auto mb-4 animate-pulse" />
-            <h3 className="text-lg font-medium text-foreground">Analyzing page content...</h3>
+            <h3 className="text-lg font-medium text-foreground">Reading the event details...</h3>
             <p className="text-muted-foreground mt-2">AI is extracting event details</p>
           </CardContent>
         </Card>
