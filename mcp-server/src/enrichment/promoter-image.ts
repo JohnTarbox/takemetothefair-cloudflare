@@ -65,6 +65,22 @@ function lastSegment(url: string): string {
   }
 }
 
+/**
+ * OPE-1895 — the Wix media ID of an image URL (`582a23_7f81…~mv2.png`), the
+ * same for every transform of one upload. Null for a non-Wix URL. Exported for
+ * the extractor and tests.
+ */
+export function wixMediaId(url: string): string | null {
+  const m = url.match(/static\.wixstatic\.com\/media\/([^/?#"'\s]+)/i);
+  return m ? m[1] : null;
+}
+
+/** OPE-1895 — what the page itself says about which images are its logo. */
+export interface PromoterImagePageContext {
+  /** Wix media IDs used in the page's <header>, a site-logo element, or a "logo" image. */
+  logoMediaIds?: ReadonlySet<string>;
+}
+
 export type PromoterImageClass = "hero" | "logo";
 
 export interface ProbedPromoterImage {
@@ -80,8 +96,23 @@ export interface ProbedPromoterImage {
 /** Pure classifier — split out so tests can drive it without a network mock. */
 export function classifyPromoterImage(
   url: string,
-  dims: { width: number; height: number } | null
+  dims: { width: number; height: number } | null,
+  page: PromoterImagePageContext = {}
 ): ProbedPromoterImage {
+  // OPE-1895 — the page's own header / site-logo uses this very upload, so it
+  // is the site's logo whatever its shape. Ocean State Artisans' og:image is a
+  // 754×391 wordmark that the shape rule alone read as a confident hero.
+  // Checked first: no size or filename rule may promote it back to a hero.
+  const mediaId = wixMediaId(url);
+  if (mediaId !== null && page.logoMediaIds?.has(mediaId)) {
+    return {
+      url,
+      width: dims?.width ?? null,
+      height: dims?.height ?? null,
+      classification: "logo",
+      heroConfident: false,
+    };
+  }
   const hasLogoToken = LOGO_URL_TOKEN.test(url);
   // OPE-1687 — a banner/header/newsletter graphic is never a logo. Without a
   // confirmed hero it stages as an UNconfident hero (never auto-applied).
@@ -126,7 +157,10 @@ export function classifyPromoterImage(
  * rejects Range, times out, non-image) resolves to a logo classification with
  * null dimensions — a dead image is a signal, never a throw.
  */
-export async function probePromoterImage(rawUrl: string): Promise<ProbedPromoterImage | null> {
+export async function probePromoterImage(
+  rawUrl: string,
+  page: PromoterImagePageContext = {}
+): Promise<ProbedPromoterImage | null> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -149,13 +183,13 @@ export async function probePromoterImage(rawUrl: string): Promise<ProbedPromoter
     // 206 (honored Range) or 200 (CDN ignored it, sent full body) both fine.
     if (!res.ok && res.status !== 206) {
       res.cancel();
-      return classifyPromoterImage(rawUrl, null);
+      return classifyPromoterImage(rawUrl, null, page);
     }
     const contentType = res.headers.get("content-type");
     const bytes = await res.bytesPrefix(PROBE_BYTES);
     const dims = parseImageDimensions(bytes, contentType);
-    return classifyPromoterImage(rawUrl, dims);
+    return classifyPromoterImage(rawUrl, dims, page);
   } catch {
-    return classifyPromoterImage(rawUrl, null);
+    return classifyPromoterImage(rawUrl, null, page);
   }
 }

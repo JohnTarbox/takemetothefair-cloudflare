@@ -32,6 +32,12 @@ export interface PromoterSignal {
 export interface PromoterExtraction {
   /** og:image / twitter:image URL (absolute), un-probed. Feeds hero+logo. */
   ogImage?: string;
+  /**
+   * OPE-1895 — Wix media IDs the page uses as its logo: inside <header>, inside
+   * an element whose id/class/data-testid names a logo, or on an <img> whose
+   * alt/id/class says "logo". An og:image among them is never a hero.
+   */
+  logoMediaIds?: string[];
   /** Meta / og description (highest-confidence prose available). */
   description?: PromoterSignal;
   /** platform→url JSON string, e.g. {"facebook":"https://facebook.com/x"}. */
@@ -71,6 +77,24 @@ function extractOgImageUrl(html: string, baseUrl: string): string | undefined {
   return undefined;
 }
 
+/** How far past an opening logo-marked element its image can sit (Wix nests a few wrappers). */
+const LOGO_ELEMENT_REACH = 1500;
+
+/** OPE-1895 — see `PromoterExtraction.logoMediaIds`. Exported for tests. */
+export function pageLogoMediaIds(html: string): string[] {
+  const ids = new Set<string>();
+  const add = (chunk: string) => {
+    for (const m of chunk.matchAll(/static\.wixstatic\.com\/media\/([^/?#"'\s]+)/gi)) ids.add(m[1]);
+  };
+  for (const m of html.matchAll(/<header\b[\s\S]*?<\/header>/gi)) add(m[0]);
+  const LOGO_ATTR = /\b(?:alt|id|class|data-testid)=["'][^"']*logo[^"']*["']/i;
+  for (const m of html.matchAll(/<img\b[^>]*>/gi)) if (LOGO_ATTR.test(m[0])) add(m[0]);
+  for (const m of html.matchAll(/<(?:div|a|span|figure|wow-image)\b[^>]*>/gi)) {
+    if (LOGO_ATTR.test(m[0])) add(html.slice(m.index!, m.index! + LOGO_ELEMENT_REACH));
+  }
+  return [...ids];
+}
+
 /**
  * Pull promoter enrichment signals from a rendered page. Contact / social /
  * description come from the shared vendor extractor (identical semantics);
@@ -81,7 +105,11 @@ export function extractPromoterSignals(html: string, sourceUrl: string): Promote
   const out: PromoterExtraction = {};
 
   const og = extractOgImageUrl(html, sourceUrl);
-  if (og) out.ogImage = og;
+  if (og) {
+    out.ogImage = og;
+    const logos = pageLogoMediaIds(html);
+    if (logos.length > 0) out.logoMediaIds = logos;
+  }
 
   if (v.description) {
     out.description = {
