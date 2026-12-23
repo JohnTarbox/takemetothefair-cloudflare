@@ -3625,6 +3625,22 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     expectedWindowHours: 720,
     lastEvidenceAt: (db) => maxTs(db, eventEditProposals, eventEditProposals.createdAt),
   },
+  {
+    // OPE-1834 — the occurred-sweep drafts next year's page (hidden PENDING,
+    // ingestion_method auto_rollover) when an annual event ends. It produced
+    // nothing for months because two gates refused every row, and nothing said
+    // so. Window: the thinnest month (January 2026) had 7 eligible events end,
+    // and ~58% of events already have a next-year page, so 21 days could go
+    // quiet honestly; 45 days spans January into February. Seeded live in
+    // drizzle/0458.
+    name: "rollover-drafts",
+    ownerOpe: "OPE-1834",
+    label: "Next year's page drafted when an annual event ends (auto_rollover)",
+    priority: "P1",
+    expectedWindowHours: 45 * 24,
+    lastEvidenceAt: (db) =>
+      maxTs(db, events, events.createdAt, eq(events.ingestionMethod, "auto_rollover")),
+  },
 ];
 
 /** A probe joined to its enablement anchor + newest evidence — the input to the

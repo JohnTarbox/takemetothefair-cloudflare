@@ -163,7 +163,16 @@ export async function readWaitingSubmissions(
       suggesterEmail: events.suggesterEmail,
     })
     .from(events)
-    .where(and(eq(events.status, "PENDING"), isNull(events.mergedInto)))
+    .where(
+      and(
+        eq(events.status, "PENDING"),
+        isNull(events.mergedInto),
+        // OPE-1834 — rollover DRAFTS are their own queue (a queue run reviews
+        // and publishes them), not submissions awaiting review. NULL-safe:
+        // most rows have no ingestion_method, and `<>` alone drops NULLs.
+        sql`coalesce(${events.ingestionMethod}, '') <> 'auto_rollover'`
+      )
+    )
     .orderBy(events.createdAt);
 
   const shape = (r: (typeof rows)[number]): WaitingSubmission => ({

@@ -13,6 +13,19 @@
  * "what gets inherited" decision, so a partial caller object can never produce
  * a hollow edition.
  *
+ * OPE-1834 (John 2026-12-22, option A) — the job had never created a page:
+ * of 1,416 APPROVED 2026 events in an annual series only 7 carried a
+ * recurrence_rule and 847 had day rows, and those two gates refused the rest
+ * (0 `event.auto_rollover` rows, ever). Now:
+ *   - an event in an `annual` series rolls as FREQ=YEARLY even with no rule;
+ *   - day rows no longer refuse (none are copied anyway). What that gate used
+ *     to keep out is excluded on purpose instead: Farmers Market events,
+ *     season-long runs (> 31 days), and any series holding more than one
+ *     edition in the source's year (per-date recurring markets, OPE-812);
+ *   - the edition is born a hidden PENDING DRAFT, not a public TENTATIVE row.
+ *     A queue run fixes its text, picture and projected date, then publishes
+ *     it as TENTATIVE. Ticket prices are dropped with the fee and deadline.
+ *
  * Scope (see Dev-Brief-K27 + the approved plan):
  *   - Rolls FREQ=YEARLY only (covers annual INTERVAL=1 and biennial INTERVAL=2).
  *     WEEKLY/MONTHLY/DAILY are event_days-modeled ongoing series, not discrete
@@ -40,20 +53,17 @@ import {
   unsafeSlug,
   type Slug,
 } from "@takemetothefair/utils";
-import {
-  events,
-  eventDays,
-  eventSeries,
-  adminActions,
-  promoters,
-  raiseEventReviewFlag,
-} from "./schema.js";
+import { events, eventSeries, adminActions, promoters, raiseEventReviewFlag } from "./schema.js";
 import { isCeasedPromoter } from "./promoters/succession.js";
-import { recomputeEventCompleteness } from "./helpers.js";
+import { parseJsonArray, recomputeEventCompleteness } from "./helpers.js";
 import type { Db } from "./db.js";
 import { loadGuardVenue } from "./venues/lifecycle.js";
 
 const PENDING_DATES_TAG = "dates-pending-official";
+
+/** OPE-1834 — longer than this is a season, not an edition (farm stands,
+ *  summer-long markets). 31 days keeps month-long festivals rolling. */
+export const ROLLOVER_MAX_SPAN_DAYS = 31;
 
 export interface RolloverOptions {
   /** How the rollover was triggered — recorded in the audit payload. */
@@ -123,11 +133,35 @@ export async function rolloverEventIfRecurring(
   if (source.status !== "APPROVED") {
     return { created: false, skipReason: "source-not-approved" };
   }
+  // OPE-1834 — the series is read up front: an annual series is itself the
+  // evidence of a yearly cadence when the event carries no rule.
+  const [series] = source.seriesId
+    ? await db
+        .select({ editionMode: eventSeries.editionMode })
+        .from(eventSeries)
+        .where(eq(eventSeries.id, source.seriesId))
+        .limit(1)
+    : [];
   const parsed = parseRecurrenceRule(source.recurrenceRule);
-  if (!parsed) return { created: false, skipReason: "no-recurrence-rule" };
-  if (parsed.freq !== "YEARLY") return { created: false, skipReason: "unsupported-cadence" };
+  let rule = source.recurrenceRule;
+  let basis: "recurrence_rule" | "annual_series" = "recurrence_rule";
+  if (!parsed) {
+    if (series?.editionMode !== "annual") {
+      return { created: false, skipReason: "no-recurrence-rule" };
+    }
+    rule = "FREQ=YEARLY";
+    basis = "annual_series";
+  } else if (parsed.freq !== "YEARLY") {
+    return { created: false, skipReason: "unsupported-cadence" };
+  }
   if (source.discontinuousDates) return { created: false, skipReason: "discontinuous-dates" };
   if (!source.startDate || !source.endDate) return { created: false, skipReason: "missing-dates" };
+  if (parseJsonArray(source.categories).includes("Farmers Market")) {
+    return { created: false, skipReason: "farmers-market" };
+  }
+  if (source.endDate.getTime() - source.startDate.getTime() > ROLLOVER_MAX_SPAN_DAYS * 86_400_000) {
+    return { created: false, skipReason: "season-long" };
+  }
 
   // OPE-979 — a promoter that stopped trading does not run next year's show.
   // Rolling it would publish a TENTATIVE edition under a dead company (the
@@ -144,13 +178,28 @@ export async function rolloverEventIfRecurring(
     }
   }
 
-  const [{ count: dayCount }] = await db
-    .select({ count: sql<number>`count(*)` })
-    .from(eventDays)
-    .where(eq(eventDays.eventId, sourceEventId));
-  if (dayCount > 0) return { created: false, skipReason: "event-days-backed" };
+  // OPE-1834 — the old `event-days-backed` refusal is gone (it refused 847 of
+  // the 1,416 annual editions). Its real job was keeping per-date recurring
+  // markets out; this is that guard stated directly: an "annual" series that
+  // holds two editions in one calendar year is not annual.
+  if (source.seriesId && series?.editionMode === "annual") {
+    const y = source.startDate.getUTCFullYear();
+    const [{ count: sameYear }] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(events)
+      .where(
+        and(
+          eq(events.seriesId, source.seriesId),
+          gte(events.startDate, new Date(Date.UTC(y, 0, 1))),
+          lt(events.startDate, new Date(Date.UTC(y + 1, 0, 1))),
+          isNull(events.mergedInto),
+          ne(events.status, "REJECTED")
+        )
+      );
+    if (Number(sameYear) > 1) return { created: false, skipReason: "several-per-year" };
+  }
 
-  const next = computeNextOccurrence(source.startDate, source.endDate, source.recurrenceRule);
+  const next = computeNextOccurrence(source.startDate, source.endDate, rule);
   if (!next) return { created: false, skipReason: "cannot-compute-next" };
 
   // --- OPE-1327: multi-edition series bucket by (series, edition key) ---------
@@ -161,11 +210,6 @@ export async function rolloverEventIfRecurring(
   // 2027 → 2028-10), and idempotency is "this series already holds that key".
   let rolledEditionKey: string | null = null;
   if (source.seriesId) {
-    const [series] = await db
-      .select({ editionMode: eventSeries.editionMode })
-      .from(eventSeries)
-      .where(eq(eventSeries.id, source.seriesId))
-      .limit(1);
     if (series?.editionMode === "multi") {
       rolledEditionKey = deriveEditionKey(next.start);
       if (!rolledEditionKey) return { created: false, skipReason: "cannot-compute-next" };
@@ -213,6 +257,27 @@ export async function rolloverEventIfRecurring(
     );
   const existing = candidates.find((c) => normalizeName(c.name) === normalizedSourceName);
   if (existing && !rolledEditionKey) return { created: false, skipReason: "edition-exists" };
+
+  // OPE-1834 — on an annual series the series is the identity: next year's
+  // page may already be linked under a different name or promoter (755 of the
+  // 1,282 2026 events have one). A name match alone would draft a duplicate.
+  if (source.seriesId && series?.editionMode === "annual") {
+    const [held] = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(
+        and(
+          eq(events.seriesId, source.seriesId),
+          gte(events.startDate, yearStart),
+          lt(events.startDate, yearEnd),
+          isNull(events.mergedInto),
+          ne(events.status, "REJECTED"),
+          ne(events.id, sourceEventId)
+        )
+      )
+      .limit(1);
+    if (held) return { created: false, skipReason: "edition-exists" };
+  }
 
   // --- Derive the new edition's name + slug ---------------------------------
   // Swap a standalone source-year token (e.g. "Fryeburg Fair 2026") for the
@@ -281,15 +346,19 @@ export async function rolloverEventIfRecurring(
     categories: source.categories,
     tags: addTag(source.tags, PENDING_DATES_TAG),
     ticketUrl: source.ticketUrl,
-    ticketPriceMinCents: source.ticketPriceMinCents,
-    ticketPriceMaxCents: source.ticketPriceMaxCents,
+    // OPE-1834 — last year's ticket price is not next year's, and a draft
+    // must not carry a number nobody has sourced (same rule as the fee below).
+    ticketPriceMinCents: null,
+    ticketPriceMaxCents: null,
     imageUrl: source.imageUrl,
     imageFocalX: source.imageFocalX,
     imageFocalY: source.imageFocalY,
     // featured is an editorial promotion — never inherit it onto a skeleton.
     featured: false,
     commercialVendorsAllowed: source.commercialVendorsAllowed,
-    status: "TENTATIVE",
+    // OPE-1834 — a hidden DRAFT. A queue run reviews text, picture and the
+    // projected date, then publishes it as TENTATIVE. Never born public.
+    status: "PENDING",
     // Provenance: this edition was machine-generated, not externally sourced.
     //
     // OPE-483 — the three lines under this comment used to contradict it, copying
@@ -366,6 +435,7 @@ export async function rolloverEventIfRecurring(
       sourceSlug: source.slug,
       newSlug: finalSlug,
       recurrenceRule: source.recurrenceRule,
+      basis,
       nextStart: next.start.toISOString(),
       nextEnd: next.end.toISOString(),
       via: opts.via,

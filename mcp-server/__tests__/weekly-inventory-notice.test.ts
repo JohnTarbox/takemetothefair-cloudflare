@@ -52,3 +52,40 @@ describe("formatDelta (OPE-308)", () => {
     expect(formatDelta(142, null)).toBe("—");
   });
 });
+
+describe("OPE-1834 — rollover drafts are not waiting submissions", () => {
+  it("excludes PENDING auto_rollover drafts; a NULL ingestion_method still counts", async () => {
+    const { createTestDb } = await import("./setup-db.js");
+    const { readWaitingSubmissions } = await import("../src/weekly-inventory-notice.js");
+    const { events, promoters } = await import("../src/schema.js");
+    const { unsafeSlug } = await import("@takemetothefair/utils");
+    const { db } = createTestDb();
+    const now = new Date("2026-12-23T12:00:00Z");
+    const old = new Date("2026-12-01T12:00:00Z");
+    db.insert(promoters)
+      .values({ id: "p", companyName: "P", slug: unsafeSlug("p") })
+      .run();
+    for (const [id, method] of [
+      ["sub", null],
+      ["draft", "auto_rollover"],
+    ] as const) {
+      db.insert(events)
+        .values({
+          id,
+          name: `Event ${id}`,
+          slug: unsafeSlug(`event-${id}`),
+          promoterId: "p",
+          status: "PENDING",
+          ingestionMethod: method,
+          suggesterEmail: "someone@example.com",
+          startDate: new Date("2027-06-01T12:00:00Z"),
+          endDate: new Date("2027-06-01T12:00:00Z"),
+          createdAt: old,
+          updatedAt: old,
+        } as never)
+        .run();
+    }
+    const r = await readWaitingSubmissions(db as never, now);
+    expect(r.waiting.map((w) => w.name)).toEqual(["Event sub"]);
+  });
+});
