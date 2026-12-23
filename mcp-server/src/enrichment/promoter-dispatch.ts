@@ -377,7 +377,9 @@ async function buildProposals(
 
   // --- hero / logo from the single og:image candidate ---
   if (ex.ogImage) {
-    const probed = await probePromoterImage(ex.ogImage);
+    const probed = await probePromoterImage(ex.ogImage, {
+      logoMediaIds: new Set(ex.logoMediaIds ?? []),
+    });
     if (probed) {
       if (probed.classification === "hero" && isEmpty(row.heroImageUrl as string | null)) {
         proposals.push({
