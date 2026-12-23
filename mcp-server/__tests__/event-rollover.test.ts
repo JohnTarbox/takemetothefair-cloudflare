@@ -14,6 +14,7 @@ import {
   adminActions,
   promoters,
   eventReviewFlags,
+  eventSeries,
 } from "../src/schema.js";
 import { eq } from "drizzle-orm";
 import { unsafeSlug } from "@takemetothefair/utils";
@@ -67,7 +68,7 @@ function seedAnnual(overrides: Partial<typeof events.$inferInsert> = {}): string
 }
 
 describe("rolloverEventIfRecurring — happy path", () => {
-  it("creates a TENTATIVE next-year edition inheriting key fields", async () => {
+  it("creates a hidden PENDING next-year draft inheriting key fields (OPE-1834)", async () => {
     const sourceId = seedAnnual();
     const res = await rolloverEventIfRecurring(db, sourceId, {
       via: "cron",
@@ -80,7 +81,8 @@ describe("rolloverEventIfRecurring — happy path", () => {
 
     const [rolled] = db.select().from(events).where(eq(events.id, res.newEventId!)).all();
     expect(rolled.name).toBe("Fryeburg Fair 2027");
-    expect(rolled.status).toBe("TENTATIVE");
+    // OPE-1834 — a hidden draft; a queue run reviews it and publishes TENTATIVE.
+    expect(rolled.status).toBe("PENDING");
     expect(rolled.lifecycleStatus).toBe("TENTATIVE");
     expect(rolled.datesConfirmed).toBe(false);
     expect(rolled.startDate?.toISOString()).toBe("2027-10-04T12:00:00.000Z");
@@ -99,7 +101,9 @@ describe("rolloverEventIfRecurring — happy path", () => {
     expect(rolled.venueId).toBe("venue-1");
     expect(rolled.imageUrl).toBe("https://cdn.example.com/fryeburg.jpg");
     expect(rolled.imageFocalX).toBe(0.4);
-    expect(rolled.ticketPriceMinCents).toBe(1500);
+    // OPE-1834 — last year's ticket price is not carried onto a draft.
+    expect(rolled.ticketPriceMinCents).toBeNull();
+    expect(rolled.ticketPriceMaxCents).toBeNull();
     expect(rolled.recurrenceRule).toBe("FREQ=YEARLY;INTERVAL=1");
     // featured is NOT inherited onto a skeleton
     expect(rolled.featured).toBe(false);
@@ -318,7 +322,7 @@ describe("rolloverEventIfRecurring — idempotency + gates", () => {
     expect(res.skipReason).toBe("unsupported-cadence");
   });
 
-  it("skips event_days-backed series", async () => {
+  it("OPE-1834 — day rows no longer refuse, and none are copied", async () => {
     const sourceId = seedAnnual({ id: "evt-days", slug: unsafeSlug("days-2026") });
     db.insert(eventDays).values({ id: "ed-1", eventId: sourceId, date: "2026-10-04" }).run();
     const res = await rolloverEventIfRecurring(db, sourceId, {
@@ -326,7 +330,9 @@ describe("rolloverEventIfRecurring — idempotency + gates", () => {
       actorUserId: null,
       now: NOW,
     });
-    expect(res.skipReason).toBe("event-days-backed");
+    expect(res.created).toBe(true);
+    const days = db.select().from(eventDays).where(eq(eventDays.eventId, res.newEventId!)).all();
+    expect(days).toHaveLength(0);
   });
 
   it("skips discontinuous-dates events", async () => {
@@ -396,5 +402,96 @@ describe("OPE-1116 — rolled_from_event_id is a guarded lineage pointer", () =>
         .run()
     ).toThrow(/FOREIGN KEY/i);
     expect(db.select().from(events).where(eq(events.id, "evt-orphan-2027")).all()).toEqual([]);
+  });
+});
+
+describe("OPE-1834 — rolls from the annual series, with explicit exclusions", () => {
+  const roll = (id: string) =>
+    rolloverEventIfRecurring(db, id, { via: "cron", actorUserId: null, now: NOW });
+
+  function seedSeries(id: string, editionMode: "annual" | "multi" = "annual") {
+    db.insert(eventSeries)
+      .values({ id, canonicalSlug: unsafeSlug(`series-${id}`), name: `Series ${id}`, editionMode })
+      .run();
+  }
+
+  it("an annual-series event with NO rule rolls as yearly, recorded as basis=annual_series", async () => {
+    seedSeries("s-annual");
+    const id = seedAnnual({ recurrenceRule: null, seriesId: "s-annual" });
+    const res = await roll(id);
+    expect(res.created).toBe(true);
+    const [rolled] = db.select().from(events).where(eq(events.id, res.newEventId!)).all();
+    expect(rolled.status).toBe("PENDING");
+    expect(rolled.seriesId).toBe("s-annual");
+    expect(rolled.startDate?.getUTCFullYear()).toBe(2027);
+    // The draft does not invent a rule the source never had.
+    expect(rolled.recurrenceRule).toBeNull();
+    const [audit] = db
+      .select()
+      .from(adminActions)
+      .where(eq(adminActions.action, "event.auto_rollover"))
+      .all();
+    expect(JSON.parse(audit.payloadJson!).basis).toBe("annual_series");
+  });
+
+  it("a 2027 page already in the series under another name blocks a duplicate draft", async () => {
+    seedSeries("s-linked");
+    db.insert(promoters)
+      .values({ id: "promoter-2", companyName: "New Owner", slug: unsafeSlug("new-owner") })
+      .run();
+    const id = seedAnnual({ recurrenceRule: null, seriesId: "s-linked" });
+    seedAnnual({
+      id: "evt-2027-renamed",
+      name: "The Fryeburg Agricultural Fair",
+      slug: unsafeSlug("the-fryeburg-agricultural-fair-2027"),
+      promoterId: "promoter-2",
+      recurrenceRule: null,
+      seriesId: "s-linked",
+      status: "TENTATIVE",
+      startDate: new Date(Date.UTC(2027, 9, 3, 12)),
+      endDate: new Date(Date.UTC(2027, 9, 12, 12)),
+    });
+    expect((await roll(id)).skipReason).toBe("edition-exists");
+  });
+
+  it("no rule and no annual series still refuses", async () => {
+    seedSeries("s-multi", "multi");
+    const id = seedAnnual({ recurrenceRule: null, seriesId: "s-multi" });
+    expect((await roll(id)).skipReason).toBe("no-recurrence-rule");
+  });
+
+  it("refuses a Farmers Market", async () => {
+    seedSeries("s-fm");
+    const id = seedAnnual({
+      recurrenceRule: null,
+      seriesId: "s-fm",
+      categories: JSON.stringify(["Farmers Market"]),
+    });
+    expect((await roll(id)).skipReason).toBe("farmers-market");
+  });
+
+  it("refuses a season-long run (> 31 days)", async () => {
+    seedSeries("s-season");
+    const id = seedAnnual({
+      recurrenceRule: null,
+      seriesId: "s-season",
+      startDate: new Date(Date.UTC(2026, 5, 1, 12)),
+      endDate: new Date(Date.UTC(2026, 8, 30, 12)),
+    });
+    expect((await roll(id)).skipReason).toBe("season-long");
+  });
+
+  it("refuses a series holding two editions in one year (a per-date market)", async () => {
+    seedSeries("s-weekly");
+    const id = seedAnnual({ recurrenceRule: null, seriesId: "s-weekly" });
+    seedAnnual({
+      id: "evt-2026-b",
+      slug: unsafeSlug("fryeburg-fair-2026-b"),
+      recurrenceRule: null,
+      seriesId: "s-weekly",
+      startDate: new Date(Date.UTC(2026, 10, 4, 12)),
+      endDate: new Date(Date.UTC(2026, 10, 4, 12)),
+    });
+    expect((await roll(id)).skipReason).toBe("several-per-year");
   });
 });

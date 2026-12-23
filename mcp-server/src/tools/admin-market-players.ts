@@ -13,6 +13,11 @@
  *     that with undefined.
  *   - Snapshots and SERP ranks are INSERT-only. The trend is the product; an
  *     update-in-place tool would quietly destroy it, so none is offered.
+ *   - OPE-414 rework (drizzle/0457): role, supplier link and source reliability
+ *     are three ORTHOGONAL facts. `roles` is a set (a rival can also be one of
+ *     our promoters), `promoter_id` names which promoter when `supplier` is a
+ *     role, and `reliability` says how far to trust the site as a source.
+ *     `relationship` stays the single primary posture for existing callers.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -29,7 +34,76 @@ import {
   MARKET_PLAYER_THREAT_LEVELS,
   MARKET_PLAYER_THREAT_TRENDS,
   MARKET_PLAYER_STATUSES,
+  MARKET_PLAYER_ROLES,
+  MARKET_PLAYER_RELIABILITY,
+  promoters,
 } from "../schema.js";
+
+type Role = (typeof MARKET_PLAYER_ROLES)[number];
+type Relationship = (typeof MARKET_PLAYER_RELATIONSHIPS)[number];
+
+/** Parse the stored JSON roles set. A row the 0457 backfill never reached
+ *  (roles NULL) falls back to its scalar relationship, so a reader never sees
+ *  an empty set for a row that plainly has a posture. */
+export function rolesOf(row: { roles: string | null; relationship: string }): Role[] {
+  if (row.roles) {
+    try {
+      const parsed = JSON.parse(row.roles);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((r): r is Role =>
+          (MARKET_PLAYER_ROLES as readonly string[]).includes(r)
+        );
+      }
+    } catch {
+      // fall through to the scalar
+    }
+  }
+  return [row.relationship as Role];
+}
+
+/** Work out the roles set an upsert should store. Pure, so it is tested alone.
+ *
+ *  - explicit `roles` win, as a de-duplicated set in canonical order;
+ *  - a `relationship` change with no `roles` swaps the old posture out of the
+ *    existing set for the new one (competitor → partner must not leave the row
+ *    still claiming to be a competitor), keeping any other roles such as supplier;
+ *  - the primary `relationship` is always a member of the set. */
+export function resolveRoles(input: {
+  roles?: readonly Role[];
+  relationship?: Relationship;
+  existing?: { roles: string | null; relationship: string } | null;
+}): { roles: Role[]; relationship: Relationship | undefined } {
+  const relationship = input.relationship;
+  let set: Role[];
+  if (input.roles && input.roles.length > 0) {
+    set = [...input.roles];
+  } else if (input.existing) {
+    const current = rolesOf(input.existing);
+    set =
+      relationship && relationship !== input.existing.relationship
+        ? current.filter((r) => r !== input.existing!.relationship)
+        : current;
+  } else {
+    set = [relationship ?? "neutral"];
+  }
+  if (relationship) set.push(relationship);
+  const roles = MARKET_PLAYER_ROLES.filter((r) => set.includes(r));
+  // With roles given but no relationship, keep the scalar consistent: if the
+  // current posture is not in the new set, take the first posture-type role.
+  let rel = relationship;
+  if (!rel && input.roles && input.roles.length > 0) {
+    const current = (input.existing?.relationship ?? "neutral") as Relationship;
+    if (!roles.includes(current as Role)) {
+      rel = (roles.find((r) => r !== "supplier") as Relationship | undefined) ?? undefined;
+    }
+  }
+  return { roles, relationship: rel };
+}
+
+/** A register row as tools return it: `roles` as an array, not a JSON string. */
+function present<T extends { roles: string | null; relationship: string }>(row: T) {
+  return { ...row, roles: rolesOf(row) };
+}
 
 /** Normalize whatever the caller passed into a bare registrable domain:
  *  strip scheme, `www.`, any path, and lowercase. Without this the same site
@@ -85,10 +159,19 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
       "individual), `relationship` is what it is TO US (competitor / aggregator / partner /",
       "citation_source / neutral). visitmaine.com and maine.gov are government",
       "citation_sources — filtering on relationship='competitor' is how you avoid treating",
-      "a partner as a threat. Admin only.",
+      "a partner as a threat. A player can hold several `roles` at once — filter `role='supplier'`",
+      "to find rivals that are also our own promoters. `reliability` says how far to trust it as a",
+      "source. Admin only.",
     ].join(" "),
     {
       relationship: z.enum(MARKET_PLAYER_RELATIONSHIPS).optional(),
+      role: z
+        .enum(MARKET_PLAYER_ROLES)
+        .optional()
+        .describe(
+          "Match players holding this role in their roles SET (e.g. 'supplier' finds rivals that are also our promoters)."
+        ),
+      reliability: z.enum(MARKET_PLAYER_RELIABILITY).optional(),
       org_class: z.enum(MARKET_PLAYER_ORG_CLASSES).optional(),
       type: z.string().optional().describe("Free-text type, exact match (e.g. 'directory')."),
       threat_level: z.enum(MARKET_PLAYER_THREAT_LEVELS).optional(),
@@ -98,6 +181,10 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
     async (params) => {
       const conditions = [
         params.relationship ? eq(marketPlayers.relationship, params.relationship) : undefined,
+        params.role
+          ? sql`(EXISTS (SELECT 1 FROM json_each(coalesce(${marketPlayers.roles}, json_array(${marketPlayers.relationship}))) WHERE value = ${params.role}))`
+          : undefined,
+        params.reliability ? eq(marketPlayers.reliability, params.reliability) : undefined,
         params.org_class ? eq(marketPlayers.orgClass, params.org_class) : undefined,
         params.type ? eq(marketPlayers.type, params.type) : undefined,
         params.threat_level ? eq(marketPlayers.threatLevel, params.threat_level) : undefined,
@@ -115,12 +202,14 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
         count: rows.length,
         filters_applied: definedOnly({
           relationship: params.relationship,
+          role: params.role,
+          reliability: params.reliability,
           org_class: params.org_class,
           type: params.type,
           threat_level: params.threat_level,
           status: params.status,
         }),
-        players: rows,
+        players: rows.map(present),
       });
     }
   );
@@ -128,7 +217,8 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
   server.tool(
     "get_market_player",
     [
-      "OPE-414 — one market player with its latest snapshot and most recent SERP ranks.",
+      "OPE-414 — one market player with its roles set, its linked promoter (when it is one of our",
+      "suppliers), its source reliability, its latest snapshot and most recent SERP ranks.",
       "Accepts a domain (in any form — scheme/www/path are stripped) or the row id.",
       "Admin only.",
     ].join(" "),
@@ -141,7 +231,7 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
       if (!player) {
         return reply({ found: false, domain: normalizeDomain(params.domain) });
       }
-      const [snapshots, ranks] = await Promise.all([
+      const [snapshots, ranks, promoterRows] = await Promise.all([
         db
           .select()
           .from(marketPlayerSnapshots)
@@ -154,10 +244,22 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
           .where(eq(marketPlayerSerpRanks.playerId, player.id))
           .orderBy(desc(marketPlayerSerpRanks.checkedAt))
           .limit(params.rank_limit ?? 10),
+        player.promoterId
+          ? db
+              .select({
+                id: promoters.id,
+                companyName: promoters.companyName,
+                slug: promoters.slug,
+              })
+              .from(promoters)
+              .where(eq(promoters.id, player.promoterId))
+              .limit(1)
+          : Promise.resolve([]),
       ]);
       return reply({
         found: true,
-        player,
+        player: present(player),
+        promoter: promoterRows[0] ?? null,
         latest_snapshot: snapshots[0] ?? null,
         recent_snapshots: snapshots,
         recent_ranks: ranks,
@@ -181,12 +283,31 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
       "sweep that re-checks has_schema cannot blank out an `owner` somebody researched by hand.",
       "",
       "Set `relationship` deliberately — it is our posture, not a fact about them. A government",
-      "tourism board that lists our events is a citation_source, not a competitor. Admin only.",
+      "tourism board that lists our events is a citation_source, not a competitor.",
+      "",
+      "`roles` is a SET: a site can be a competitor AND a supplier (one of our own promoters) at",
+      "once. Passing `roles` replaces the set. `promoter_id` links the supplier to our promoter and",
+      "requires `supplier` among the roles. `reliability` + `source_last_synced_at` record how far",
+      "to trust the site as a source, independently of its role. Admin only.",
     ].join(" "),
     {
       domain: z.string().min(1),
       name: z.string().optional(),
       relationship: z.enum(MARKET_PLAYER_RELATIONSHIPS).optional(),
+      roles: z
+        .array(z.enum(MARKET_PLAYER_ROLES))
+        .min(1)
+        .optional()
+        .describe("The full roles SET; replaces the stored set. e.g. ['competitor','supplier']."),
+      promoter_id: z
+        .string()
+        .optional()
+        .describe("Our promoter this site is. Requires 'supplier' in roles. Pass '' to clear."),
+      reliability: z.enum(MARKET_PLAYER_RELIABILITY).optional(),
+      source_last_synced_at: z
+        .string()
+        .optional()
+        .describe("ISO date the site's own content was last observed current."),
       org_class: z.enum(MARKET_PLAYER_ORG_CLASSES).optional(),
       type: z.string().optional(),
       geo_scope: z.string().optional(),
@@ -217,9 +338,54 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
         return reply({ ok: false, error: `unparseable registered_at: ${params.registered_at}` });
       }
 
+      const sourceLastSyncedAt = params.source_last_synced_at
+        ? new Date(params.source_last_synced_at)
+        : undefined;
+      if (sourceLastSyncedAt && Number.isNaN(sourceLastSyncedAt.getTime())) {
+        return reply({
+          ok: false,
+          error: `unparseable source_last_synced_at: ${params.source_last_synced_at}`,
+        });
+      }
+
+      const existing = await resolvePlayer(db, domain);
+      const touchesRoles = params.roles !== undefined || params.relationship !== undefined;
+      const resolved = touchesRoles
+        ? resolveRoles({ roles: params.roles, relationship: params.relationship, existing })
+        : null;
+      const finalRoles = resolved?.roles ?? (existing ? rolesOf(existing) : ["neutral" as Role]);
+
+      // promoter_id is only meaningful for a supplier. Check against the roles
+      // the row WILL have, so dropping 'supplier' while a link stands is refused
+      // too, not just adding a link to a non-supplier.
+      const promoterId =
+        params.promoter_id === undefined ? undefined : params.promoter_id.trim() || null;
+      const finalPromoterId =
+        promoterId !== undefined ? promoterId : (existing?.promoterId ?? null);
+      if (finalPromoterId && !finalRoles.includes("supplier")) {
+        return reply({
+          ok: false,
+          error:
+            "promoter_id is set but 'supplier' is not among the roles — add 'supplier' to roles, or clear promoter_id with ''",
+        });
+      }
+      if (promoterId) {
+        const [p] = await db
+          .select({ id: promoters.id })
+          .from(promoters)
+          .where(eq(promoters.id, promoterId))
+          .limit(1);
+        if (!p) return reply({ ok: false, error: `no promoter with id '${promoterId}'` });
+      }
+
       const fields = definedOnly({
         name: params.name,
-        relationship: params.relationship,
+        relationship: resolved?.relationship,
+        roles: resolved ? JSON.stringify(resolved.roles) : undefined,
+        promoterId,
+        reliability: params.reliability,
+        sourceLastSyncedAt,
+        reliabilityCheckedAt: params.reliability !== undefined ? now : undefined,
         orgClass: params.org_class,
         type: params.type,
         geoScope: params.geo_scope,
@@ -237,10 +403,16 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
         lastCheckedAt: params.mark_checked ? now : undefined,
       });
 
-      const existing = await resolvePlayer(db, domain);
       await db
         .insert(marketPlayers)
-        .values({ domain, createdAt: now, updatedAt: now, ...fields })
+        .values({
+          domain,
+          createdAt: now,
+          updatedAt: now,
+          // A new row always gets a roles set, even when the caller named none.
+          roles: JSON.stringify(finalRoles),
+          ...fields,
+        })
         .onConflictDoUpdate({
           target: marketPlayers.domain,
           set: { ...fields, updatedAt: now },
@@ -251,7 +423,7 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
         ok: true,
         action: existing ? "updated" : "created",
         fields_written: Object.keys(fields),
-        player: saved,
+        player: saved ? present(saved) : null,
       });
     }
   );
@@ -405,6 +577,8 @@ export function registerMarketPlayerTools(server: McpServer, db: Db, auth: AuthC
         found: true,
         domain: player.domain,
         relationship: player.relationship,
+        roles: rolesOf(player),
+        reliability: player.reliability,
         org_class: player.orgClass,
         snapshots,
         serp_ranks: ranks,

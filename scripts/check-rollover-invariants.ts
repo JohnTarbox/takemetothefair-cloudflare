@@ -28,7 +28,9 @@
  *   - `sourceUrl: null`       — no external page published this edition. (The
  *                               OPE-483 defect: 20 live `*-me-2027` rows carry
  *                               an inherited `mainefairs.net` URL that 404s.)
- *   - `status` / `lifecycleStatus: "TENTATIVE"` — not an announced event.
+ *   - `status: "PENDING"` — a draft for review, not a public page (OPE-1834,
+ *                               John's option A 2026-12-22; was "TENTATIVE").
+ *   - `lifecycleStatus: "TENTATIVE"` — not an announced event.
  *   - `rolledFromEventId` set — the lineage the live cohort is recognised by.
  *
  * ⚠️ What this guard does NOT do: assert that any of it is *rendered*. That is
@@ -86,9 +88,13 @@ const INVARIANTS: Array<{ pattern: RegExp; label: string; why: string }> = [
     why: "No external page published this edition. OPE-483 fixed this after the prior edition's URL was being inherited onto rows no source had published — a provenance pointer that cannot be followed is worse than none, because it looks sourced.",
   },
   {
-    pattern: /\bstatus:\s*"TENTATIVE"/,
-    label: 'status: "TENTATIVE"',
-    why: "APPROVED would put a machine-guessed date into the main listings with no hedge at all.",
+    // OPE-1834 — John's option A (2026-12-22): a rolled edition is a DRAFT the
+    // operator reviews, so it is PENDING (never public on its own). It was
+    // TENTATIVE (public, hedged) before. APPROVED or TENTATIVE would both
+    // publish a machine-guessed date without a person looking at it.
+    pattern: /\bstatus:\s*"PENDING"/,
+    label: 'status: "PENDING"',
+    why: "A rolled edition is a draft for operator review (OPE-1834). APPROVED would put a machine-guessed date into the main listings with no hedge at all; TENTATIVE would publish it with no person looking at it.",
   },
   {
     pattern: /\blifecycleStatus:\s*"TENTATIVE"/,

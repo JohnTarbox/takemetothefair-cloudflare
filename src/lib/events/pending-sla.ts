@@ -22,7 +22,7 @@
  * rows where waiting has already cost something irreversible.
  */
 
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import * as schema from "@/lib/db/schema";
 import { events, tunableThresholds } from "@/lib/db/schema";
@@ -126,7 +126,16 @@ export async function getPendingSlaReport(
         suggesterEmail: events.suggesterEmail,
       })
       .from(events)
-      .where(and(eq(events.status, "PENDING"), isNull(events.mergedInto)))
+      .where(
+        and(
+          eq(events.status, "PENDING"),
+          isNull(events.mergedInto),
+          // OPE-1834 — rollover DRAFTS are their own queue (a queue run reviews
+          // and publishes them), not submissions awaiting review. NULL-safe:
+          // most rows have no ingestion_method, and `<>` alone drops NULLs.
+          sql`coalesce(${events.ingestionMethod}, '') <> 'auto_rollover'`
+        )
+      )
       .orderBy(asc(events.createdAt))
   ).map((r) => toRow(r, now));
 

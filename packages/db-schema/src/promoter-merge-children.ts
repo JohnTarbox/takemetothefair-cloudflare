@@ -112,6 +112,8 @@ export const PROMOTER_CHILD_TABLES_HANDLED = [
   "promoter_api_keys.promoter_id",
   "promoter_api_event_refs.promoter_id",
   "promoter_enrichment_candidates.promoter_id",
+  // OPE-414
+  "market_players.promoter_id",
 ] as const;
 
 /** Promoter-referencing columns deliberately NOT repointed here, with the reason. */
@@ -308,7 +310,8 @@ export async function repointPromoterChildren(
       | typeof schema.promoterListArrivals
       | typeof schema.promoterOutreachAttempts
       | typeof schema.promoterApiKeys
-      | typeof schema.feedDiscrepancyBatches,
+      | typeof schema.feedDiscrepancyBatches
+      | typeof schema.marketPlayers,
     col:
       | typeof schema.eventSeries.promoterId
       | typeof schema.inboundNewsletters.promoterId
@@ -316,6 +319,7 @@ export async function repointPromoterChildren(
       | typeof schema.promoterOutreachAttempts.promoterId
       | typeof schema.promoterApiKeys.promoterId
       | typeof schema.feedDiscrepancyBatches.promoterId
+      | typeof schema.marketPlayers.promoterId
   ) => {
     const [{ n }] = await db
       .select({ n: sql<number>`count(*)` })
@@ -347,6 +351,10 @@ export async function repointPromoterChildren(
     schema.promoterOutreachAttempts.promoterId
   );
   await simple("promoter_api_keys", schema.promoterApiKeys, schema.promoterApiKeys.promoterId);
+  // OPE-414 — a market player that IS one of our promoters (role `supplier`)
+  // must follow that promoter through a merge, or the register's link points
+  // at the deleted loser (ON DELETE SET NULL would silently unlink it).
+  await simple("market_players", schema.marketPlayers, schema.marketPlayers.promoterId);
   // Batches move before any colliding contact is dropped below: a batch on a
   // dropped contact is re-pointed at the keeper's twin first.
   await simple(

@@ -66,6 +66,7 @@ function spamArgs(over: Record<string, unknown> = {}) {
     message: { rawSize: 70_000 } as never,
     parsed: { messageId: "<spam-1@example.com>" } as never,
     attachmentCount: 0,
+    attachments: [],
     routing: {
       aggregateConfidence: 0.97,
       spamRationale: "SEO solicitation",
@@ -130,6 +131,7 @@ describe("OPE-762 — the audit-noop path keeps its evidence too", () => {
         sendingHost: null,
       },
       attachmentCount: 0,
+      attachments: [],
       rawSize: 1234,
       messageId: "<audit-762@meetmeatthefair.com>",
       reason: "outbound-audit-copy",

@@ -1143,6 +1143,11 @@ const SCHEMA_SQL = `
     status TEXT NOT NULL DEFAULT 'unknown',
     notes TEXT,
     last_checked_at INTEGER,
+    roles TEXT,
+    promoter_id TEXT,
+    reliability TEXT,
+    source_last_synced_at INTEGER,
+    reliability_checked_at INTEGER,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );

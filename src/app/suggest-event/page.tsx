@@ -21,6 +21,12 @@ import {
   Clock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  PreviewButton,
+  PreviewPanel,
+  usePreview,
+} from "@/components/test-submission/preview-button";
+import { suggestFormToFields } from "@/lib/test-submission/form-fields";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -469,6 +475,9 @@ export default function SuggestEventPage() {
   };
 
   // Step: Submit event
+  // OPE-1625 — Preview: a dry run of the reviewed fields; saves nothing.
+  const preview = usePreview(() => suggestFormToFields(extractedData, url || null));
+
   const handleSubmit = async () => {
     if (!extractedData.name?.trim()) {
       setError("Event name is required");
@@ -1353,11 +1362,18 @@ export default function SuggestEventPage() {
                     <ChevronLeft className="w-4 h-4 mr-1" />
                     Back
                   </Button>
-                  <Button onClick={handleSubmit}>
-                    Submit Event
-                    <ChevronRight className="w-4 h-4 ml-1" />
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <PreviewButton
+                      onClick={preview.run}
+                      loading={preview.state.kind === "loading"}
+                    />
+                    <Button onClick={handleSubmit}>
+                      Submit Event
+                      <ChevronRight className="w-4 h-4 ml-1" />
+                    </Button>
+                  </div>
                 </div>
+                <PreviewPanel state={preview.state} />
               </CardContent>
             </Card>
           </div>

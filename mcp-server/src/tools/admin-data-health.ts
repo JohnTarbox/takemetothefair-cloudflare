@@ -42,6 +42,41 @@ import type { Db } from "../db.js";
 import { findSlugCollisionPairs } from "../slug-collision-invariant.js";
 import type { AuthContext } from "../auth.js";
 
+/** OPE-467 — epoch SECONDS (D1 date columns are seconds in raw SQL) of
+ *  2026-08-19, the first day `attachment_skips` was written (PR #928). Rows
+ *  before it cannot have recorded a skip, so they are history, not a leak. */
+export const ATTACHMENT_SKIPS_RECORDED_SINCE_S = Date.UTC(2026, 7, 19) / 1000;
+
+/** OPE-467 — claimed vs stored vs skipped per lane, with `unaccounted_live` as
+ *  the fault number. Exported so it is tested without the whole report. */
+export async function readAttachmentCapture(db: Db) {
+  const storedExpr = sql`((length(coalesce(${inboundEmails.attachmentRefs}, '')) - length(replace(coalesce(${inboundEmails.attachmentRefs}, ''), '"key"', ''))) / 5)`;
+  // A skip whose reason starts `ocr-skipped:` describes a file that WAS
+  // stored (OPE-1578, `isStoredSkip`), so it is already in `stored` and
+  // must not be counted again — prod read unaccounted_live = -2 without this.
+  const skippedExpr = sql`(((length(coalesce(${inboundEmails.attachmentSkips}, '')) - length(replace(coalesce(${inboundEmails.attachmentSkips}, ''), '"reason"', ''))) / 8) - ((length(coalesce(${inboundEmails.attachmentSkips}, '')) - length(replace(coalesce(${inboundEmails.attachmentSkips}, ''), '"ocr-skipped:', ''))) / 13))`;
+  const legacyQuarantinedExpr = sql`(CASE WHEN ${inboundEmails.attachmentRefs} IS NULL AND ${inboundEmails.attachmentSkips} IS NULL AND (${inboundEmails.intent} = 'spam' OR ${inboundEmails.status} = 'audit-noop' OR ${inboundEmails.status} LIKE 'held-%') THEN ${inboundEmails.attachmentCount} ELSE 0 END)`;
+  const rows = await db
+    .select({
+      lane: inboundEmails.toAddress,
+      emails: sql<number>`count(*)`,
+      claimed: sql<number>`coalesce(sum(${inboundEmails.attachmentCount}), 0)`,
+      stored: sql<number>`coalesce(sum(${storedExpr}), 0)`,
+      skipped: sql<number>`coalesce(sum(${skippedExpr}), 0)`,
+      legacy_quarantined: sql<number>`coalesce(sum(${legacyQuarantinedExpr}), 0)`,
+      unaccounted_live: sql<number>`coalesce(sum(CASE WHEN ${inboundEmails.receivedAt} >= ${ATTACHMENT_SKIPS_RECORDED_SINCE_S} THEN ${inboundEmails.attachmentCount} - ${storedExpr} - ${skippedExpr} - ${legacyQuarantinedExpr} ELSE 0 END), 0)`,
+    })
+    .from(inboundEmails)
+    .where(sql`${inboundEmails.attachmentCount} > 0`)
+    .groupBy(inboundEmails.toAddress);
+  return rows.map((r) => ({
+    ...r,
+    unaccounted:
+      Number(r.claimed) - Number(r.stored) - Number(r.skipped) - Number(r.legacy_quarantined),
+    unaccounted_live: Number(r.unaccounted_live),
+  }));
+}
+
 const TWENTY_EIGHT_DAYS_SECS = 28 * 24 * 60 * 60;
 /** OPE-526 — window for the vendor-application capture probe. 90d is wide
  *  enough that a low-volume lane still shows a meaningful denominator; a 28d
@@ -520,17 +555,18 @@ export function registerDataHealthTool(server: McpServer, db: Db, auth: AuthCont
       // `unaccounted` is the only number here that is a fault. A skip is a
       // policy decision now that it is recorded; a part that is neither stored
       // nor explained is a part that went missing.
-      const attachmentCapture = await db
-        .select({
-          lane: inboundEmails.toAddress,
-          emails: sql<number>`count(*)`,
-          claimed: sql<number>`coalesce(sum(${inboundEmails.attachmentCount}), 0)`,
-          stored: sql<number>`coalesce(sum((length(coalesce(${inboundEmails.attachmentRefs}, '')) - length(replace(coalesce(${inboundEmails.attachmentRefs}, ''), '"key"', ''))) / 5), 0)`,
-          skipped: sql<number>`coalesce(sum((length(coalesce(${inboundEmails.attachmentSkips}, '')) - length(replace(coalesce(${inboundEmails.attachmentSkips}, ''), '"reason"', ''))) / 8), 0)`,
-        })
-        .from(inboundEmails)
-        .where(sql`${inboundEmails.attachmentCount} > 0`)
-        .groupBy(inboundEmails.toAddress);
+      //
+      // OPE-467 recheck (2026-12-23) — two corrections to what "unaccounted"
+      // counted, both measured in prod before changing anything:
+      //   * 8 of the 33 were attachments on SPAM rows. Quarantine never runs
+      //     capture, by policy, and until this fix it recorded no skip either.
+      //     New quarantined rows now carry `not-captured:quarantined` skips;
+      //     older ones (NULL refs + NULL skips on a spam / audit-noop / held
+      //     row) are counted here as `legacy_quarantined`, not as lost.
+      //   * the other 25 predate skip recording (2026-08-19, the #928 deploy)
+      //     and are unrecoverable history. `unaccounted_live` counts only rows
+      //     received since then: THAT is the number that must be 0.
+      const attachmentCapture = await readAttachmentCapture(db);
 
       // ── OPE-472: the three series invariants ─────────────────────────
       //
@@ -879,10 +915,10 @@ export function registerDataHealthTool(server: McpServer, db: Db, auth: AuthCont
             // `captureAttachments` did not exist until commit 9de7b361
             // (OPE-68), so those attachments were never filtered — there was
             // nothing to filter them. Not backfillable; the raw MIME is gone.
-            attachment_capture: attachmentCapture.map((r) => ({
-              ...r,
-              unaccounted: Number(r.claimed) - Number(r.stored) - Number(r.skipped),
-            })),
+            // `unaccounted_live` is the fault number (rows since 2026-08-19,
+            // when skips began to be recorded); `unaccounted` keeps the
+            // all-time total, legacy history included.
+            attachment_capture: attachmentCapture,
             // OPE-472 — series parentage.
             //
             // Read `orphan_since_jul_with_venue` (should be 0) for "is the

@@ -8040,6 +8040,24 @@ export const MARKET_PLAYER_RELATIONSHIPS = [
 ] as const;
 export type MarketPlayerRelationship = (typeof MARKET_PLAYER_RELATIONSHIPS)[number];
 
+/** OPE-414 rework — the SET of roles a player holds. Superset of the
+ *  relationship values plus `supplier`: one domain can be a SERP rival AND one
+ *  of our own promoters (newenglandcraftfairs.com), and a scalar cannot say so. */
+export const MARKET_PLAYER_ROLES = [
+  "competitor",
+  "supplier",
+  "aggregator",
+  "partner",
+  "citation_source",
+  "neutral",
+] as const;
+export type MarketPlayerRole = (typeof MARKET_PLAYER_ROLES)[number];
+
+/** OPE-414 rework — how far we trust the site as a SOURCE, independent of its
+ *  role. NULL = never assessed (not the same as 'unknown'). */
+export const MARKET_PLAYER_RELIABILITY = ["reliable", "stale", "unreliable", "unknown"] as const;
+export type MarketPlayerReliability = (typeof MARKET_PLAYER_RELIABILITY)[number];
+
 export const MARKET_PLAYER_THREAT_LEVELS = ["none", "low", "medium", "high"] as const;
 export const MARKET_PLAYER_THREAT_TRENDS = ["rising", "steady", "falling", "unknown"] as const;
 export const MARKET_PLAYER_STATUSES = ["active", "dormant", "dead", "unknown"] as const;
@@ -8078,6 +8096,16 @@ export const marketPlayers = sqliteTable(
     status: text("status", { enum: MARKET_PLAYER_STATUSES }).notNull().default("unknown"),
     notes: text("notes"),
     lastCheckedAt: integer("last_checked_at", { mode: "timestamp" }),
+    /** OPE-414 rework (drizzle/0457): JSON array of MARKET_PLAYER_ROLES — a set,
+     *  so a rival can also be a supplier. `relationship` stays the primary posture. */
+    roles: text("roles"),
+    /** Set when `supplier` is one of the roles: which of OUR promoters this is. */
+    promoterId: text("promoter_id").references(() => promoters.id, { onDelete: "set null" }),
+    reliability: text("reliability", { enum: MARKET_PLAYER_RELIABILITY }),
+    /** Last date the site's own content was observed current. */
+    sourceLastSyncedAt: integer("source_last_synced_at", { mode: "timestamp" }),
+    /** When we last assessed `reliability`. */
+    reliabilityCheckedAt: integer("reliability_checked_at", { mode: "timestamp" }),
     createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
     updatedAt: integer("updated_at", { mode: "timestamp" })
       .notNull()
@@ -8085,6 +8113,8 @@ export const marketPlayers = sqliteTable(
   },
   (t) => [
     uniqueIndex("idx_market_players_domain").on(t.domain),
+    index("idx_market_players_promoter").on(t.promoterId),
+    index("idx_market_players_reliability").on(t.reliability),
     index("idx_market_players_relationship").on(t.relationship),
     index("idx_market_players_org_class").on(t.orgClass),
     index("idx_market_players_threat").on(t.threatLevel),
