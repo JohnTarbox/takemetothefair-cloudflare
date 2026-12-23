@@ -138,6 +138,64 @@ export function isContiguousDaily(openDays: EventDay[]): boolean {
   return areDatesContiguous(openDays.map((d) => d.date));
 }
 
+/** OPE-1898 (John's ruling A on OPE-443, 2026-09-30) — one rendered line of the
+ *  per-day list: a run of CALENDAR-consecutive days that would render
+ *  identically. A run of one is a plain day row, unchanged. */
+export interface ScheduleRun {
+  key: string;
+  days: EventDay[];
+  first: EventDay;
+  last: EventDay;
+}
+
+/** Everything a schedule row shows for a day. Two days merge only when this
+ *  matches, so a merged line never hides a difference the per-day row showed. */
+function displayKey(d: EventDay): string {
+  return JSON.stringify([
+    Boolean(d.closed),
+    d.openTime ?? null,
+    d.closeTime ?? null,
+    Boolean(d.closeTimeUnpublished),
+    Boolean(d.hoursUnpublished),
+    Boolean(d.vendorOnly),
+    dayNote(d),
+  ]);
+}
+
+/** OPE-1898 — group sorted days into runs. A run continues only while the next
+ *  day is exactly one calendar day later AND displays the same. Calendar
+ *  contiguity is required, not just list adjacency: merging a Saturdays-only
+ *  market into "Sat, Jun 6 – Sat, Oct 31" would imply the weekdays between are
+ *  open, and a visitor must be able to read the hours for any one date. */
+export function groupScheduleRuns(sortedDays: EventDay[]): ScheduleRun[] {
+  const runs: ScheduleRun[] = [];
+  for (const day of sortedDays) {
+    const prev = runs[runs.length - 1];
+    if (
+      prev &&
+      displayKey(prev.last) === displayKey(day) &&
+      areDatesContiguous([prev.last.date, day.date])
+    ) {
+      prev.days.push(day);
+      prev.last = day;
+    } else {
+      runs.push({ key: day.id, days: [day], first: day, last: day });
+    }
+  }
+  return runs;
+}
+
+/** OPE-1898 — the date cell of a run: both end dates, so any date's hours are
+ *  readable. The year is said once when both ends share it:
+ *  "Thu, Aug 13 – Sat, Aug 15, 2026". */
+export function formatRunDates(run: Pick<ScheduleRun, "first" | "last">): string {
+  const end = formatDateShort(run.last.date);
+  if (run.first.date === run.last.date) return end;
+  const start = formatDateShort(run.first.date);
+  const sameYear = run.first.date.slice(0, 4) === run.last.date.slice(0, 4);
+  return `${sameYear ? start.replace(/, \d{4}$/, "") : start} – ${end}`;
+}
+
 export function DailyScheduleDisplay({
   days,
   discontinuousDates = false,
@@ -264,7 +322,9 @@ function RecurringScheduleView({
   const cadenceText = cadenceLabel(cadence, openDays.length);
   const uniformHours = allSameHours(visibleDays);
   const hasVendorBadges = showVendorDays !== "hide" && visibleDays.some((d) => d.vendorOnly);
-  const longList = visibleDays.length > COLLAPSE_DATE_THRESHOLD;
+  // OPE-1898 — the list renders one line per run, so "long" counts lines.
+  const runs = groupScheduleRuns(visibleDays);
+  const longList = runs.length > COLLAPSE_DATE_THRESHOLD;
   const nextUpcoming = findNextUpcoming(openDays.map((d) => d.date));
 
   // The full per-date list is kept in a useState-driven toggle so admins/
@@ -330,7 +390,10 @@ function RecurringScheduleView({
             <p className="text-sm font-medium text-foreground mb-1">Dates:</p>
           )}
           <div className="space-y-1">
-            {visibleDays.map((day) => {
+            {runs.map((run) => {
+              // Every day in a run displays identically, so the first one
+              // stands for the whole line.
+              const day = run.first;
               const showHours =
                 !uniformHours || hasVendorBadges || day.closed || hoursUnknownWithNotes;
               const note = dayNote(day);
@@ -342,7 +405,7 @@ function RecurringScheduleView({
               );
               return (
                 <div
-                  key={day.id}
+                  key={run.key}
                   className={`flex items-start text-sm ${day.vendorOnly && showVendorDays === "badge" ? "text-amber-700" : ""}`}
                 >
                   {/* OPE-442 — `w-28` (7rem) was narrower than "Thu, Aug 13, 2026:",
@@ -359,7 +422,7 @@ function RecurringScheduleView({
                   <span
                     className={`min-w-28 shrink-0 whitespace-nowrap pr-3 ${day.vendorOnly && showVendorDays === "badge" ? "text-amber-600" : "text-muted-foreground"}`}
                   >
-                    {formatDateShort(day.date)}
+                    {formatRunDates(run)}
                     {showHours ? ":" : ""}
                   </span>
                   {day.closed ? (
