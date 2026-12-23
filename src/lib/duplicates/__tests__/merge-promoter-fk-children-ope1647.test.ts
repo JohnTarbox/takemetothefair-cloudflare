@@ -52,6 +52,7 @@ const CHILD_COUNTS: Array<[string, string]> = [
   ["promoter_import_rows", "promoter_id"],
   ["promoter_api_keys", "promoter_id"],
   ["promoter_api_event_refs", "promoter_id"],
+  ["market_players", "promoter_id"],
 ];
 const rowsFor = (id: string) =>
   Object.fromEntries(
@@ -187,6 +188,11 @@ function seed() {
        ('r-l','loser','EXT-1',0,0),
        ('r-l-own','loser','EXT-2',0,0)`
   );
+  // OPE-414 — a market player that is the loser promoter (role supplier).
+  run(
+    `INSERT INTO market_players (id, domain, roles, promoter_id, created_at, updated_at)
+     VALUES ('mp-l','loser-site.example','["competitor","supplier"]','loser',0,0)`
+  );
 }
 
 beforeEach(() => {
@@ -234,6 +240,7 @@ function expectEverythingOnTheKeeper() {
     promoter_import_rows: 2,
     promoter_api_keys: 1,
     promoter_api_event_refs: 2,
+    market_players: 1,
   });
   // The ticket's acceptance query.
   expect(
