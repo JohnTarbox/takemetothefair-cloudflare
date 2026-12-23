@@ -14,9 +14,10 @@
  * It ALERTS; it never deploys. A manual deploy.yml dispatch bypasses the CI
  * gate, so that stays a person's call — the recovery commands are in the email.
  *
- * The repo is public, so the GitHub API needs no token. Unauthenticated calls
- * share a 60/hour limit per egress IP, so a throttled or failed call is an
- * `unknown` and never an alert. An optional GITHUB_TOKEN secret lifts the limit.
+ * The repo is public, so no token is needed. Since the 12-20 send-back the
+ * reads go to github.com routes outside the REST API's 60/hour-per-egress-IP
+ * limit (github-public-read.ts); REST is only a fallback. A throttled or failed
+ * read is still an `unknown` and never an alert.
  *
  * OPE-1239 rework (review return 2026-10-04). Two false "not deployed" emails
  * (bcc76d0c 10-01 08:00, dbfe34d1 10-02 07:10): each SHA had read `ok` several
@@ -35,9 +36,15 @@ import { getDb, type Db } from "./db.js";
 import type { Env } from "./index.js";
 import { logError } from "./logger.js";
 import { sendEmailJob } from "./email-jobs.js";
+import {
+  GITHUB_REPO,
+  readCommitDateViaAtom,
+  readMainHeadViaGitRefs,
+  readPushRunsViaActionsPage,
+} from "./github-public-read.js";
 
 const SOURCE = "mcp:schedule:ci-trigger-watchdog";
-export const CI_WATCHDOG_REPO = "JohnTarbox/takemetothefair-cloudflare";
+export const CI_WATCHDOG_REPO = GITHUB_REPO;
 export const CI_WATCHDOG_GRACE_KEY = "ci_trigger_watchdog_grace_minutes";
 export const CI_WATCHDOG_DEFAULT_GRACE_MINUTES = 15;
 /** Heartbeat evidence — at most one row an hour, so a 10-minute cron is not 144 rows a day. */
@@ -94,7 +101,16 @@ export async function loadGraceMinutes(db: Db): Promise<number> {
 
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** Main's HEAD and its push-CI run count. Any failure → nulls (→ `unknown`). */
+/**
+ * Main's HEAD and its push-CI run count. Any failure → nulls (→ `unknown`).
+ *
+ * OPE-1239 (John's 12-20 send-back): each of the three facts is read first from
+ * github.com routes that spend no REST quota (github-public-read.ts) — the SHA
+ * from git's ref advertisement, its commit time from the commits Atom feed, the
+ * push runs from the push-filtered Actions page. Only a fact the token-free
+ * route could not give falls back to the REST API (with GITHUB_TOKEN if one is
+ * ever set). No token is needed.
+ */
 export async function readMainHead(
   fetchImpl: FetchLike,
   token?: string
@@ -104,39 +120,99 @@ export async function readMainHead(
   pushRuns: number | null;
   note: string;
 }> {
-  const headers: Record<string, string> = {
+  const notes: string[] = [];
+  // 1. SHA. Refs first; the REST commit call also yields the date, so keep it.
+  let sha: string | null = null;
+  let committedAt: Date | null = null;
+  const viaRefs = await readMainHeadViaGitRefs(fetchImpl);
+  if (viaRefs.sha) {
+    sha = viaRefs.sha;
+  } else {
+    notes.push(viaRefs.note);
+    const viaApi = await readCommitViaApi(fetchImpl, token);
+    if (!viaApi.sha) {
+      notes.push(viaApi.note);
+      return { sha: null, committedAt: null, pushRuns: null, note: notes.join("; ") };
+    }
+    sha = viaApi.sha;
+    committedAt = viaApi.committedAt;
+  }
+
+  // 2. Commit time, if the SHA came from refs.
+  if (!committedAt) {
+    const viaAtom = await readCommitDateViaAtom(fetchImpl, sha);
+    if (viaAtom.committedAt) {
+      committedAt = viaAtom.committedAt;
+    } else {
+      notes.push(viaAtom.note);
+      const viaApi = await readCommitViaApi(fetchImpl, token);
+      // Only trust a REST date for the SAME commit: main may have moved between reads.
+      if (viaApi.sha === sha && viaApi.committedAt) committedAt = viaApi.committedAt;
+      else notes.push(viaApi.sha && viaApi.sha !== sha ? "commits: main moved" : viaApi.note);
+    }
+  }
+  if (!committedAt) return { sha, committedAt: null, pushRuns: null, note: notes.join("; ") };
+
+  // 3. Push runs for that SHA.
+  const viaPage = await readPushRunsViaActionsPage(fetchImpl, sha);
+  if (viaPage.pushRuns !== null) {
+    return { sha, committedAt, pushRuns: viaPage.pushRuns, note: noteFor(notes, "ok") };
+  }
+  notes.push(viaPage.note);
+  try {
+    const r = await fetchImpl(
+      `${GITHUB_API}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&per_page=1`,
+      { headers: apiHeaders(token) }
+    );
+    if (!r.ok) {
+      notes.push(`runs HTTP ${r.status}`);
+      return { sha, committedAt, pushRuns: null, note: notes.join("; ") };
+    }
+    const runs = (await r.json()) as { total_count?: number };
+    if (typeof runs.total_count !== "number") {
+      notes.push("runs shape");
+      return { sha, committedAt, pushRuns: null, note: notes.join("; ") };
+    }
+    return { sha, committedAt, pushRuns: runs.total_count, note: noteFor(notes, "ok (REST runs)") };
+  } catch (err) {
+    notes.push(`runs fetch failed: ${err instanceof Error ? err.message : String(err)}`);
+    return { sha, committedAt, pushRuns: null, note: notes.join("; ") };
+  }
+}
+
+/** "ok", or "ok (after: <why a fallback was used>)" so a degraded read stays visible. */
+function noteFor(fallbackNotes: string[], ok: string): string {
+  return fallbackNotes.length ? `${ok} (after: ${fallbackNotes.join("; ")})` : ok;
+}
+
+const GITHUB_API = `https://api.github.com/repos/${CI_WATCHDOG_REPO}`;
+
+function apiHeaders(token?: string): Record<string, string> {
+  return {
     Accept: "application/vnd.github+json",
     "User-Agent": "meetmeatthefair-mcp-ci-watchdog",
     "X-GitHub-Api-Version": "2022-11-28",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
-  const api = `https://api.github.com/repos/${CI_WATCHDOG_REPO}`;
+}
+
+/** REST `commits/main`: SHA + committer date, or nulls with a reason. */
+async function readCommitViaApi(
+  fetchImpl: FetchLike,
+  token?: string
+): Promise<{ sha: string | null; committedAt: Date | null; note: string }> {
   try {
-    const c = await fetchImpl(`${api}/commits/main`, { headers });
-    if (!c.ok)
-      return { sha: null, committedAt: null, pushRuns: null, note: `commits HTTP ${c.status}` };
+    const c = await fetchImpl(`${GITHUB_API}/commits/main`, { headers: apiHeaders(token) });
+    if (!c.ok) return { sha: null, committedAt: null, note: `commits HTTP ${c.status}` };
     const commit = (await c.json()) as { sha?: string; commit?: { committer?: { date?: string } } };
-    const sha = commit.sha ?? null;
     const date = commit.commit?.committer?.date;
-    if (!sha || !date) return { sha, committedAt: null, pushRuns: null, note: "commit shape" };
-    const r = await fetchImpl(
-      `${api}/actions/workflows/ci.yml/runs?head_sha=${sha}&event=push&per_page=1`,
-      { headers }
-    );
-    if (!r.ok)
-      return { sha, committedAt: new Date(date), pushRuns: null, note: `runs HTTP ${r.status}` };
-    const runs = (await r.json()) as { total_count?: number };
-    return {
-      sha,
-      committedAt: new Date(date),
-      pushRuns: typeof runs.total_count === "number" ? runs.total_count : null,
-      note: "ok",
-    };
+    if (!commit.sha || !date)
+      return { sha: commit.sha ?? null, committedAt: null, note: "commit shape" };
+    return { sha: commit.sha, committedAt: new Date(date), note: "ok" };
   } catch (err) {
     return {
       sha: null,
       committedAt: null,
-      pushRuns: null,
       note: `fetch failed: ${err instanceof Error ? err.message : String(err)}`,
     };
   }
@@ -289,8 +365,8 @@ export async function runCiTriggerWatchdog(
         const hours = Math.floor(blindForMs / 3_600_000);
         const subject = `⚠️ CI-trigger watchdog is blind — no answer from GitHub for ${hours}h`;
         const body = [
-          `The watchdog has not had a real answer from the GitHub API for ${hours} hours (last: ${head.note}). While blind it cannot tell you a merge went undeployed.`,
-          `Usual cause: the unauthenticated 60/hour limit is shared with other Cloudflare egress. Fix: add a read-only GITHUB_TOKEN secret to the meetmeatthefair-mcp Worker (wrangler secret put GITHUB_TOKEN).`,
+          `The watchdog has not had a real answer from GitHub for ${hours} hours (last: ${head.note}). While blind it cannot tell you a merge went undeployed.`,
+          `It reads github.com's git refs, commits Atom feed and push-filtered Actions page first, then the REST API as a fallback. All of them failing for this long usually means GitHub changed one of those pages or is refusing Cloudflare's egress; the note above names which read failed.`,
           `Check main by hand meanwhile: gh run list --workflow ci.yml --branch main --event push --limit 3`,
         ];
         if (env.ALERT_EMAIL_TECHNICAL && env.EMAIL_JOBS) {

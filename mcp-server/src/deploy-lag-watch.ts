@@ -35,6 +35,11 @@ import { agentHeartbeats } from "./schema.js";
 import { getDb } from "./db.js";
 import { logError } from "./logger.js";
 import { CI_WATCHDOG_REPO } from "./ci-trigger-watchdog.js";
+import {
+  MAIN_REFS_URL,
+  parseMainFromRefAdvertisement,
+  readMainHeadViaGitRefs,
+} from "./github-public-read.js";
 import { sendEmailJob } from "./email-jobs.js";
 
 export const DEPLOY_LAG_WATCH_CODE = "watchdog:deploy-lag";
@@ -169,42 +174,9 @@ function githubHeaders(token?: string): Record<string, string> {
   };
 }
 
-/**
- * OPE-1739 — git's smart-HTTP ref advertisement for the public repo. It is not
- * the REST API, so it spends none of the 60/hour unauthenticated quota that the
- * Worker shares with every other tenant on Cloudflare's egress IPs — the quota
- * that left this watch reading `main=?(403)` on most ticks for 13 days.
- * Measured 2026-12-01: 200 `application/x-git-upload-pack-advertisement`, no
- * x-ratelimit headers, and the `refs/heads/main` line equal to `git rev-parse
- * origin/main`.
- */
-export const MAIN_REFS_URL = `https://github.com/${CI_WATCHDOG_REPO}.git/info/refs?service=git-upload-pack`;
-
-/** The `refs/heads/main` SHA in a pkt-line ref advertisement, or null. */
-export function parseMainFromRefAdvertisement(body: string): string | null {
-  // Each pkt-line is `<4 hex length><40 hex sha> <ref>`, ended by `\n` (or by
-  // `\0` + capabilities on the first ref line).
-  const m = /[0-9a-f]{4}([0-9a-f]{40}) refs\/heads\/main(?:\0|\n|$)/.exec(body);
-  return m ? m[1] : null;
-}
-
-async function readMainHeadViaGitRefs(
-  fetchImpl: FetchLike
-): Promise<{ sha: string | null; note: string }> {
-  try {
-    const r = await fetchImpl(MAIN_REFS_URL, {
-      headers: { "User-Agent": "meetmeatthefair-mcp-deploy-lag-watch" },
-    });
-    if (!r.ok) return { sha: null, note: `refs HTTP ${r.status}` };
-    const sha = parseMainFromRefAdvertisement(await r.text());
-    return sha ? { sha, note: "ok (git refs)" } : { sha: null, note: "refs shape" };
-  } catch (err) {
-    return {
-      sha: null,
-      note: `refs fetch failed: ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-}
+// OPE-1739's token-free ref read now lives in github-public-read.ts, shared with
+// the ci-trigger-watchdog (OPE-1239). Re-exported so existing imports keep working.
+export { MAIN_REFS_URL, parseMainFromRefAdvertisement };
 
 /**
  * Main's HEAD SHA, or null with a reason. OPE-1739: the git ref advertisement
