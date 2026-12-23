@@ -19,6 +19,7 @@ import {
 } from "@/lib/test-submission/check-calendar";
 import { CalendarFetchError } from "@/lib/test-submission/fetch-calendar";
 import { readOnlyDb } from "@/lib/test-submission/read-only-db";
+import { recordTestRun } from "@/lib/test-submission/record-run";
 
 const bodySchema = z.strictObject({ url: z.string().trim().min(1).max(2048) });
 
@@ -47,8 +48,14 @@ export async function POST(request: Request) {
   if (!parsed.success) return error(422, "invalid_url", "Send the calendar's web address as url.");
 
   try {
-    const report = await checkCalendar(readOnlyDb(getCloudflareDb()), parsed.data.url, {
+    const db = getCloudflareDb();
+    const report = await checkCalendar(readOnlyDb(db), parsed.data.url, {
       now: new Date(),
+    });
+    // OPE-1625 piece 4 — record the check (real db; the engine saw read-only).
+    // A truncated report summarizes the items it lists.
+    await recordTestRun(db, "check_calendar", report.items, {
+      sourceUrl: report.source.final_url || report.source.url,
     });
     return NextResponse.json(report, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {

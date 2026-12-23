@@ -68,6 +68,22 @@ export const submitEventSchema = z.object({
   // `discontinuousDates=true` on the resulting event row. Mutually
   // compatible with an explicit `eventDays` payload — eventDays wins.
   discontinuousDates: z.boolean().optional(),
+  // OPE-479 — per-weekday gate hours parsed from a published hours block by the
+  // URL extractor (0 = Sunday). The inbound-email pipeline spreads the extracted
+  // event into this body, so without these two fields zod stripped them here.
+  // Written to event_days only with a sourceUrl and when not `dayHoursShared`.
+  dayHours: z
+    .array(
+      z.object({
+        weekday: z.number().int().min(0).max(6),
+        openTime: z.string().nullable(),
+        closeTime: z.string().nullable(),
+        notes: z.array(z.string()),
+      })
+    )
+    .nullable()
+    .optional(),
+  dayHoursShared: z.boolean().optional(),
   specificDates: z.array(z.string()).nullable().optional(),
   submittedByUserId: z.string().optional(), // User who submitted (auto-filled for authenticated users)
   source: z.enum(["community", "vendor", "email"]).optional(), // Submission source

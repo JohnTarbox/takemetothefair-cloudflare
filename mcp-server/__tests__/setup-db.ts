@@ -2097,6 +2097,18 @@ const PRODUCTION_DEPLOYS_SQL = (() => {
   return sql.slice(0, sql.indexOf("INSERT INTO heartbeat_probes"));
 })();
 
+// OPE-1625 — test-submission runs, loaded from the migration itself (minus its
+// heartbeat_probes seed). The promoter merge repoints this table.
+const TEST_SUBMISSION_RUNS_SQL = (() => {
+  const sql = readFileSync(
+    join(__dirname, "../../drizzle/0460_ope1625_test_submission_runs.sql"),
+    "utf8"
+  );
+  if (!sql.includes("CREATE TABLE IF NOT EXISTS test_submission_runs"))
+    throw new Error("0460 shape changed — the loader is reading the wrong file");
+  return sql.slice(0, sql.indexOf("INSERT INTO heartbeat_probes"));
+})();
+
 const EMAIL_JOB_BODIES_SQL = (() => {
   const sql = readFileSync(
     join(__dirname, "../../drizzle/0442_ope1719_email_job_bodies.sql"),
@@ -2142,6 +2154,7 @@ export function createTestDb(): { db: TestDb; raw: Database.Database } {
   raw["exec"](FEED_DISCOVERY_SQL);
   raw["exec"](EMAIL_JOB_BODIES_SQL);
   raw["exec"](PRODUCTION_DEPLOYS_SQL);
+  raw["exec"](TEST_SUBMISSION_RUNS_SQL);
   raw["exec"](VENDOR_PROGRAMS_SQL);
   raw["exec"](SEARCH_METRICS_SQL);
   const db = drizzle(raw, { schema });

@@ -13,7 +13,13 @@
  * against a published flat 9-4) in a new place.
  */
 import { describe, expect, it } from "vitest";
-import { parseHoursBlock, applyHoursToDates, parseClockTime } from "../hours-block";
+import {
+  parseHoursBlock,
+  applyHoursToDates,
+  parseClockTime,
+  eventDaysFromHours,
+  eventRunDates,
+} from "../hours-block";
 
 /** Verbatim from marthasvineyardagriculturalsociety.org/the-fair. */
 const MV_HOURS = `
@@ -153,5 +159,62 @@ describe("shapes other organizers use", () => {
     const p = parseHoursBlock("Sunday: 10 AM to 6 PM\nSunday: 10 AM to 5 PM");
     expect(p).toHaveLength(1);
     expect(p[0].closeTime).toBe("17:00");
+  });
+});
+
+/**
+ * OPE-479 write half — the rows both creation paths now store. The fixture
+ * criterion: the specimen page yields exactly 4 event_days matching the live
+ * hand repair on ce52e387 (2026 edition, Thu 08-13 to Sun 08-16).
+ */
+describe("eventDaysFromHours — what gets written to event_days", () => {
+  const parsed = parseHoursBlock(MV_HOURS);
+
+  it("the specimen yields 4 rows: Thu-Sat 10:00-23:00, Sun 10:00-18:00", () => {
+    const rows = eventDaysFromHours(
+      parsed,
+      eventRunDates({ startDate: "2026-08-13", endDate: "2026-08-16" })
+    )!;
+    expect(rows.map((r) => [r.date, r.openTime, r.closeTime])).toEqual([
+      ["2026-08-13", "10:00", "23:00"],
+      ["2026-08-14", "10:00", "23:00"],
+      ["2026-08-15", "10:00", "23:00"],
+      ["2026-08-16", "10:00", "18:00"],
+    ]);
+    // Building times are notes, never hours.
+    expect(rows[0].notes).toContain("Barn closes at 9 PM");
+    expect(rows[3].notes).toContain("Hall, Barn, and Fiber Tent close at 5 PM");
+    expect(rows.every((r) => r.notes?.includes("Carnival Opens at 11 AM"))).toBe(true);
+  });
+
+  it("does not interpolate: an unpublished weekday keeps null hours but stays in the run", () => {
+    const onlySaturday = parseHoursBlock("Saturday: 9 AM to 4 PM");
+    const rows = eventDaysFromHours(
+      onlySaturday,
+      eventRunDates({ startDate: "2026-08-14", endDate: "2026-08-16" }) // Fri-Sun
+    )!;
+    expect(rows.map((r) => [r.date, r.openTime, r.closeTime])).toEqual([
+      ["2026-08-14", null, null],
+      ["2026-08-15", "09:00", "16:00"],
+      ["2026-08-16", null, null],
+    ]);
+  });
+
+  it("returns null (caller keeps its old behaviour) when nothing matches", () => {
+    expect(eventDaysFromHours([], ["2026-08-13"])).toBeNull();
+    expect(eventDaysFromHours(parsed, [])).toBeNull();
+    // A Monday-Wednesday run against a Thu-Sun block: no published day in it.
+    expect(
+      eventDaysFromHours(parsed, eventRunDates({ startDate: "2026-08-10", endDate: "2026-08-12" }))
+    ).toBeNull();
+  });
+
+  it("eventRunDates prefers specificDates and handles a one-day event", () => {
+    expect(
+      eventRunDates({ startDate: "2026-08-13", specificDates: ["2026-08-13", "2026-08-20"] })
+    ).toEqual(["2026-08-13", "2026-08-20"]);
+    expect(eventRunDates({ startDate: "2026-08-13" })).toEqual(["2026-08-13"]);
+    expect(eventRunDates({ startDate: "2026-08-16", endDate: "2026-08-13" })).toEqual([]);
+    expect(eventRunDates({ startDate: null })).toEqual([]);
   });
 });

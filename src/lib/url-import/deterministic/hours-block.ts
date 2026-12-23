@@ -223,3 +223,72 @@ export function applyHoursToDates(
 
   return out;
 }
+
+/**
+ * OPE-479 — turn parsed per-weekday hours into `event_days` rows for the
+ * dates an event actually runs.
+ *
+ * Every date of the run gets a row, so no day disappears from the event. A
+ * date whose weekday the organizer published gets those gate hours, and its
+ * building-level lines go in `notes`. A date whose weekday was NOT published
+ * keeps null hours. It is never filled in from a neighbouring day (the MDI
+ * rule in this file's header).
+ *
+ * Returns null when there is nothing to write: no parsed hours, no dates, or
+ * no date in the run matches a published weekday. The caller then falls back
+ * to its existing day-building, so this never makes an event's days worse.
+ */
+export interface EventDayFromHours {
+  date: string;
+  openTime: string | null;
+  closeTime: string | null;
+  notes: string | null;
+}
+
+export function eventDaysFromHours(
+  hours: ReadonlyArray<DayHours> | null | undefined,
+  dates: ReadonlyArray<string>
+): EventDayFromHours[] | null {
+  if (!hours || hours.length === 0 || dates.length === 0) return null;
+  const byWeekday = new Map(hours.map((h) => [h.weekday, h]));
+  let matched = 0;
+  const out = dates.map((date) => {
+    const d = new Date(`${date}T00:00:00Z`);
+    const h = Number.isFinite(d.getTime()) ? byWeekday.get(d.getUTCDay()) : undefined;
+    if (!h || (!h.openTime && !h.closeTime)) {
+      return { date, openTime: null, closeTime: null, notes: null };
+    }
+    matched++;
+    return {
+      date,
+      openTime: h.openTime,
+      closeTime: h.closeTime,
+      notes: h.notes.length > 0 ? h.notes.join(" ") : null,
+    };
+  });
+  return matched > 0 ? out : null;
+}
+
+/**
+ * The dates an event runs: `specificDates` when given, otherwise every day
+ * from `startDate` to `endDate` (or just `startDate`). ISO `YYYY-MM-DD` in,
+ * ISO out. Capped at 400 days so a bad range can't produce an unbounded list.
+ */
+export function eventRunDates(input: {
+  startDate: string | null | undefined;
+  endDate?: string | null;
+  specificDates?: ReadonlyArray<string> | null;
+}): string[] {
+  if (input.specificDates && input.specificDates.length > 0) return [...input.specificDates];
+  if (!input.startDate) return [];
+  const start = new Date(`${input.startDate.slice(0, 10)}T00:00:00Z`);
+  const end = new Date(`${(input.endDate || input.startDate).slice(0, 10)}T00:00:00Z`);
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) || end < start) {
+    return [];
+  }
+  const out: string[] = [];
+  for (let t = start.getTime(); t <= end.getTime() && out.length < 400; t += 86400000) {
+    out.push(new Date(t).toISOString().slice(0, 10));
+  }
+  return out;
+}

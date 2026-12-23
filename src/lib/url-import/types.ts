@@ -35,13 +35,14 @@ export interface ExtractedEventData {
   /**
    * OPE-479 — per-day hours lifted from a published "Fair Hours" block.
    *
-   * Deliberately NOT auto-written to `event_days`. `create_event_day` takes no
-   * citation parameter (the `event_days have no provenance` half of OPE-433),
-   * and hours are the field this project has already been burned on — the MDI
-   * incident stored an invented descending pattern against a published flat
-   * 9-4. Writing them at volume with no recorded source would make that worse,
-   * so these surface as reviewable extraction output until OPE-433 lands the
-   * provenance columns.
+   * Written to `event_days` (2026-12-23) by both creation paths, admin
+   * import-url and suggest-event submit, through `eventDaysFromHours`, and only
+   * when (1) the extraction produced a single candidate (`dayHoursShared` is not
+   * set) and (2) there is a source URL, which is recorded as an EVENT_DAY
+   * citation on each written day (OPE-433 scope 4). Hours are the field this
+   * project has been burned on (MDI's invented 10-5/10-4/10-3 against a
+   * published flat 9-4), so a day row must be able to say where its hours came
+   * from, and nothing is interpolated or carried between editions.
    *
    * `openTime`/`closeTime` are the GATE hours. Building- and attraction-level
    * times (Hall / Barn / Fiber Tent / carnival) are in `notes` and never in the
@@ -54,6 +55,12 @@ export interface ExtractedEventData {
     closeTime: string | null;
     notes: string[];
   }> | null;
+  /**
+   * OPE-479 — true when the same `dayHours` block was attached to more than one
+   * candidate from one page (a multi-edition page). Shared hours are shown for
+   * review but never written to `event_days`.
+   */
+  dayHoursShared?: boolean;
   specificDates: string[] | null; // ["YYYY-MM-DD", ...] for non-contiguous dates
   venueName: string | null;
   venueAddress: string | null;

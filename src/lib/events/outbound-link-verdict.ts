@@ -43,6 +43,14 @@
 
 export type LinkVerdict =
   | "ok"
+  /**
+   * OPE-436 (sweep) — Cloudflare's 520 when a Worker fetches the URL: the
+   * origin answered something the edge would not pass on. Measured 2026-12-23:
+   * 1,355 such checks in 7 days, and the sampled hosts (atlanticbrewing.com,
+   * capecodbeer.com) answer 301 to an ordinary client. It means "could not see
+   * the site from a Worker", never "the link is dead", so it is never raised.
+   */
+  | "unverifiable"
   | "permanent_redirect"
   | "tls_error_http_ok"
   | "http_404"
@@ -67,11 +75,14 @@ export interface ProbeOutcome {
   timedOut?: boolean;
   /** True when the redirect chain ended on a 301/308. */
   permanentRedirect?: boolean;
+  /** True when the edge could not show us the origin (Cloudflare 520). */
+  unverifiable?: boolean;
 }
 
 export function classifyProbe(o: ProbeOutcome): LinkVerdict {
   // DNS first: it subsumes everything else and is the highest-signal outcome.
   if (o.dnsFailed) return "dns_failure";
+  if (o.unverifiable) return "unverifiable";
   // TLS broken but the site answers over HTTP — reachable, just not securely.
   // Checked BEFORE the generic tls/timeout branches so the OPE-424 case can
   // never be reported as dead.
@@ -109,6 +120,7 @@ export function severityFor(v: LinkVerdict): LinkSeverity {
     case "tls_error_http_ok":
       return "NOTICE";
     case "ok":
+    case "unverifiable":
       return null;
   }
 }
@@ -116,6 +128,7 @@ export function severityFor(v: LinkVerdict): LinkSeverity {
 /** Consecutive failures required before a verdict is worth reporting. */
 export const MIN_CONSECUTIVE_FAILURES: Record<LinkVerdict, number> = {
   ok: Infinity,
+  unverifiable: Infinity,
   permanent_redirect: 1, // a 301 is stable information, not a flake
   tls_error_http_ok: 2,
   http_404: 2,

@@ -27,10 +27,12 @@ import {
   adminActions,
   bingLivenessLog,
   eventDataCitations,
+  entityDataCitations,
   eventDiscrepancies,
   emailSendLedger,
   emailDeliveryEvents,
   heartbeatProbes,
+  testSubmissionRuns,
   siteHealthRefreshState,
   agentHeartbeats,
   errorLogs,
@@ -84,6 +86,7 @@ import {
   ENRICH_PROPOSED_ACTION,
 } from "@/lib/inbound-enrich-on-match";
 import { AI_EXTRACTION_OK_MESSAGE, EXTRACT_LOG_SOURCE } from "@/lib/url-import/extract-telemetry";
+import { EVENT_LINK_SOURCE_FIELDS } from "@/lib/events/event-link-health";
 import type { StaleRed } from "@/lib/cpi/stale-reds";
 import type { AnyColumn, SQL } from "drizzle-orm";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
@@ -1798,6 +1801,27 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
         urlHealthChecks,
         urlHealthChecks.checkedAt,
         eq(urlHealthChecks.sourceField, "vendors.website")
+      ),
+  },
+  {
+    // OPE-436 — the event outbound-link sweep (ticket_url / application_url /
+    // source_url) RAN. Same daily driver as the promoter and vendor sweeps
+    // (EventDateDriftWorkflow, `0 6 * * *`), so 72h is three missed runs.
+    //
+    // ⚠️ Scoped to this sweep's OWN source fields. Plain 'events.source_url' is
+    // the drift sweep's (OPE-860) and would keep this probe green while the
+    // link sweep was dead — the OPE-865 defect.
+    name: "event-link-health-sweep",
+    ownerOpe: "OPE-436",
+    label: "Event outbound-link health sweep",
+    priority: "P1",
+    expectedWindowHours: 72,
+    lastEvidenceAt: (db) =>
+      maxTs(
+        db,
+        urlHealthChecks,
+        urlHealthChecks.checkedAt,
+        inArray(urlHealthChecks.sourceField, [...EVENT_LINK_SOURCE_FIELDS])
       ),
   },
   {
@@ -3640,6 +3664,40 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     expectedWindowHours: 45 * 24,
     lastEvidenceAt: (db) =>
       maxTs(db, events, events.createdAt, eq(events.ingestionMethod, "auto_rollover")),
+  },
+  {
+    // OPE-479 — a published hours block written to event_days. Both creation
+    // paths (admin import-url, suggest-event submit) cite the source page on
+    // every day they write from it, so the newest EVENT_DAY citation is the
+    // evidence the write path ran. ⚠️ 60 days is a PLACEHOLDER, not a
+    // measurement: only a single-candidate extraction of a page with a weekday
+    // hours block, and a source URL, writes. Re-size from the first real rows.
+    // Seeded live in drizzle/0459.
+    name: "published-hours-write",
+    ownerOpe: "OPE-479",
+    label: "Published hours blocks written to event_days with a cited source",
+    priority: "P1",
+    expectedWindowHours: 60 * 24,
+    lastEvidenceAt: (db) =>
+      maxTs(
+        db,
+        entityDataCitations,
+        entityDataCitations.createdAt,
+        eq(entityDataCitations.entityType, "EVENT_DAY")
+      ),
+  },
+  {
+    // OPE-1625 piece 4 — every test channel (Preview button, Check my
+    // calendar, promoter API dry run / test key) records a test_submission_runs
+    // row after its dry run. ⚠️ 30 days is a PLACEHOLDER: test traffic has never
+    // been measured, because nothing recorded it before this. Re-size from the
+    // first month of rows. Seeded live in drizzle/0460.
+    name: "test-submission-runs",
+    ownerOpe: "OPE-1625",
+    label: "Organizer test submissions recorded (for the OPE-1625 measures)",
+    priority: "P1",
+    expectedWindowHours: 30 * 24,
+    lastEvidenceAt: (db) => maxTs(db, testSubmissionRuns, testSubmissionRuns.createdAt),
   },
 ];
 

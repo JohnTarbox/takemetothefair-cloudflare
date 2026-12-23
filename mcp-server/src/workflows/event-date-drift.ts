@@ -55,6 +55,13 @@ interface ChunkResponse {
 const DEFAULT_MAX_CHUNKS = 50;
 /** OPE-1270 — vendor url-health chunks per daily run (see the loop's note). */
 export const VENDOR_URL_HEALTH_CHUNKS_PER_RUN = 20;
+/**
+ * OPE-436 — event outbound-link chunks per daily run. ~300 (field, url) pairs
+ * on live events in prod on 2026-12-23 = 6 chunks of 50; 10 is that plus
+ * headroom. The loop stops early once a chunk comes back short (nothing else
+ * is due — the route never re-checks a pair inside 20h).
+ */
+export const EVENT_LINK_HEALTH_CHUNKS_PER_RUN = 10;
 
 const SOURCE = "mcp:workflow:event-date-drift";
 
@@ -258,6 +265,49 @@ export class EventDateDriftWorkflow extends WorkflowEntrypoint<Env, EventDateDri
       }
     }
 
+    // OPE-436 — event outbound links (ticket_url / application_url /
+    // source_url) on live events, same driver and same reasons as the two
+    // sweeps above. Failures are logged and swallowed — link health never
+    // aborts the drift sweep.
+    const eventLinkHealth = { chunks: 0, examined: 0, raised: 0, failed: false };
+    for (let i = 0; i < EVENT_LINK_HEALTH_CHUNKS_PER_RUN; i++) {
+      try {
+        const res = await step.do(
+          `event-link-health-${i + 1}`,
+          { retries: { limit: 1, delay: "10 seconds" }, timeout: "5 minutes" },
+          async (): Promise<{ examined: number; raised: number }> => {
+            const u = `${this.env.MAIN_APP_URL}/api/admin/url-health/events/sweep?chunk=50`;
+            const init: RequestInit = {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Internal-Key": internalKeyToSend(this.env, this.env.INTERNAL_API_KEY),
+              },
+            };
+            const r = this.env.MAIN_APP
+              ? await this.env.MAIN_APP.fetch(mainAppBindingRequest(u, init))
+              : await fetch(u, init);
+            if (!r.ok) throw new Error(`event link-health ${r.status}@chunk${i + 1}`);
+            return (await r.json()) as { examined: number; raised: number };
+          }
+        );
+        eventLinkHealth.chunks++;
+        eventLinkHealth.examined += res.examined ?? 0;
+        eventLinkHealth.raised += res.raised ?? 0;
+        if ((res.examined ?? 0) < 50) break;
+      } catch (err) {
+        eventLinkHealth.failed = true;
+        await logError(this.env.DB, {
+          source: SOURCE,
+          message: "event link-health chunk failed; drift results are unaffected",
+          error: err,
+          sessionId: event.instanceId,
+          context: { chunk: i + 1, eventLinkHealth },
+        });
+        break;
+      }
+    }
+
     // OPE-987 — re-read upcoming events' organizer pages for a cancellation
     // notice (cape-cod-brew-fest sat SCHEDULED for ~39 days after its page said
     // "2026 Festival Canceled").
@@ -425,6 +475,7 @@ export class EventDateDriftWorkflow extends WorkflowEntrypoint<Env, EventDateDri
       ...totals,
       url_health: urlHealth,
       vendor_url_health: vendorUrlHealth,
+      event_link_health: eventLinkHealth,
       cancellation_recheck: cancellation,
       source_agreement: sourceAgreement,
     };

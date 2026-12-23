@@ -261,6 +261,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "promoter-url-health-sweep": 72,
       // OPE-1270 — same daily driver as the promoter sweep; three missed runs.
       "vendor-url-health-sweep": 72,
+      // OPE-436 — same daily driver as the vendor sweep; three missed runs.
+      "event-link-health-sweep": 72,
       // OPE-987 — run stamp of a pass on the daily 06:00Z drift workflow: one
       // missed run tolerated, two not.
       "organizer-cancellation-recheck": 48,
@@ -287,6 +289,10 @@ describe("OPE-975 — every probe's window is pinned", () => {
       // OPE-1834 — 45d: January 2026 had 7 eligible events end, ~58% already
       // with a next-year page, so a shorter window could go quiet honestly.
       "rollover-drafts": 1080,
+      // OPE-479 — PLACEHOLDER: no write has happened yet; re-size from real rows.
+      "published-hours-write": 60 * 24,
+      // OPE-1625 piece 4 — PLACEHOLDER: test traffic was never recorded before; re-size.
+      "test-submission-runs": 30 * 24,
       // OPE-1503 — measured post-tuning: longest gap between new rows 102h.
       "discrepancy-detection": 240,
       // OPE-1083 armed it at 336h (longest gap 166h); OPE-1735 re-measured: gaps

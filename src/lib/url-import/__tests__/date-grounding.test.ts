@@ -263,6 +263,34 @@ describe("OPE-479 — published hours reach the extracted candidates", () => {
     expect(hours.find((d) => d.weekday === 4)!.notes.join(" ")).toContain("Barn closes at 9 PM");
   });
 
+  it("a single candidate's hours are writable (not marked shared)", async () => {
+    const ai = mkAi({
+      response: JSON.stringify([{ name: "MV Fair 2026", startDate: "2026-08-13" }]),
+    });
+    const { events } = await extractMultipleEvents(ai, PAGE_WITH_HOURS, md);
+    expect(events).toHaveLength(1);
+    expect(events[0].dayHours?.length).toBeGreaterThan(0);
+    expect(events[0].dayHoursShared).toBeUndefined();
+  });
+
+  it("marks hours SHARED when one page yields several editions, so no edition writes them", async () => {
+    // The 08-20 ruling: do not carry one edition's hours to an edition the
+    // organizer has not published. The block is not tied to a year, so with
+    // two candidates neither may write it.
+    const ai = mkAi({
+      response: JSON.stringify([
+        { name: "MV Fair 2026", startDate: "2026-08-13", endDate: "2026-08-16" },
+        { name: "MV Fair 2027", startDate: "2027-08-19", endDate: "2027-08-22" },
+      ]),
+    });
+    const page = PAGE_WITH_HOURS + "\n    Thursday, August 19th to Sunday, August 22nd, 2027\n";
+    const { events } = await extractMultipleEvents(ai, page, md);
+    const withHours = events.filter((e) => (e.dayHours?.length ?? 0) > 0);
+    expect(events.length).toBeGreaterThan(1);
+    expect(withHours.length).toBe(events.length);
+    expect(withHours.every((e) => e.dayHoursShared === true)).toBe(true);
+  });
+
   it("leaves dayHours absent when the page publishes none", async () => {
     const ai = mkAi({
       response: JSON.stringify([{ name: "Some Fair 2026", startDate: "2026-08-13" }]),
