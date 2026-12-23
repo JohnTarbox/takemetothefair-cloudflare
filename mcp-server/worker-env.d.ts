@@ -36,6 +36,7 @@ interface __BaseEnv_WorkerEnv {
   MCP_OBJECT: DurableObjectNamespace<import("./src/index").MeetMeAtTheFairMCP>;
   BURST_COUNTER: DurableObjectNamespace<import("./src/index").BurstCounter>;
   MAIN_APP: Fetcher /* meetmeatthefair-app */;
+  APP_PAGE_CACHE: Fetcher /* meetmeatthefair-app#CachedPages */;
   SCHEMA_ORG_SYNC: Workflow<
     Parameters<import("./src/index").SchemaOrgSyncWorkflow["run"]>[0]["payload"]
   >;

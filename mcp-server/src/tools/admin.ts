@@ -300,6 +300,7 @@ import {
   validatePromoterSuccession,
 } from "../promoters/succession.js";
 import { mainAppFetchUrl } from "../main-app-fetch.js";
+import { purgeEdgePages, purgeInputFor, type PagePurgeBinding } from "../edge-purge.js";
 
 const PUBLIC_EVENT_SET = new Set<string>(PUBLIC_EVENT_STATUSES);
 const PUBLIC_VENDOR_SET = new Set<string>(PUBLIC_VENDOR_STATUSES);
@@ -307,6 +308,10 @@ const PUBLIC_VENDOR_SET = new Set<string>(PUBLIC_VENDOR_STATUSES);
 interface Env {
   MAIN_APP_URL: string;
   INTERNAL_API_KEY: string;
+  /** OPE-1865 — the app's CachedPages entrypoint (service binding with
+   *  `entrypoint = "CachedPages"`). Write tools call `purgePages` after a
+   *  commit. Optional: absent in dev, and purge is fail-soft. */
+  APP_PAGE_CACHE?: PagePurgeBinding;
   /** OPE-348 — the agent-silence drill runs the watchdog in-process, so it
    *  needs the D1 binding and the operator alert list. Optional because the
    *  tool refuses (rather than throws) when they are absent. */
@@ -1186,6 +1191,12 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
             actorUserId: auth.userId,
           })
         : null;
+
+      // OPE-1865 — a status change on a page that was or is now public changes
+      // the page (or removes it) and every listing it appears on.
+      if (env && (PUBLIC_EVENT_SET.has(previousStatus) || PUBLIC_EVENT_SET.has(params.status))) {
+        await purgeEdgePages(env, purgeInputFor("event", [event.slug]), "update_event_status");
+      }
 
       // IndexNow: distinguish first-publish from the TENTATIVE→APPROVED
       // upgrade — both transitions matter to the analytics tab. A bare
@@ -2622,6 +2633,22 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
             })),
           });
         }
+      }
+
+      // OPE-1865 — purge the edge page cache for this event (old and new slug)
+      // and the event listings, when the event was or is now public. Any field
+      // can show on the page, so unlike IndexNow this is not limited to
+      // "material" fields. Fail-soft; the 5-minute TTL is the backstop.
+      if (
+        env &&
+        (PUBLIC_EVENT_SET.has(event.status) ||
+          PUBLIC_EVENT_SET.has(String(updates.status ?? event.status)))
+      ) {
+        await purgeEdgePages(
+          env,
+          purgeInputFor("event", [event.slug, updates.slug as string | undefined]),
+          "update_event"
+        );
       }
 
       // IndexNow: ping if a material field changed on an already-public event.
@@ -4527,6 +4554,21 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
         }
       }
 
+      // OPE-1865 — purge the venue's page (old and new slug) and the venue
+      // listings when it was or is now public. Event pages that show this venue
+      // are left to the 5-minute TTL.
+      if (
+        env &&
+        (venue.status === "ACTIVE" ||
+          ((updates.status as string | undefined) ?? venue.status) === "ACTIVE")
+      ) {
+        await purgeEdgePages(
+          env,
+          purgeInputFor("venue", [venue.slug, updates.slug as string | undefined]),
+          "update_venue"
+        );
+      }
+
       // IndexNow: distinguish first-publish (INACTIVE→ACTIVE) from material
       // edits on already-ACTIVE venues so analytics can attribute pings.
       if (env) {
@@ -5500,6 +5542,17 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
         notes: "MCP update_vendor",
       });
 
+      // OPE-1865 — purge the vendor's page (old and new slug) and the vendor
+      // listings. Vendor rows carry no publication status, so every edit can
+      // show on the public profile.
+      if (env) {
+        await purgeEdgePages(
+          env,
+          purgeInputFor("vendor", [vendor.slug, updates.slug as string | undefined]),
+          "update_vendor"
+        );
+      }
+
       // IndexNow: ping when fields rendered on the public vendor page change.
       // The material list now includes Enhanced Profile fields (round-3) since
       // those changes affect what gets rendered on the public profile (gallery,
@@ -6291,6 +6344,15 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
       // can crawl-and-redirect from the old URL. Mirrors the main-app PATCH
       // /api/admin/promoters/[id] hook. A re-queue alone changes nothing public.
       const requeueOnly = requestedFields.length === 1 && requeue;
+      // OPE-1865 — purge the promoter's page (old and new slug) and the
+      // listing. A re-queue alone changes nothing public, same as IndexNow.
+      if (env && !requeueOnly) {
+        await purgeEdgePages(
+          env,
+          purgeInputFor("promoter", [promoter.slug, updates.slug as string | undefined]),
+          "update_promoter"
+        );
+      }
       if (env && !requeueOnly) {
         const newSlug = (updates.slug as string | undefined) ?? promoter.slug;
         const indexNowUrls: string[] = [publicUrlFor("promoters", newSlug)];
