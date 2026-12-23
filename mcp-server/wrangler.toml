@@ -297,6 +297,16 @@ SUBMIT_ADMIN_FORWARD = "jtarboxme@gmail.com"
 binding = "MAIN_APP"
 service = "meetmeatthefair-app"
 
+# OPE-1865 — the app's CACHED entrypoint, for purge-on-edit. A Workers Cache
+# purge only reaches entries of the entrypoint that calls it, so the write tools
+# call `env.APP_PAGE_CACHE.purgePages(...)` (an RPC method; RPC bypasses the
+# cache) rather than purging from here. Not a public route: only Workers in
+# this account can bind it. See mcp-server/src/edge-purge.ts.
+[[services]]
+binding = "APP_PAGE_CACHE"
+service = "meetmeatthefair-app"
+entrypoint = "CachedPages"
+
 [[routes]]
 pattern = "mcp.meetmeatthefair.com"
 custom_domain = true

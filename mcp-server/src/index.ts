@@ -182,6 +182,9 @@ type Env = WorkerEnv &
     // typically absent in local dev. When present, internal API calls (IndexNow
     // ping, future cross-Worker calls) skip the public-internet round-trip.
     MAIN_APP?: Fetcher;
+    // OPE-1865 — the app's CachedPages entrypoint (purge-on-edit). See
+    // src/edge-purge.ts; optional because purge is fail-soft.
+    APP_PAGE_CACHE?: import("./edge-purge.js").PagePurgeBinding;
     // Cloudflare Queues — producer side. Same bindings as the main app, so
     // MCP tools can enqueue work to the same consumer (this Worker, below).
     EMAIL_JOBS?: Queue;
