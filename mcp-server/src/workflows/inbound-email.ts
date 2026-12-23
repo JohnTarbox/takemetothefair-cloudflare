@@ -171,7 +171,14 @@ import {
   readFanoutAckMentionMinConfidence,
   resolveFanoutReplyRole,
 } from "../email-handlers/fanout-reply-leader.js";
-import { extractAllUrls, type AttachmentRef } from "../email-handler.js";
+import { extractAllUrls, scanAllBodyUrls, type AttachmentRef } from "../email-handler.js";
+import {
+  applySourceOutcomes,
+  buildSourceDispositions,
+  phaseASourceOutcomes,
+  safeParseArray,
+  type SourceDisposition,
+} from "../source-dispositions.js";
 // OPE-837 — same-site nav crawl. The fan-out above enumerates URLs in the
 // EMAIL; this enumerates pages on the fetched SITE, which is where price,
 // roster and vendor-application fields actually live.
@@ -2977,6 +2984,9 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             // null). Read here so the ocr-attachments step can fetch bytes +
             // OCR them into extra submit sources.
             attachmentRefs: inboundEmails.attachmentRefs,
+            // OPE-1894 — attachments refused at capture, so the per-source
+            // disposition record can name them as skipped (OPE-467 vocabulary).
+            attachmentSkips: inboundEmails.attachmentSkips,
             // B2: read the classifier sub-intent + body excerpt so we can
             // branch into the free-text extraction path when the sender
             // sent prose without a URL.
@@ -3296,6 +3306,29 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       }
     );
 
+    // OPE-1894 — one disposition per source, written BEFORE any branch returns,
+    // so every routed email has the record whichever path it takes. The
+    // multi-source fan-out overwrites the `attempted` entries with outcomes.
+    const sourceDispositions = buildSourceDispositions({
+      scanned: scanAllBodyUrls(bodyTextRaw),
+      cap: 10,
+      isFreeTextIntent,
+      bodyUsed: isFreeTextIntent || bodyHasSubstance,
+      attachmentRefs: safeParseArray<{ name: string; ocrSkipped?: boolean }>(
+        rowSnapshot.attachmentRefs
+      ),
+      attachmentSkips: safeParseArray<{ name: string; reason: string }>(
+        rowSnapshot.attachmentSkips
+      ),
+      ocrSourceNames: attachmentSources.flatMap((s) => (s.kind === "attachment" ? [s.name] : [])),
+    });
+    await this.persistSourceDispositions(
+      step,
+      "submit/record-source-dispositions",
+      messageRowId,
+      sourceDispositions
+    );
+
     // OPE-537 — the attachment branch below returns, so it never reaches the
     // decline record. Captured here so that record cannot misreport a run
     // that DID fan out as a skip.
@@ -3323,7 +3356,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         overflowed,
         bodyProseText,
         messageRowId,
-        instanceId
+        instanceId,
+        sourceDispositions
       );
     }
 
@@ -3400,7 +3434,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         overflowed,
         bodyProseText,
         messageRowId,
-        instanceId
+        instanceId,
+        sourceDispositions
       );
     }
 
@@ -3410,10 +3445,12 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // into a single 'ok-multi' reply at the end. Falls back to normal
     // single-URL path if multi-URL extraction yields zero or one URL
     // (e.g. classifier mislabeled or all candidates failed cleanUrl).
-    if (rowSnapshot.classifiedSubIntent === "multi_url" && rowSnapshot.bodyTextExcerpt) {
-      const allUrls = extractAllUrls(rowSnapshot.bodyTextExcerpt, "", 10).filter(
-        (u) => !isAiAnswerLink(u)
-      );
+    // OPE-1894 — read the FULL body, never the 500-char preview (the OPE-459
+    // truncation). This branch is unreachable today — `shouldFanOut` has
+    // already returned for any non-free-text body carrying a URL — but if a
+    // routing change ever revives it, it must not come back on the preview.
+    if (rowSnapshot.classifiedSubIntent === "multi_url" && bodyTextRaw) {
+      const allUrls = extractAllUrls(bodyTextRaw, "", 10).filter((u) => !isAiAnswerLink(u));
       if (allUrls.length >= 2) {
         const overflowed = allUrls.length >= 10;
         return await this.runMultiUrlPipeline(
@@ -3424,7 +3461,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
           rowSnapshot.attachmentCount > 0,
           overflowed,
           messageRowId,
-          rowSnapshot.bodyTextExcerpt ?? ""
+          bodyTextRaw
         );
       }
     }
@@ -4963,6 +5000,42 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
    * audit write doesn't fail the pipeline — telemetry is not load-bearing.
    * Per [[feedback_workflow_cosmetic_steps_failsoft]].
    */
+  /**
+   * OPE-1894 — write the per-source disposition record. Observability, so it
+   * fails soft like every other record in this workflow: losing it must not
+   * cost the submission. A failed write is logged, which is what the
+   * `source-dispositions` heartbeat probe backs up.
+   */
+  private async persistSourceDispositions(
+    step: WorkflowStep,
+    stepName: string,
+    messageRowId: string,
+    dispositions: SourceDisposition[]
+  ): Promise<void> {
+    await step.do(
+      stepName,
+      { retries: { limit: 1, delay: "2 seconds", backoff: "constant" }, timeout: "5 seconds" },
+      async () => {
+        try {
+          await getDb(this.env.DB)
+            .update(inboundEmails)
+            .set({
+              sourceDispositions: JSON.stringify(dispositions),
+              sourceDispositionsAt: new Date(),
+            })
+            .where(eq(inboundEmails.id, messageRowId));
+        } catch (err) {
+          await logError(getDb(this.env.DB), {
+            source: "mcp:workflow:source-dispositions",
+            message: "source dispositions persist failed",
+            error: err,
+            context: { messageRowId, stepName },
+          });
+        }
+      }
+    );
+  }
+
   private async persistExtractContextStep(
     step: WorkflowStep,
     stepName: string,
@@ -5460,7 +5533,9 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // prompt can prefer body dates over the linked page's (analyst D1).
     emailBody: string,
     messageRowId: string,
-    instanceId: string
+    instanceId: string,
+    // OPE-1894 — the routing-time record; Phase A writes outcomes over it.
+    sourceDispositions: SourceDisposition[]
   ): Promise<HandlerResult> {
     // OPE-501 item 2 — the source list, recorded BEFORE the fan-out.
     //
@@ -5697,6 +5772,19 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         });
       }
     }
+
+    // OPE-1894 — Phase A is the one place that knows, per source, whether it
+    // produced a candidate, failed, or read cleanly and found nothing. Recorded
+    // now, before A.7's crawl and A.9's collapse change what a candidate means.
+    await this.persistSourceDispositions(
+      step,
+      "submit/record-source-outcomes",
+      messageRowId,
+      applySourceOutcomes(
+        sourceDispositions,
+        phaseASourceOutcomes(sources, candidates, sourceFailures)
+      )
+    );
 
     // ── Phase A.7 (OPE-837): crawl the SITE's own nav. ────────────────
     //

@@ -286,6 +286,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "production-deploy-record": 240,
       // OPE-1560 — PLACEHOLDER, dormant until real proposal rows can size it.
       "listing-edit-proposals": 720,
+      // OPE-1894 — PLACEHOLDER: 48 submit routings in 90 days (gaps of days); re-size from real rows.
+      "source-dispositions": 30 * 24,
       // OPE-1834 — 45d: January 2026 had 7 eligible events end, ~58% already
       // with a next-year page, so a shorter window could go quiet honestly.
       "rollover-drafts": 1080,

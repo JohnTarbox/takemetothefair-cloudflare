@@ -1431,6 +1431,33 @@ export function extractAllUrls(text: string, html: string, cap: number = 10): st
   return out;
 }
 
+/**
+ * OPE-1894 — every URL in a text body, in order, deduped, NOT capped, with the
+ * denylisted ones kept and marked. extractAllUrls drops denylisted hosts and
+ * stops at its cap, so neither group left any trace; this is the scan the
+ * per-source disposition record is built from. Same regex and cleaning as
+ * extractAllUrls, so its first `cap` non-denylisted entries are exactly what
+ * extractAllUrls(text, "", cap) returns.
+ *
+ * `hardLimit` bounds a pathological body (a pasted link dump); 200 links is far
+ * past any real submission and keeps the stored JSON small.
+ */
+export function scanAllBodyUrls(
+  text: string,
+  hardLimit: number = 200
+): Array<{ url: string; denylisted: boolean }> {
+  const seen = new Set<string>();
+  const out: Array<{ url: string; denylisted: boolean }> = [];
+  for (const m of text.matchAll(/https?:\/\/[^\s<>"']+/g)) {
+    const cleaned = cleanUrl(m[0]);
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push({ url: cleaned, denylisted: isDenylistedHost(cleaned) });
+    if (out.length >= hardLimit) break;
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // OPE-68 — attachment capture (best-effort; NEVER throws into the handler)
 // ---------------------------------------------------------------------------
