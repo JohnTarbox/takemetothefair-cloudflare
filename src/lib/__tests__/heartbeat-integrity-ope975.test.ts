@@ -289,6 +289,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "rollover-drafts": 1080,
       // OPE-479 — PLACEHOLDER: no write has happened yet; re-size from real rows.
       "published-hours-write": 60 * 24,
+      // OPE-1625 piece 4 — PLACEHOLDER: test traffic was never recorded before; re-size.
+      "test-submission-runs": 30 * 24,
       // OPE-1503 — measured post-tuning: longest gap between new rows 102h.
       "discrepancy-detection": 240,
       // OPE-1083 armed it at 336h (longest gap 166h); OPE-1735 re-measured: gaps

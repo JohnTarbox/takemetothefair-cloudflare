@@ -32,6 +32,7 @@ import {
   emailSendLedger,
   emailDeliveryEvents,
   heartbeatProbes,
+  testSubmissionRuns,
   siteHealthRefreshState,
   agentHeartbeats,
   errorLogs,
@@ -3662,6 +3663,19 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
         entityDataCitations.createdAt,
         eq(entityDataCitations.entityType, "EVENT_DAY")
       ),
+  },
+  {
+    // OPE-1625 piece 4 — every test channel (Preview button, Check my
+    // calendar, promoter API dry run / test key) records a test_submission_runs
+    // row after its dry run. ⚠️ 30 days is a PLACEHOLDER: test traffic has never
+    // been measured, because nothing recorded it before this. Re-size from the
+    // first month of rows. Seeded live in drizzle/0460.
+    name: "test-submission-runs",
+    ownerOpe: "OPE-1625",
+    label: "Organizer test submissions recorded (for the OPE-1625 measures)",
+    priority: "P1",
+    expectedWindowHours: 30 * 24,
+    lastEvidenceAt: (db) => maxTs(db, testSubmissionRuns, testSubmissionRuns.createdAt),
   },
 ];
 

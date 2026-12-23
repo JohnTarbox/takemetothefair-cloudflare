@@ -10,6 +10,8 @@ export const dynamic = "force-dynamic";
  * Public and unauthenticated, like /api/v1/check-calendar, so: a per-IP cap
  * (fail-closed BurstCounter), a capped body, and NO WRITES — the engine gets a
  * read-only database handle, and failures go to the Worker log, not error_logs.
+ * The one write is OPE-1625 piece 4's `test_submission_runs` row (no personal
+ * data), made with the real handle after the dry run.
  * It fetches nothing outside our own database.
  *
  * Not linked from any page yet: the Preview buttons are a later PR, and their
@@ -25,6 +27,7 @@ import {
 } from "@/lib/test-submission/check-calendar";
 import { assessFormFields, type Cells } from "@/lib/test-submission/engine";
 import { readOnlyDb } from "@/lib/test-submission/read-only-db";
+import { recordTestRun } from "@/lib/test-submission/record-run";
 import { TEMPLATE_COLUMNS } from "@/lib/promoter-import/rows";
 
 const MAX_BODY_CHARS = 16_384;
@@ -79,10 +82,14 @@ export async function POST(request: Request) {
     if (v?.trim()) cells[k] = v.trim();
 
   try {
-    const item = await assessFormFields(readOnlyDb(getCloudflareDb()), cells, {
+    const db = getCloudflareDb();
+    const item = await assessFormFields(readOnlyDb(db), cells, {
       now: new Date(),
       source: "from the form",
     });
+    // OPE-1625 piece 4 — a note that a preview happened, with the real db. The
+    // engine above only ever saw the read-only handle.
+    await recordTestRun(db, "preview_form", [item]);
     return NextResponse.json({ dry_run: true, item }, { headers: { "Cache-Control": "no-store" } });
   } catch (e) {
     // Worker log only: this route writes nothing, error_logs included.
