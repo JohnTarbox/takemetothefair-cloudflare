@@ -118,7 +118,6 @@ describe("buildReply — B3 confidence tiers", () => {
         "❌ Couldn't extract event details from https://example.com/junk",
       ].join("\n"),
       hasAttachments: false,
-      overflowed: false,
     });
     expect(msg.text).toContain("Thanks for submitting 3 events");
     expect(msg.text).toContain('"Event A"');
@@ -127,15 +126,29 @@ describe("buildReply — B3 confidence tiers", () => {
     expect(msg.text).toContain("review pending submissions within 24 hours");
   });
 
-  it("ok-multi includes overflow note when caller flagged overflowed=true", () => {
+  it("ok-multi names the links the cap skipped (OPE-1894, approved wording)", () => {
     const msg = buildReply("ok-multi", "sender@example.com", {
       subject: "Many URLs",
       eventCount: 10,
       resultsText: "...processed list...",
-      overflowed: true,
+      linksTotal: 12,
+      linksRead: 10,
+      skippedLinksText: "https://a.example.org/1\nhttps://a.example.org/2",
     });
-    expect(msg.text).toContain("more than 10 URLs");
-    expect(msg.text).toContain("Reply with the remaining URLs");
+    expect(msg.text).toContain(
+      "Note: your email had 12 links and we read 10 of them. We didn't open these:\n" +
+        "• https://a.example.org/1\n• https://a.example.org/2\n" +
+        "Reply with any of them on their own and we'll handle those too."
+    );
+  });
+
+  it("ok-multi says nothing about unread links when every link was read", () => {
+    const msg = buildReply("ok-multi", "sender@example.com", {
+      subject: "Ten URLs",
+      eventCount: 10,
+      resultsText: "...",
+    });
+    expect(msg.text).not.toContain("didn't open");
   });
 
   it("ok-multi singular wording at eventCount=1 (edge case)", () => {
