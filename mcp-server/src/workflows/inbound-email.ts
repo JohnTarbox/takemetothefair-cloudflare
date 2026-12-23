@@ -4236,6 +4236,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
           submitEvent(this.env, extracted, fromAddress, {
             inboundEmailId: messageRowId,
             dedupWasBlind: dedup.dedupWasBlind === true,
+            dedupStagesSkipped: dedup.stagesSkipped ?? null,
             possibleDuplicateOf: dedup.existingEventId ?? null,
             sourceTexts,
           })
@@ -4270,6 +4271,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         submitEvent(this.env, extracted, fromAddress, {
           inboundEmailId: messageRowId,
           dedupWasBlind: dedup.dedupWasBlind === true,
+          dedupStagesSkipped: dedup.stagesSkipped ?? null,
           sourceTexts,
         })
     );
@@ -4571,6 +4573,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             submitEvent(this.env, perEvent, fromAddress, {
               inboundEmailId: messageRowId,
               dedupWasBlind: dedup.dedupWasBlind === true,
+              dedupStagesSkipped: dedup.stagesSkipped ?? null,
               sourceTexts,
             })
         );
@@ -6329,6 +6332,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             submitEvent(this.env, extracted, fromAddress, {
               inboundEmailId: messageRowId,
               dedupWasBlind: dedup.dedupWasBlind === true,
+              dedupStagesSkipped: dedup.stagesSkipped ?? null,
               // OPE-465 — this candidate's own text (its page, or its poster's
               // OCR text — OPE-1253), plus the email body.
               sourceTexts: candidateSourceTexts(cand, emailBody),
@@ -6698,6 +6702,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             submitEvent(this.env, extracted, fromAddress, {
               inboundEmailId: messageRowId,
               dedupWasBlind: dedup.dedupWasBlind === true,
+              dedupStagesSkipped: dedup.stagesSkipped ?? null,
               // OPE-465 — the page fetched for THIS url in the multi-URL loop.
               sourceTexts: [fetched.content],
             })

@@ -697,6 +697,21 @@ export const events = sqliteTable(
      * the human decision this column exists to represent faithfully.
      */
     rejectedAsDuplicateOf: text("rejected_as_duplicate_of"),
+    /**
+     * OPE-477 (drizzle/0464) — which dedup stages could NOT evaluate this row
+     * when it was created: a JSON array of `SkippedStage` values
+     * (`src/lib/duplicates/find-duplicate.ts`), sorted.
+     *
+     *   NULL — no dedup check is on record for this row: created before
+     *          0464, by a path that does not run dedup, or with
+     *          `force_create`.
+     *   "[]" — every stage ran and cleared it.
+     *   '["all:no-date","exact_url:no-source-url"]' — blind (OPE-804).
+     *
+     * Written in the same insert as the event, by every path that runs dedup
+     * first (guarded by dedup-stages-persisted-ope477.test.ts).
+     */
+    dedupStagesSkipped: text("dedup_stages_skipped"),
     // K27 (drizzle/0124, 2026-06-15) — auto-rollover provenance pointer. Set on
     // a TENTATIVE next-occurrence edition created by rolloverEventIfRecurring()
     // when its source event transitions to OCCURRED. Points at the source (the

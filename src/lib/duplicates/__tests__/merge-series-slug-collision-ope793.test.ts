@@ -181,6 +181,7 @@ const SCHEMA_SQL = `
     merged_into text,
     possible_duplicate_of text,
     rejected_as_duplicate_of text,
+    dedup_stages_skipped text,
     rolled_from_event_id text,
     series_id text,
     completeness_score integer NOT NULL DEFAULT 0,

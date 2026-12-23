@@ -358,10 +358,12 @@ export async function upsertEvent(
   };
   try {
     const ctx = ctxFor(c, externalId);
+    const stagesSkipped = new Map<number, string[]>();
     const [p] = await previewRows(db, {
       promoterId: c.promoterId,
       fileHash: ctx.fileHash,
       rows: [row],
+      stagesSkippedOut: stagesSkipped,
     });
     if (p.status === "error" || p.status === "already_imported") {
       await release();
@@ -435,7 +437,7 @@ export async function upsertEvent(
         },
       };
     }
-    const created = await createEvent(db, ctx, row);
+    const created = await createEvent(db, ctx, row, stagesSkipped.get(row.rowNumber) ?? null);
     if (created.outcome !== "created" || !created.event_id) {
       await release();
       return {

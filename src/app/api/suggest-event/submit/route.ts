@@ -45,6 +45,7 @@ import { groundNameInSources } from "@/lib/url-import/name-grounding";
 import { qualifyNameWithHost } from "@/lib/url-import/host-qualified-name";
 import {
   areDatesContiguous,
+  encodeDedupStagesSkipped,
   isUnusableEventName,
   isLikelyImageUrl,
   isPlaceholderUrl,
@@ -912,6 +913,8 @@ export async function POST(request: NextRequest) {
       // Cohort 2 (2026-06-01) — populated when the inbound-email workflow
       // detected a MEDIUM-confidence dedup hit. NULL on every other path.
       possibleDuplicateOf,
+      // OPE-477 — what the caller's dedup check could not evaluate.
+      dedupStagesSkipped: encodeDedupStagesSkipped(data.dedupStagesSkipped),
       // DQ4: flag for review when any event_day row carries NULL hours.
       // OPE-201: also flag a past-dated auto-create — it's likely a real past
       // EDITION that needs web-confirmation → OCCURRED in the review/analyst

@@ -483,6 +483,7 @@ export function computeEventCompletenessScore(e: EventScoreInput): number {
 export * from "./ai-to-markdown";
 export * from "./unfetchable-source";
 export * from "./duplicates";
+export * from "./dedup-stages";
 
 export function formatPrice(minCents?: number | null, maxCents?: number | null): string {
   const renderOne = (cents: number) => {

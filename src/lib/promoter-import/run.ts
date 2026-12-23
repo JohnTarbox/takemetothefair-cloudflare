@@ -45,7 +45,11 @@ import { insertEventDaysBatched, resolveUniqueEventSlug } from "@/lib/events/ins
 import { normalizeEventDate } from "@/lib/event-dates";
 import { createSlug, dollarsToCents } from "@/lib/utils";
 import { partitionEventCategories } from "@takemetothefair/constants";
-import { assertIngestionMethod, type SourceClassification } from "@takemetothefair/utils";
+import {
+  assertIngestionMethod,
+  encodeDedupStagesSkipped,
+  type SourceClassification,
+} from "@takemetothefair/utils";
 import { rowDays, type ImportRow } from "./rows";
 
 type Db = ReturnType<typeof getCloudflareDb>;
@@ -128,7 +132,17 @@ export async function diffAgainstEvent(
 
 export async function previewRows(
   db: Db,
-  args: { promoterId: string; fileHash: string; rows: ImportRow[] }
+  args: {
+    promoterId: string;
+    fileHash: string;
+    rows: ImportRow[];
+    /**
+     * OPE-477 — filled with each dedup-checked row's `stagesSkipped`, by row
+     * number, for `createEvent` to store. A side channel on purpose: PreviewRow
+     * is the promoter API's response body, and this is an internal diagnostic.
+     */
+    stagesSkippedOut?: Map<number, string[]>;
+  }
 ): Promise<PreviewRow[]> {
   if (args.rows.length > PREVIEW_PAGE)
     throw new Error(`preview at most ${PREVIEW_PAGE} rows per call`);
@@ -177,6 +191,7 @@ export async function previewRows(
       venueCity: v.city,
       venueState: v.state,
     });
+    args.stagesSkippedOut?.set(r.rowNumber, dup.stagesSkipped);
     if (dup.isDuplicate && dup.identifiesSameEvent) {
       const [owner] = await db
         .select({ promoterId: events.promoterId })
@@ -286,10 +301,12 @@ export async function commitRows(
 ): Promise<CommitResult[]> {
   const chosen = rows.filter((r) => selected.has(r.rowNumber));
   if (chosen.length > COMMIT_PAGE) throw new Error(`commit at most ${COMMIT_PAGE} rows per call`);
+  const stagesSkipped = new Map<number, string[]>();
   const preview = await previewRows(db, {
     promoterId: ctx.promoterId,
     fileHash: ctx.fileHash,
     rows: chosen,
+    stagesSkippedOut: stagesSkipped,
   });
   const out: CommitResult[] = [];
   for (const p of preview) {
@@ -307,7 +324,7 @@ export async function commitRows(
       out.push(await stageUpdate(db, ctx, r, p));
       continue;
     }
-    out.push(await createEvent(db, ctx, r));
+    out.push(await createEvent(db, ctx, r, stagesSkipped.get(r.rowNumber) ?? null));
   }
   return out;
 }
@@ -413,7 +430,13 @@ async function stageUpdate(
 }
 
 /** Exported for OPE-1620's API, which resolves "new" itself; callers run previewRows first. */
-export async function createEvent(db: Db, ctx: CommitContext, r: ImportRow): Promise<CommitResult> {
+export async function createEvent(
+  db: Db,
+  ctx: CommitContext,
+  r: ImportRow,
+  /** OPE-477 — the preview's dedup `stagesSkipped`; null = no check on record. */
+  dedupStagesSkipped: ReadonlyArray<string> | null = null
+): Promise<CommitResult> {
   const v = r.value!;
   const baseSlug = createSlug(v.name);
   if (!baseSlug)
@@ -456,6 +479,7 @@ export async function createEvent(db: Db, ctx: CommitContext, r: ImportRow): Pro
   await db.insert(events).values({
     id: eventId,
     possibleDuplicateOf,
+    dedupStagesSkipped: encodeDedupStagesSkipped(dedupStagesSkipped),
     name: v.name,
     slug,
     description: v.description,

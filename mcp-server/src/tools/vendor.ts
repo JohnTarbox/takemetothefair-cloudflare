@@ -51,6 +51,7 @@ import {
 import type { AuthContext } from "../auth.js";
 import { gateUrlOnce, loadClassifications, shouldIngestFromSource } from "../url-classification.js";
 import {
+  encodeDedupStagesSkipped,
   evaluateGates,
   classifySource,
   normalizeEventDate,
@@ -1206,6 +1207,9 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
       // entirely when startDate is missing — A2's required start_date
       // schema guarantees this is set, but the guard stays as
       // belt-and-suspenders.
+      // OPE-477 — what the dedup check below could not evaluate, stored on the
+      // event. Stays null (no check on record) for force_create / no date.
+      let dedupStagesSkipped: string[] | null = null;
       if (startDate && !params.force_create) {
         const dupe = await checkDuplicateViaMainApp(env ?? {}, {
           sourceUrl: params.source_url ?? null,
@@ -1215,6 +1219,7 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
           venueCity: params.venue_city ?? null,
           venueState: params.venue_state ?? null,
         });
+        dedupStagesSkipped = dupe.stagesSkipped ?? null;
         if (dupe.isDuplicate) {
           // EH3 P3.3 — match-to-series. If the matched event belongs to a series
           // and the incoming event is a DIFFERENT year (a new edition), create an
@@ -1560,6 +1565,8 @@ function registerSuggestEvent(server: McpServer, db: Db, auth: AuthContext, env?
         // 45 of 52 community/email rows in prod claim confirmed dates and
         // nothing confirmed any of them. User submissions start at false.
         datesConfirmed: false,
+        // OPE-477 — what the dedup check could not evaluate (null = no check).
+        dedupStagesSkipped: encodeDedupStagesSkipped(dedupStagesSkipped),
         categories: JSON.stringify(categoriesToStore),
         // OPE-1058 — from the label actually passed, not a fixed vendor claim.
         tags: JSON.stringify(provenanceTags(sourceLabel)),

@@ -242,6 +242,8 @@ const SCHEMA_SQL = `
     -- pointer for MEDIUM-confidence dedup matches.
     possible_duplicate_of TEXT,
     rejected_as_duplicate_of TEXT,
+    -- OPE-477 (drizzle/0464) — findDuplicate's stagesSkipped at create time.
+    dedup_stages_skipped TEXT,
     -- K27 (drizzle/0124, 2026-06-15) — auto-rollover provenance pointer.
     rolled_from_event_id TEXT REFERENCES events(id) ON DELETE SET NULL,
     -- UX-R1 / C1 (drizzle/0098, analyst 2026-06-01 EVE) — post-ingest operator-

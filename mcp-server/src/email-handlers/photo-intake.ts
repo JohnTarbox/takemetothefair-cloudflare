@@ -960,6 +960,7 @@ async function stagePosterAsPendingEvent(
     const created = await submitEvent(env, extracted, row.fromAddress, {
       inboundEmailId: row.id,
       dedupWasBlind: dup.dedupWasBlind === true,
+      dedupStagesSkipped: dup.stagesSkipped ?? null,
     });
     // The submit route can decline to create: `occurrence_exists` means this
     // edition is already on file under its series and `created.id` is THAT

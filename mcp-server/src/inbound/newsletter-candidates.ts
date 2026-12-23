@@ -136,6 +136,7 @@ export async function createCandidate(
     const created = await deps.submit(forSubmit, {
       inboundEmailId: ctx.inboundEmailId,
       dedupWasBlind: dedup.dedupWasBlind === true,
+      dedupStagesSkipped: dedup.stagesSkipped ?? null,
       possibleDuplicateOf,
       sourceTexts: [ctx.bodyText],
       promoterId: ctx.promoterId,
