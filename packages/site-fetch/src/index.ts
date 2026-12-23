@@ -12,3 +12,5 @@ export * from "./ssrf-guard";
 export * from "./guarded-fetch";
 // OPE-837 — robots.txt for the bounded submit@ nav crawl.
 export * from "./robots";
+// OPE-1693 — Browser Run /snapshot: several formats from one page load.
+export * from "./snapshot";

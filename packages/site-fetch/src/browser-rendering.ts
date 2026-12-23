@@ -386,7 +386,7 @@ async function fetchOnce(
  * failures return plain text or HTML instead, so the raw body is the fallback.
  * Capped because it lands in a D1 log column, and an HTML error page is large.
  */
-async function readApiErrorDetail(response: Response): Promise<string> {
+export async function readApiErrorDetail(response: Response): Promise<string> {
   const raw = await response.text().catch(() => "");
   if (!raw) return "";
   try {
