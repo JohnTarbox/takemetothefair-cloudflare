@@ -8374,3 +8374,40 @@ export * from "./slug-rename";
 // (`@takemetothefair/db-schema/email-job-body`), never re-exported here: this
 // index reaches "use client" modules, and the helper uses crypto.randomUUID(),
 // which is above the browser support floor (scripts/check-browser-api-floor.ts).
+
+/**
+ * OPE-1625 piece 4 (drizzle/0460) — one row per test submission, so the three
+ * internal measures John approved on 2026-12-22 can be read from stored rows:
+ * tests per channel, tests followed by a real submission within 7 days, and
+ * the most common problems.
+ *
+ * No personal data: no IP, no email address, no form contents. The follow-up
+ * match keys are the promoter (API keys only), the source domain (a calendar
+ * or linked page) and normalized event names.
+ */
+export const testSubmissionRuns = sqliteTable(
+  "test_submission_runs",
+  {
+    id: text("id")
+      .primaryKey()
+      .$defaultFn(() => crypto.randomUUID()),
+    /** preview_form · check_calendar · api_dry_run · email */
+    channel: text("channel", {
+      enum: ["preview_form", "check_calendar", "api_dry_run", "email"],
+    }).notNull(),
+    items: integer("items").notNull(),
+    outcomeNew: integer("outcome_new").notNull(),
+    outcomeMatch: integer("outcome_match").notNull(),
+    outcomeSkip: integer("outcome_skip").notNull(),
+    /** JSON object: problem code → count across the run's items. */
+    problemCodes: text("problem_codes").notNull(),
+    promoterId: text("promoter_id"),
+    sourceDomain: text("source_domain"),
+    /** JSON array of normalized event names (at most 20), for the 7-day follow-up. */
+    nameKeys: text("name_keys").notNull(),
+    createdAt: integer("created_at", { mode: "timestamp" })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (t) => [index("idx_test_submission_runs_created").on(t.createdAt)]
+);

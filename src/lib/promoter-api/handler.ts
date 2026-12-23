@@ -15,6 +15,7 @@ import { isDeployedEnvironment } from "@/lib/runtime-env";
 import { logError } from "@/lib/logger";
 import { PROMOTER_API_RATE, authenticate } from "./auth";
 import { readOnlyDb } from "@/lib/test-submission/read-only-db";
+import { dryRunItems, recordTestRun } from "@/lib/test-submission/record-run";
 import { consumeRequestId, lookupApiKey, touchApiKey } from "./store";
 import type { Caller, ServiceResult } from "./service";
 import type { FieldError } from "./fields";
@@ -156,6 +157,19 @@ export async function withPromoterApi(
         ...(auth.key.isTest ? { testKey: true } : {}),
       },
     });
+    // OPE-1625 piece 4 — a dry run (or any test-key call) is a test submission.
+    // Read from the response the route already built, so every promoter route
+    // is covered without each one remembering to record.
+    if (res.status < 400) {
+      const reported = await res
+        .clone()
+        .json()
+        .catch(() => null);
+      const items = dryRunItems(reported);
+      if (items) {
+        await recordTestRun(db, "api_dry_run", items, { promoterId: auth.key.promoterId }, now);
+      }
+    }
     if (res.status >= 400) {
       // Log the failure code only; the response body is the caller's own data.
       const code = await res
