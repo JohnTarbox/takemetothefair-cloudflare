@@ -17,7 +17,9 @@ export type SourceLabel =
   | "from your API request"
   // OPE-1625 piece 3 — the `[TEST]` email route's two other sources.
   | "from your flyer"
-  | "from your email";
+  | "from your email"
+  // OPE-1625 piece 2 — the "Start from a flyer or link" box's pasted text.
+  | "from your text";
 
 export type ReadFieldKey =
   | "name"

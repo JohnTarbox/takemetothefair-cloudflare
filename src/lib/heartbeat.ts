@@ -3719,6 +3719,23 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
         eq(testSubmissionRuns.channel, "email")
       ),
   },
+  {
+    // OPE-1625 piece 2 — the "Start from a flyer or link" box on the promoter
+    // portal's event form (POST /api/v1/prefill-event). Armed by drizzle/0463
+    // at apply time; 30d is a starting value.
+    name: "test-submission-prefill",
+    ownerOpe: "OPE-1625",
+    label: '"Start from a flyer or link" box fills on the promoter event form',
+    priority: "P1",
+    expectedWindowHours: 30 * 24,
+    lastEvidenceAt: (db) =>
+      maxTs(
+        db,
+        testSubmissionRuns,
+        testSubmissionRuns.createdAt,
+        eq(testSubmissionRuns.channel, "prefill")
+      ),
+  },
 ];
 
 /** A probe joined to its enablement anchor + newest evidence — the input to the

@@ -40,7 +40,7 @@ export function registerTestSubmissionTools(
 
   server.tool(
     "get_test_submission_metrics",
-    "OPE-1625 — internal measures of organizers' TEST submissions (nothing is published by a test): tests per channel (preview_form = the Preview button, check_calendar = Check my calendar, api_dry_run = promoter API dry run or test key, email = the [TEST] email route), how many were followed by a real submission within 7 days (same promoter, same source domain, or same event name; an association, not proof of cause; only tests ≥7 days old count, younger ones are follow_up_pending), and the most common problems the reports raised. Stores and returns no personal data. Read-only.",
+    'OPE-1625 — internal measures of organizers\' TEST submissions (nothing is published by a test): tests per channel (preview_form = the Preview button, check_calendar = Check my calendar, api_dry_run = promoter API dry run or test key, email = the [TEST] email route, prefill = the "Start from a flyer or link" box), how many were followed by a real submission within 7 days (same promoter, same source domain, or same event name; an association, not proof of cause; only tests ≥7 days old count, younger ones are follow_up_pending), and the most common problems the reports raised. Stores and returns no personal data. Read-only.',
     { days: z.number().int().min(1).max(180).default(30) },
     async (p) => {
       const until = now();

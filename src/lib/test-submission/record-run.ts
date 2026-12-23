@@ -19,7 +19,13 @@ import type { ItemReport } from "./types";
 
 type Db = ReturnType<typeof getCloudflareDb>;
 
-export type TestChannel = "preview_form" | "check_calendar" | "api_dry_run" | "email";
+export type TestChannel =
+  | "preview_form"
+  | "check_calendar"
+  | "api_dry_run"
+  | "email"
+  // OPE-1625 piece 2 — the "Start from a flyer or link" box.
+  | "prefill";
 
 /** At most this many names are kept per run, so a 500-item calendar stays small. */
 export const MAX_NAME_KEYS = 20;
