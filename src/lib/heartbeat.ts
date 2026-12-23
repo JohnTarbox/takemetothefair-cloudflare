@@ -27,6 +27,7 @@ import {
   adminActions,
   bingLivenessLog,
   eventDataCitations,
+  entityDataCitations,
   eventDiscrepancies,
   emailSendLedger,
   emailDeliveryEvents,
@@ -3640,6 +3641,27 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     expectedWindowHours: 45 * 24,
     lastEvidenceAt: (db) =>
       maxTs(db, events, events.createdAt, eq(events.ingestionMethod, "auto_rollover")),
+  },
+  {
+    // OPE-479 — a published hours block written to event_days. Both creation
+    // paths (admin import-url, suggest-event submit) cite the source page on
+    // every day they write from it, so the newest EVENT_DAY citation is the
+    // evidence the write path ran. ⚠️ 60 days is a PLACEHOLDER, not a
+    // measurement: only a single-candidate extraction of a page with a weekday
+    // hours block, and a source URL, writes. Re-size from the first real rows.
+    // Seeded live in drizzle/0459.
+    name: "published-hours-write",
+    ownerOpe: "OPE-479",
+    label: "Published hours blocks written to event_days with a cited source",
+    priority: "P1",
+    expectedWindowHours: 60 * 24,
+    lastEvidenceAt: (db) =>
+      maxTs(
+        db,
+        entityDataCitations,
+        entityDataCitations.createdAt,
+        eq(entityDataCitations.entityType, "EVENT_DAY")
+      ),
   },
 ];
 
