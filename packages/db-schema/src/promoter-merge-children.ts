@@ -110,6 +110,7 @@ export const PROMOTER_CHILD_TABLES_HANDLED = [
   "feed_discrepancy_batches.promoter_id",
   "promoter_import_rows.promoter_id",
   "promoter_api_keys.promoter_id",
+  "test_submission_runs.promoter_id",
   "promoter_api_event_refs.promoter_id",
   "promoter_enrichment_candidates.promoter_id",
   // OPE-414
@@ -311,7 +312,8 @@ export async function repointPromoterChildren(
       | typeof schema.promoterOutreachAttempts
       | typeof schema.promoterApiKeys
       | typeof schema.feedDiscrepancyBatches
-      | typeof schema.marketPlayers,
+      | typeof schema.marketPlayers
+      | typeof schema.testSubmissionRuns,
     col:
       | typeof schema.eventSeries.promoterId
       | typeof schema.inboundNewsletters.promoterId
@@ -320,6 +322,7 @@ export async function repointPromoterChildren(
       | typeof schema.promoterApiKeys.promoterId
       | typeof schema.feedDiscrepancyBatches.promoterId
       | typeof schema.marketPlayers.promoterId
+      | typeof schema.testSubmissionRuns.promoterId
   ) => {
     const [{ n }] = await db
       .select({ n: sql<number>`count(*)` })
@@ -351,6 +354,14 @@ export async function repointPromoterChildren(
     schema.promoterOutreachAttempts.promoterId
   );
   await simple("promoter_api_keys", schema.promoterApiKeys, schema.promoterApiKeys.promoterId);
+  // OPE-1625 — a promoter's test submissions follow it to the keeper, so the
+  // "tested, then submitted for real" follow-up still credits the right
+  // promoter after a merge. No unique key: a plain move.
+  await simple(
+    "test_submission_runs",
+    schema.testSubmissionRuns,
+    schema.testSubmissionRuns.promoterId
+  );
   // OPE-414 — a market player that IS one of our promoters (role `supplier`)
   // must follow that promoter through a merge, or the register's link points
   // at the deleted loser (ON DELETE SET NULL would silently unlink it).
