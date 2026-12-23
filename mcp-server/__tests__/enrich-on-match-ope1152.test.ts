@@ -427,12 +427,14 @@ function makeWorkflow() {
     INTERNAL_API_KEY: "k",
     EMAIL: undefined,
   };
-  return new (InboundEmailWorkflow as unknown as new (
-    ctx: unknown,
-    env: unknown
-  ) => {
-    runSubmitPipeline: (step: unknown, id: string) => Promise<{ replyKind: string | null }>;
-  })({}, env);
+  return new (
+    InboundEmailWorkflow as unknown as new (
+      ctx: unknown,
+      env: unknown
+    ) => {
+      runSubmitPipeline: (step: unknown, id: string) => Promise<{ replyKind: string | null }>;
+    }
+  )({}, env);
 }
 
 function makeStep(row: Record<string, unknown>) {
@@ -617,7 +619,7 @@ describe("InboundEmailWorkflow — every dedup-hit branch stages (it used to be 
       "Two fairs",
       "o@example.com",
       false,
-      false,
+      { read: ["https://ex.test/n", "https://ex.test/s"], skipped: [] },
       "row-1",
       ""
     );
