@@ -13,6 +13,7 @@
  * (it happens inside Cloudflare's managed Chrome) — only its first hop is.
  */
 import {
+  fetchViaBrowserSnapshot,
   fetchWithEscalation,
   isBlockedSsrfHost,
   type BrowserRenderingEnv,
@@ -23,7 +24,10 @@ export interface SiteFetchResult {
   html: string | null;
   /** 'standard' | 'browser-rendering' | 'failed' */
   fetchMethod: "standard" | "browser-rendering" | "failed";
-  /** Post-redirect URL from the standard path, when available. */
+  /**
+   * Post-redirect URL: from the standard path, or (OPE-1693) from a
+   * `/snapshot` escalation. Never set by a `/content` escalation.
+   */
   finalUrl?: string;
   /** Short reason on failure, for enrichment_log notes. */
   failReason?: string;
@@ -37,7 +41,15 @@ export interface SiteFetchResult {
  */
 export async function fetchVendorSite(
   rawUrl: string,
-  env: BrowserRenderingEnv
+  env: BrowserRenderingEnv,
+  opts: {
+    /**
+     * OPE-1693 step 2 — which browser call the escalation makes. `"content"`
+     * (default) is the `/content` path every other caller keeps; `"snapshot"`
+     * is one `/snapshot` load that also reports where the page landed.
+     */
+    browser?: "content" | "snapshot";
+  } = {}
 ): Promise<SiteFetchResult> {
   let parsed: URL;
   try {
@@ -52,7 +64,11 @@ export async function fetchVendorSite(
     return { ok: false, html: null, fetchMethod: "failed", failReason: "ssrf-blocked" };
   }
 
-  const result = await fetchWithEscalation(parsed.href, env);
+  const result = await fetchWithEscalation(
+    parsed.href,
+    env,
+    opts.browser === "snapshot" ? { escalate: fetchViaBrowserSnapshot } : {}
+  );
   if (result.html != null) {
     return {
       ok: true,
