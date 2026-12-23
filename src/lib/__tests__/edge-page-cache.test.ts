@@ -243,7 +243,7 @@ describe("layer 3 — the response stamp", () => {
       `public, max-age=${DYNAMIC_PAGE_TTL_SECONDS}`
     );
     expect(res.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
-    expect(res.headers.get("cache-tag")).toBe("page,events");
+    expect(res.headers.get("cache-tag")).toBe("page,events,path:events:maine");
     expect(res.headers.get(EDGE_CACHE_DECISION_HEADER)).toBe(
       `shared; ttl=${DYNAMIC_PAGE_TTL_SECONDS}`
     );

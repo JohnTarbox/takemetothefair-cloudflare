@@ -23,9 +23,11 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import openNext from "./.open-next/worker.js";
 import {
   anonymizeForCache,
+  buildPurgeRequest,
   decideEdgeCache,
   isEdgeCacheEnabled,
   stampEdgeCachePolicy,
+  type PagePurgeInput,
 } from "./src/lib/edge-page-cache";
 
 // Durable Object classes the OpenNext template exports; wrangler.toml binds
@@ -35,10 +37,40 @@ export { DOQueueHandler, DOShardedTagCache, BucketCachePurge } from "./.open-nex
 
 type Env = Record<string, unknown>;
 
+/** The Workers Cache purge surface on `ctx.cache` (not yet in the generated
+ *  types). Same shape as Cloudflare's docs: /workers/cache/purge/. */
+type WorkersCacheCtx = {
+  cache?: { purge(opts: { tags?: string[]; pathPrefixes?: string[] }): Promise<unknown> };
+};
+
 export class CachedPages extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
     const response: Response = await openNext.fetch(request, this.env, this.ctx);
     return stampEdgeCachePolicy(request, response);
+  }
+
+  /**
+   * OPE-1865 — purge-on-edit, over RPC (RPC methods bypass the cache). It must
+   * live HERE: a purge only reaches the entries of the entrypoint that calls
+   * it, and the gateway's cache is disabled. Writers reach it through a service
+   * binding with `entrypoint = "CachedPages"` (MCP Worker) or
+   * `ctx.exports.CachedPages` (this Worker). Returns a plain object; never
+   * throws, so a failed purge costs the writer nothing — the TTL is the
+   * backstop.
+   */
+  async purgePages(
+    input: PagePurgeInput
+  ): Promise<{ ok: boolean; reason?: string; result?: unknown }> {
+    const req = buildPurgeRequest(input ?? {});
+    if (!req.ok) return { ok: false, reason: req.reason };
+    const cache = (this.ctx as unknown as WorkersCacheCtx).cache;
+    if (!cache) return { ok: false, reason: "no-cache-api" };
+    try {
+      const result = await cache.purge({ tags: req.tags, pathPrefixes: req.pathPrefixes });
+      return { ok: true, result: JSON.parse(JSON.stringify(result ?? null)) };
+    } catch (err) {
+      return { ok: false, reason: `threw: ${err instanceof Error ? err.message : String(err)}` };
+    }
   }
 }
 

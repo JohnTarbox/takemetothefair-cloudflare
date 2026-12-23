@@ -49,9 +49,11 @@
  * a stale anonymous copy out of their own browser cache.
  *
  * ── Freshness ──────────────────────────────────────────────────────────────
- * Short TTLs, no programmatic purge (yet). Most writes happen in the MCP
- * Worker, which cannot purge another Worker's cache, so a purge hook in the app
- * would cover only a fraction of edits. 5 minutes on anything data-driven is
+ * Short TTLs as the backstop, plus purge-on-edit (OPE-1865): the cached
+ * entrypoint exposes `purgePages()` over RPC, because a purge only reaches the
+ * entries of the entrypoint that calls it, and writers (mostly the MCP Worker)
+ * reach it through a service binding to that entrypoint. See
+ * `buildPurgeRequest` below. 5 minutes on anything data-driven is
  * the same staleness the KV listing caches (OPE-1662/1668/1677) already accept.
  * Responses carry `Cache-Tag`s so a later purge path has something to target.
  * Each deploy is a new Worker version and therefore a cold cache.
@@ -119,8 +121,28 @@ const DENY_SEGMENTS = new Set(["new", "edit", "create", "submit", "manage", "cla
  *  HTML page — `/help/<slug>.md` has its own Cache-Control in middleware. */
 const FILE_LIKE = /\.[a-z0-9]{1,5}$/i;
 
+/**
+ * OPE-1865 — the per-page tag. Every cached response carries one, so a write
+ * can purge an EXACT page (a listing like `/events/maine`) without purging its
+ * whole section. Detail pages are purged by path prefix instead (it also covers
+ * `/events/<slug>/2026` and `/vendors`), so this tag matters most for listings.
+ *
+ * Cache-Tag values are case-insensitive and may not contain spaces or commas;
+ * slugs and our paths are `[a-z0-9-]`, so `/` → `:` keeps the tag readable and
+ * well inside the 1,024-character tag limit.
+ */
+export function pathTag(pathname: string): string {
+  const body = pathname === "/" ? "home" : pathname.replace(/^\//, "").replace(/\//g, ":");
+  return `path:${body.toLowerCase().replace(/[^a-z0-9:_-]/g, "-")}`;
+}
+
 /** Allow-list lookup. `null` = never cache this path. */
 export function edgeCacheRouteFor(pathname: string): EdgeCacheRoute | null {
+  const route = edgeCacheRouteForUntagged(pathname);
+  return route ? { ...route, tags: [...route.tags, pathTag(pathname)] } : null;
+}
+
+function edgeCacheRouteForUntagged(pathname: string): EdgeCacheRoute | null {
   if (pathname.length > 1 && pathname.endsWith("/")) return null; // Next 308s these
   if (STATIC_EXACT.has(pathname)) {
     return { ttl: STATIC_PAGE_TTL_SECONDS, tags: ["page", "static"] };
@@ -252,4 +274,62 @@ export function stampEdgeCachePolicy(request: Request, response: Response): Resp
     statusText: response.statusText,
     headers,
   });
+}
+
+// ── OPE-1865: purge-on-edit ─────────────────────────────────────────────────
+
+/** What a writer asks to purge. `paths` are exact pages (purged by their
+ *  `pathTag`); `pathPrefixes` purge a page and everything under it. */
+export interface PagePurgeInput {
+  paths?: string[];
+  pathPrefixes?: string[];
+}
+
+/** Bounds on one purge call. A write touches a handful of pages; anything near
+ *  these limits is a bulk run, which should let the 5-minute TTL do the work
+ *  rather than spend Cloudflare's purge rate limit (Free-tier limits apply to
+ *  Workers Cache whatever the plan). */
+export const MAX_PURGE_PATHS = 30;
+export const MAX_PURGE_PREFIXES = 30;
+
+/** Prefixes too broad to purge on an edit: they would empty a whole section,
+ *  which is `purgeEverything` under another name. */
+const TOO_BROAD_PREFIXES = new Set([
+  "/",
+  "/events",
+  "/events/",
+  "/vendors",
+  "/vendors/",
+  "/venues",
+  "/venues/",
+  "/promoters",
+  "/promoters/",
+  "/performers",
+  "/performers/",
+  "/blog",
+  "/blog/",
+]);
+
+export type PagePurgeRequest =
+  { ok: true; tags: string[]; pathPrefixes: string[] } | { ok: false; reason: string };
+
+/**
+ * Validate a writer's purge ask and turn it into the `ctx.cache.purge()`
+ * options. Pure, so the rules are unit-tested without a Worker runtime.
+ * Never produces `purgeEverything`.
+ */
+export function buildPurgeRequest(input: PagePurgeInput): PagePurgeRequest {
+  const paths = [...new Set(input.paths ?? [])];
+  const prefixes = [...new Set(input.pathPrefixes ?? [])];
+  if (paths.length === 0 && prefixes.length === 0) return { ok: false, reason: "empty" };
+  if (paths.length > MAX_PURGE_PATHS || prefixes.length > MAX_PURGE_PREFIXES) {
+    return { ok: false, reason: "too-many" };
+  }
+  for (const p of [...paths, ...prefixes]) {
+    if (typeof p !== "string" || !p.startsWith("/") || p.includes("?") || /\s|,/.test(p)) {
+      return { ok: false, reason: "bad-path" };
+    }
+  }
+  if (prefixes.some((p) => TOO_BROAD_PREFIXES.has(p))) return { ok: false, reason: "too-broad" };
+  return { ok: true, tags: paths.map(pathTag), pathPrefixes: prefixes };
 }
