@@ -507,20 +507,20 @@ function parseMultiEventResponse(
   // for the same reason the edition table is: the page is the authority, and
   // the model has already demonstrated it does not carry this content through.
   //
-  // Attached to every candidate — an hours block on a multi-edition page states
-  // the fair's operating pattern, not one edition's. It stays reviewable rather
-  // than auto-written; see the note on `dayHours` in types.ts.
+  // Attached to every candidate so a reviewer sees it. Whether it may be
+  // WRITTEN is decided below (single candidate only); see `dayHours` in types.ts.
   const dayHours = parseHoursBlock(sourceText);
   const withHours = dayHours.length > 0 ? parsed.map((e) => ({ ...e, dayHours })) : parsed;
 
   if (dayHours.length > 0) {
     console.warn(
       `[AI Extractor Multi] OPE-479 — parsed a published hours block: ` +
-        `${dayHours.length} day(s) with gate hours. Surfaced for review, not written.`
+        `${dayHours.length} day(s) with gate hours; written to event_days only for a ` +
+        `single-candidate extraction with a source URL.`
     );
   }
 
-  const { events, repairedYears } = repairFlattenedEditions(
+  const { events: repaired, repairedYears } = repairFlattenedEditions(
     withHours,
     sourceText,
     (year) => `repaired-${year}-${Math.random().toString(36).slice(2, 8)}`
@@ -536,6 +536,17 @@ function parseMultiEventResponse(
         `restored ${repairedYears.length} edition(s) from the source: ${repairedYears.join(", ")}`
     );
   }
+
+  // OPE-479 edition rule (option a). The parsed block is not tied to any one
+  // edition, so when the page yields more than one candidate the hours stay
+  // reviewable on each of them but are marked SHARED, and the write paths
+  // refuse to store them. Only a single-candidate extraction may write its
+  // hours to `event_days`: "do not carry an edition's hours forward to an
+  // edition the organizer has not published" (the 08-20 ruling).
+  const events =
+    dayHours.length > 0 && repaired.length > 1
+      ? repaired.map((e) => (e.dayHours ? { ...e, dayHoursShared: true } : e))
+      : repaired;
 
   return events;
 }

@@ -34,6 +34,7 @@ import { loadClassifications, gateUrlForField } from "@/lib/url-classification";
 import { pingIndexNow, indexNowUrlFor } from "@/lib/indexnow";
 import { evaluateGates } from "@/lib/event-date-gates";
 import { classifySource } from "@/lib/source-classification";
+import { eventDaysFromHours, eventRunDates } from "@/lib/url-import/deterministic/hours-block";
 
 interface ImportRequest {
   event: ExtractedEventData & {
@@ -425,7 +426,31 @@ export const POST = withAuth({ role: "ADMIN" }, async ({ request, db, session })
     // the insert so the events UPDATE happens before the cascade-OK row
     // commits.
     let anyHoursUnknown = false;
-    if (hasSpecificDates) {
+    // OPE-479 — a published hours block, parsed per weekday by the extractor.
+    // Used only for a single-candidate extraction (`dayHoursShared` unset) that
+    // has a source URL, which each written day cites. Otherwise the existing
+    // branches below build the days exactly as before.
+    const isoDay = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+    const publishedHoursDays =
+      sourceUrl && !event.dayHoursShared
+        ? eventDaysFromHours(
+            event.dayHours,
+            eventRunDates({
+              startDate: isoDay(startDate),
+              endDate: isoDay(endDate),
+              specificDates: hasSpecificDates ? event.specificDates : null,
+            })
+          )
+        : null;
+    if (publishedHoursDays && sourceUrl) {
+      anyHoursUnknown = publishedHoursDays.some((d) => d.openTime == null || d.closeTime == null);
+      await insertEventDaysBatched(db, newEventId, publishedHoursDays, undefined, {
+        sourceUrl,
+        sourceName: classifySource("url-import", sourceUrl).sourceDomain ?? null,
+        sourceType: "other",
+        createdBy: session.user.id,
+      });
+    } else if (hasSpecificDates) {
       // Discontinuous: create eventDays from specificDates
       const days = event.specificDates!.map((dateStr, idx) => {
         const openTime = event.startTime || null;

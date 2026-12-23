@@ -18,6 +18,7 @@ import {
   formatDateRange,
 } from "@/lib/utils";
 import { resolveUniqueEventSlug, insertEventDaysBatched } from "@/lib/events/insert-helpers";
+import { eventDaysFromHours, eventRunDates } from "@/lib/url-import/deterministic/hours-block";
 import { attachEventToSeries } from "@/lib/series/resolve-or-create-series";
 import { logError } from "@/lib/logger";
 import { mintVenueFromIngest } from "@/lib/venue-minting";
@@ -502,8 +503,26 @@ export async function POST(request: NextRequest) {
       endTime: data.endTime,
     });
 
-    const effectiveEventDays: NormalizedDay[] | null =
-      data.eventDays && data.eventDays.length > 0
+    // OPE-479 — a published hours block the URL extractor parsed per weekday.
+    // Only when there is no explicit eventDays payload, the extraction had a
+    // single candidate (not `dayHoursShared`), and there is a source URL for
+    // each written day to cite. Otherwise the branches below run unchanged.
+    const isoDay = (d: Date | null) => (d ? d.toISOString().slice(0, 10) : null);
+    const publishedHoursDays: NormalizedDay[] | null =
+      !(data.eventDays && data.eventDays.length > 0) && data.sourceUrl && !data.dayHoursShared
+        ? eventDaysFromHours(
+            data.dayHours,
+            eventRunDates({
+              startDate: isoDay(startDate),
+              endDate: isoDay(endDate),
+              specificDates: data.specificDates,
+            })
+          )
+        : null;
+
+    const effectiveEventDays: NormalizedDay[] | null = publishedHoursDays
+      ? publishedHoursDays
+      : data.eventDays && data.eventDays.length > 0
         ? data.eventDays.map((d) => ({
             date: d.date,
             // DQ4 (2026-06-08): preserve null hours coming up from the
@@ -984,7 +1003,20 @@ export async function POST(request: NextRequest) {
     // rows (11 × 9 = 99). Recurring events easily exceed the safe count —
     // 582f3156 had 16 — so the loop is required, not optional.
     // WS2a — shared D1-safe batched insert (was an inline chunk loop).
-    await insertEventDaysBatched(db, newEventId, effectiveEventDays);
+    await insertEventDaysBatched(
+      db,
+      newEventId,
+      effectiveEventDays,
+      undefined,
+      // OPE-479 — days built from a published hours block cite the page.
+      publishedHoursDays && data.sourceUrl
+        ? {
+            sourceUrl: data.sourceUrl,
+            sourceName: classifySource(sourceName, data.sourceUrl).sourceDomain ?? null,
+            sourceType: "other",
+          }
+        : undefined
+    );
 
     // OPE-472 — attach to a series parent at write time.
     //
