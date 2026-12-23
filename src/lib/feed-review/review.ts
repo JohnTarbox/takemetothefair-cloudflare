@@ -467,10 +467,12 @@ export async function reviewFeedItem(db: Db, input: ReviewInput): Promise<Review
     );
 
   const ledger = feedItemLedgerKey(item.id);
+  const stagesSkipped = new Map<number, string[]>();
   const [p] = await previewRows(db, {
     promoterId: loaded.promoterId,
     fileHash: ledger,
     rows: [row],
+    stagesSkippedOut: stagesSkipped,
   });
   // The reviewer checked THIS match and says it is a different event.
   const overridden = !!p.event && !!input.notDuplicateOf && input.notDuplicateOf === p.event.id;
@@ -587,7 +589,7 @@ export async function reviewFeedItem(db: Db, input: ReviewInput): Promise<Review
     // `direct_scrape`, an aggregator's `aggregator_import`).
     provenance: classifySource(null, item.url ?? loaded.feedUrl),
   };
-  const created = await createEvent(db, ctx, row);
+  const created = await createEvent(db, ctx, row, stagesSkipped.get(row.rowNumber) ?? null);
   if (created.outcome !== "created" || !created.event_id)
     return fail("skipped", created.reason ?? "The event could not be created.");
 

@@ -254,6 +254,12 @@ export interface SubmitCheckDuplicateResult {
    * flag every transient blip for review and bury the real cases.
    */
   dedupWasBlind?: boolean;
+  /**
+   * OPE-477 — the endpoint's `stagesSkipped`, on both shapes. Relayed to the
+   * submit route so the created event stores it (`dedup_stages_skipped`).
+   * Absent on the failure paths, which record "no check on record".
+   */
+  stagesSkipped?: string[];
   /** Match type when isDuplicate is true: "exact_url" or "similar_name_date".
    *  Empty when isDuplicate is false. Used by the workflow to pick the right
    *  reply phrasing. */
@@ -763,10 +769,14 @@ export async function submitCheckDuplicate(
     return {
       isDuplicate: false,
       ...(data?.success && data.dedupWasBlind ? { dedupWasBlind: true } : {}),
+      ...(data?.success && Array.isArray(data.stagesSkipped)
+        ? { stagesSkipped: data.stagesSkipped }
+        : {}),
     };
   }
   return {
     isDuplicate: true,
+    ...(Array.isArray(data.stagesSkipped) ? { stagesSkipped: data.stagesSkipped } : {}),
     matchType: data.matchType,
     // OPE-450 — relayed so the workflow can say WHY it took the settled path
     // in its step output. The behaviour itself needs no branch here: the
@@ -822,6 +832,12 @@ export interface SubmitEventContext {
    * "we compared nothing".
    */
   dedupWasBlind: boolean;
+  /**
+   * OPE-477 — the dedup verdict's `stagesSkipped`, stored on the created event
+   * as `dedup_stages_skipped`. null/absent = no check on record (the endpoint
+   * failed, or no check ran).
+   */
+  dedupStagesSkipped?: string[] | null;
   /**
    * Cohort 2 (analyst, 2026-06-01) — optional MEDIUM-confidence dedup tag.
    * When set, the route writes events.possible_duplicate_of so /admin/events
@@ -1069,6 +1085,10 @@ export async function submitEvent(
     }
     if (context.promoterId) {
       submitBody.promoterId = context.promoterId;
+    }
+    // OPE-477 — the dedup verdict's skipped stages, stored on the new event.
+    if (context.dedupStagesSkipped) {
+      submitBody.dedupStagesSkipped = context.dedupStagesSkipped;
     }
     res = await mainAppFetchUrl(env, `${env.MAIN_APP_URL}/api/suggest-event/submit`, {
       method: "POST",

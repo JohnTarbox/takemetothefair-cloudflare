@@ -57,9 +57,15 @@ export interface ExistingEventDuplicate {
 }
 
 export type CheckDuplicateResult =
-  | { isDuplicate: false }
+  | {
+      isDuplicate: false;
+      /** OPE-477 — the route's `stagesSkipped`; absent when the check failed soft. */
+      stagesSkipped?: string[];
+    }
   | {
       isDuplicate: true;
+      /** OPE-477 — the route's `stagesSkipped`; absent when the check failed soft. */
+      stagesSkipped?: string[];
       matchType: MatchType;
       similarity?: number;
       /**
@@ -145,7 +151,11 @@ export async function checkDuplicateViaMainApp(
 export function parseResponse(data: unknown): CheckDuplicateResult {
   if (!data || typeof data !== "object") return { isDuplicate: false };
   const obj = data as Record<string, unknown>;
-  if (obj.isDuplicate !== true) return { isDuplicate: false };
+  // OPE-477 — relayed on both shapes so a creating caller can store it.
+  const stages = Array.isArray(obj.stagesSkipped)
+    ? { stagesSkipped: obj.stagesSkipped.filter((x): x is string => typeof x === "string") }
+    : {};
+  if (obj.isDuplicate !== true) return { isDuplicate: false, ...stages };
   const existing = obj.existingEvent as Record<string, unknown> | undefined;
   const matchType = obj.matchType as string | undefined;
   if (!existing || !matchType) return { isDuplicate: false };
@@ -164,6 +174,7 @@ export function parseResponse(data: unknown): CheckDuplicateResult {
     typeof rawStart === "string" ? new Date(rawStart) : rawStart instanceof Date ? rawStart : null;
   const result: CheckDuplicateResult = {
     isDuplicate: true,
+    ...stages,
     matchType,
     // Prefer the field the route sends; fall back to deriving it from the
     // match type so an older main-app deploy (which does not send the field)

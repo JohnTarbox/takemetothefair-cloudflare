@@ -103,4 +103,9 @@ export const submitEventSchema = z.object({
   // Honoured by the route ONLY for an internal caller, and only when the row
   // exists; a public caller's value is ignored, never trusted.
   promoterId: z.string().nullable().optional(),
+  // OPE-477 — the `stagesSkipped` that /api/suggest-event/check-duplicate
+  // returned for this candidate, relayed by the caller that ran it. Stored
+  // as `events.dedup_stages_skipped`; absent means no check is on record.
+  // Only the known stage names survive (encodeDedupStagesSkipped).
+  dedupStagesSkipped: z.array(z.string().max(64)).max(10).nullable().optional(),
 });

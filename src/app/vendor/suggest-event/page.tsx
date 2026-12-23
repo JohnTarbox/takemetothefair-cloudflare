@@ -65,6 +65,8 @@ interface DuplicateCheckResponse {
    * is told their event already exists.
    */
   identifiesSameEvent?: boolean;
+  /** OPE-477 — dedup stages that could not run; relayed to submit and stored on the event. */
+  stagesSkipped?: string[];
   similarity?: number;
   existingEvent?: {
     id: string;
@@ -146,6 +148,8 @@ export default function VendorSuggestEventPage() {
     DuplicateCheckResponse["existingEvent"] | null
   >(null);
   const [duplicateMatchType, setDuplicateMatchType] = useState<string | null>(null);
+  // OPE-477 — null until a duplicate check answered (stored as "no check on record").
+  const [dedupStagesSkipped, setDedupStagesSkipped] = useState<string[] | null>(null);
   const [matchedVenue, setMatchedVenue] = useState<VenueMatch | null>(null);
   const [alternativeVenues, setAlternativeVenues] = useState<VenueMatch[]>([]);
   const [confirmedVenueId, setConfirmedVenueId] = useState<string | null>(null);
@@ -245,6 +249,7 @@ export default function VendorSuggestEventPage() {
   // Step: Check for duplicates
   const handleDuplicateCheck = async (eventData: ExtractedEventData) => {
     try {
+      setDedupStagesSkipped(null);
       const res = await fetch("/api/suggest-event/check-duplicate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -255,6 +260,9 @@ export default function VendorSuggestEventPage() {
         }),
       });
       const data = (await res.json()) as DuplicateCheckResponse;
+      setDedupStagesSkipped(
+        data.success && Array.isArray(data.stagesSkipped) ? data.stagesSkipped : null
+      );
 
       // `identifiesSameEvent !== false` rather than `=== true`: an older
       // main-app deploy omits the field, and the safe reading of "absent" is
@@ -344,6 +352,7 @@ export default function VendorSuggestEventPage() {
           jsonLd: fetchedJsonLd || undefined,
           eventDays: eventDays.length > 0 ? eventDays : undefined,
           source: "vendor", // Vendor submission → TENTATIVE status
+          dedupStagesSkipped: dedupStagesSkipped ?? undefined,
         }),
       });
 

@@ -367,6 +367,18 @@ describe("preview and commit", () => {
     ).toBe(1);
   });
 
+  it("OPE-477: stores the preview's dedup stagesSkipped on the created event", async () => {
+    // Row 2 = "New Show 1": no event URL, and "Grange Hall 1" is no venue on
+    // file — so dedup ran without its URL and venue stages, and the row says so.
+    const { rows } = parseRows(parseCsv(seasonCsv()));
+    const [created] = await commitRows(db as never, ctx(), rows, new Set([2]));
+    expect(created.outcome).toBe("created");
+    const row = raw
+      .prepare("SELECT dedup_stages_skipped s FROM events WHERE id=?")
+      .get(created.event_id) as { s: string | null };
+    expect(JSON.parse(row.s!)).toEqual(["exact_url:no-source-url", "venue_date:venue-unresolved"]);
+  });
+
   it("cites every value to the upload, provenance promoter_portal", async () => {
     const { rows } = parseRows(parseCsv(seasonCsv()));
     const [created] = await commitRows(db as never, ctx(), rows, new Set([2]));

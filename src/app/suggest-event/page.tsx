@@ -80,6 +80,8 @@ interface DuplicateCheckResponse {
    * is told their event already exists.
    */
   identifiesSameEvent?: boolean;
+  /** OPE-477 — dedup stages that could not run; relayed to submit and stored on the event. */
+  stagesSkipped?: string[];
   similarity?: number;
   existingEvent?: {
     id: string;
@@ -191,6 +193,8 @@ export default function SuggestEventPage() {
     DuplicateCheckResponse["existingEvent"] | null
   >(null);
   const [duplicateMatchType, setDuplicateMatchType] = useState<string | null>(null);
+  // OPE-477 — null until a duplicate check answered (stored as "no check on record").
+  const [dedupStagesSkipped, setDedupStagesSkipped] = useState<string[] | null>(null);
 
   // Venue match state
   const [matchedVenue, setMatchedVenue] = useState<MatchedVenue | null>(null);
@@ -386,6 +390,7 @@ export default function SuggestEventPage() {
   // Step: Check for duplicates
   const handleDuplicateCheck = async (eventData: ExtractedEventData) => {
     try {
+      setDedupStagesSkipped(null);
       const res = await fetch("/api/suggest-event/check-duplicate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -396,6 +401,9 @@ export default function SuggestEventPage() {
         }),
       });
       const data = (await res.json()) as DuplicateCheckResponse;
+      setDedupStagesSkipped(
+        data.success && Array.isArray(data.stagesSkipped) ? data.stagesSkipped : null
+      );
 
       // `identifiesSameEvent !== false` rather than `=== true`: an older
       // main-app deploy omits the field, and the safe reading of "absent" is
@@ -519,6 +527,7 @@ export default function SuggestEventPage() {
           jsonLd: fetchedJsonLd || undefined,
           turnstileToken: turnstileToken || undefined,
           eventDays: eventDays.length > 0 ? eventDays : undefined,
+          dedupStagesSkipped: dedupStagesSkipped ?? undefined,
         }),
       });
 

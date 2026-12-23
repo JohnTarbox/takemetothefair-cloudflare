@@ -79,6 +79,8 @@ interface DuplicateResponse {
   success: boolean;
   isDuplicate?: boolean;
   identifiesSameEvent?: boolean;
+  /** OPE-477 — dedup stages that could not run; relayed to submit and stored on the event. */
+  stagesSkipped?: string[];
   existingEvent?: ExistingEvent;
 }
 
@@ -197,6 +199,10 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
     []
   );
 
+  // OPE-477 — a ref, not state: submit() runs in the same tick as the check
+  // that sets it, before a state update would be visible.
+  const dedupStagesSkipped = useRef<string[] | null>(null);
+
   const submit = async () => {
     setPhase("submitting");
     setFormError("");
@@ -207,6 +213,7 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
         body: JSON.stringify({
           ...buildListYourEventPayload(input),
           turnstileToken: turnstileToken || undefined,
+          dedupStagesSkipped: dedupStagesSkipped.current ?? undefined,
         }),
       });
       const data = (await res.json()) as SubmitResponse;
@@ -277,6 +284,7 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
     setFormError("");
     const payload = buildListYourEventPayload(input);
     try {
+      dedupStagesSkipped.current = null;
       const res = await fetch("/api/suggest-event/check-duplicate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -290,6 +298,8 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
         }),
       });
       const dup = (await res.json()) as DuplicateResponse;
+      dedupStagesSkipped.current =
+        dup.success && Array.isArray(dup.stagesSkipped) ? dup.stagesSkipped : null;
       // OPE-454 — gate on identifiesSameEvent, not isDuplicate: a series URL
       // match means "same organizer page", not "same event".
       if (dup.success && dup.isDuplicate && dup.identifiesSameEvent && dup.existingEvent) {
