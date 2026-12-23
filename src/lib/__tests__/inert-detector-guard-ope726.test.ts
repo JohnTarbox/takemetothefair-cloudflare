@@ -54,9 +54,6 @@ const ALLOWED: Record<string, string> = {
   classifySignature: "Wrapper over classifyFault, which has 3 production callers.",
 
   // ── Genuinely unreached logic. These are the real audit findings. ────────
-  classifyProbe:
-    "outbound-link-verdict.ts is unreached; 9 tests. Real finding — wire or delete, see OPE-726.",
-  shouldRaise: "Same module as classifyProbe, same status.",
   checkVenueCityPlausibility: "Self-contained, 9 tests, no caller. Real finding — see OPE-726.",
   isTentativeEvent: "Self-contained, 5 tests, no caller. Real finding — see OPE-726.",
   isDiscontinuousWithoutDays: "Self-contained, 4 tests, no caller. Real finding — see OPE-726.",

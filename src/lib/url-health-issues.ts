@@ -65,7 +65,7 @@ type Db = DrizzleD1Database<typeof schema>;
 export const URL_HEALTH_SOURCE = "URL_HEALTH" as const;
 
 /** The verdicts that become queue rows, with their severity. */
-export const PROJECTED_URL_HEALTH: Readonly<Record<string, "ERROR" | "WARNING">> = {
+export const PROJECTED_URL_HEALTH: Readonly<Record<string, "ERROR" | "WARNING" | "INFO">> = {
   domain_takeover: "ERROR",
   closure_notice: "ERROR",
   http_error: "WARNING",
@@ -76,6 +76,17 @@ export const PROJECTED_URL_HEALTH: Readonly<Record<string, "ERROR" | "WARNING">>
   // OPE-1294 — a 200 parked or disabled shell (200 + tiny body; see
   // classifyUrlHealth). WARNING: a review prompt, never an auto-null.
   parked_page: "WARNING",
+  // OPE-436 — event outbound links (ticket_url / application_url / source_url),
+  // in the outbound-link-verdict.ts taxonomy. The event sweep projects one ONLY
+  // after it has repeated (MIN_CONSECUTIVE_FAILURES), so a row here is never a
+  // single blip. No promoter or vendor sweep emits these names.
+  dns_failure: "ERROR", // a hostname that cannot exist: almost always our typo
+  http_404: "WARNING",
+  http_5xx: "WARNING",
+  http_other: "WARNING",
+  timeout: "WARNING",
+  // Works for a visitor over http:// only (OPE-424's lower-confidence case).
+  tls_error_http_ok: "INFO",
   // ⚠️ `empty_page` is deliberately NOT projected (OPE-1281 measurement,
   // 2026-10-02): 58 of 127 promoter `no_event_signal` URLs are in the same
   // near-empty branch, and spot-checked live ones (durhamfair.com, osv.org,
@@ -92,6 +103,12 @@ const PHRASE: Record<string, string> = {
   unreachable: "did not respond",
   moved: "redirects to a different domain",
   parked_page: "serves a parked or disabled page",
+  dns_failure: "points at a hostname that does not resolve",
+  http_404: "returns 404 / 410 (page gone)",
+  http_5xx: "keeps returning a server error",
+  http_other: "returns an unexpected HTTP response",
+  timeout: "keeps failing to respond",
+  tls_error_http_ok: "works only over plain http:// (HTTPS is broken)",
 };
 
 /** `URL_HEALTH_HTTP_ERROR` etc. One issue type per verdict class. */

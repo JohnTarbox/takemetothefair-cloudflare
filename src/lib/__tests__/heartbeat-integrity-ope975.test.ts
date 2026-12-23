@@ -261,6 +261,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "promoter-url-health-sweep": 72,
       // OPE-1270 — same daily driver as the promoter sweep; three missed runs.
       "vendor-url-health-sweep": 72,
+      // OPE-436 — same daily driver as the vendor sweep; three missed runs.
+      "event-link-health-sweep": 72,
       // OPE-987 — run stamp of a pass on the daily 06:00Z drift workflow: one
       // missed run tolerated, two not.
       "organizer-cancellation-recheck": 48,

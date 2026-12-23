@@ -86,6 +86,7 @@ import {
   ENRICH_PROPOSED_ACTION,
 } from "@/lib/inbound-enrich-on-match";
 import { AI_EXTRACTION_OK_MESSAGE, EXTRACT_LOG_SOURCE } from "@/lib/url-import/extract-telemetry";
+import { EVENT_LINK_SOURCE_FIELDS } from "@/lib/events/event-link-health";
 import type { StaleRed } from "@/lib/cpi/stale-reds";
 import type { AnyColumn, SQL } from "drizzle-orm";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
@@ -1800,6 +1801,27 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
         urlHealthChecks,
         urlHealthChecks.checkedAt,
         eq(urlHealthChecks.sourceField, "vendors.website")
+      ),
+  },
+  {
+    // OPE-436 — the event outbound-link sweep (ticket_url / application_url /
+    // source_url) RAN. Same daily driver as the promoter and vendor sweeps
+    // (EventDateDriftWorkflow, `0 6 * * *`), so 72h is three missed runs.
+    //
+    // ⚠️ Scoped to this sweep's OWN source fields. Plain 'events.source_url' is
+    // the drift sweep's (OPE-860) and would keep this probe green while the
+    // link sweep was dead — the OPE-865 defect.
+    name: "event-link-health-sweep",
+    ownerOpe: "OPE-436",
+    label: "Event outbound-link health sweep",
+    priority: "P1",
+    expectedWindowHours: 72,
+    lastEvidenceAt: (db) =>
+      maxTs(
+        db,
+        urlHealthChecks,
+        urlHealthChecks.checkedAt,
+        inArray(urlHealthChecks.sourceField, [...EVENT_LINK_SOURCE_FIELDS])
       ),
   },
   {
