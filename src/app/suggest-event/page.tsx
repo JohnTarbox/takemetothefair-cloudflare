@@ -927,7 +927,7 @@ export default function SuggestEventPage() {
         <Card>
           <CardContent className="py-12 text-center">
             <Sparkles className="w-12 h-12 text-purple-600 mx-auto mb-4 animate-pulse" />
-            <h3 className="text-lg font-medium text-foreground">Reading the event details...</h3>
+            <h3 className="text-lg font-medium text-foreground">Analyzing the content...</h3>
             <p className="text-muted-foreground mt-2">AI is extracting event details</p>
           </CardContent>
         </Card>
