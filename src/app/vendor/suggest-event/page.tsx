@@ -21,6 +21,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DailyScheduleInput, type EventDayInput } from "@/components/events/DailyScheduleInput";
+import { singleDayHours } from "@/lib/url-import/single-day-hours";
 import { trackEvent, trackFormSubmit } from "@/lib/analytics";
 import { EVENT_CATEGORIES } from "@/lib/constants";
 import type { ExtractedEventData, FieldConfidence } from "@/lib/url-import/types";
@@ -234,6 +235,7 @@ export default function VendorSuggestEventPage() {
 
       if (data.extracted) {
         setExtractedData(data.extracted);
+        setEventDays(singleDayHours(data.extracted));
         setConfidence(data.confidence || {});
       }
 

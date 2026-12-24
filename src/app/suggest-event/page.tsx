@@ -33,6 +33,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { DailyScheduleInput, type EventDayInput } from "@/components/events/DailyScheduleInput";
+import { singleDayHours } from "@/lib/url-import/single-day-hours";
 import {
   trackEvent,
   trackFormSubmit,
@@ -387,6 +388,7 @@ export default function SuggestEventPage() {
         return;
       }
       setExtractedData(data.extracted);
+      setEventDays(singleDayHours(data.extracted));
       setFlyerData(data.extracted);
       setStep("duplicate-check");
       await handleDuplicateCheck(data.extracted, "");
@@ -420,6 +422,7 @@ export default function SuggestEventPage() {
 
       if (data.extracted) {
         setExtractedData(data.extracted);
+        setEventDays(singleDayHours(data.extracted));
         setConfidence(data.confidence || {});
       }
 

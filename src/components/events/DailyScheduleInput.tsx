@@ -266,16 +266,20 @@ export function DailyScheduleInput({
       return;
     }
 
-    // Initialize with defaults if no data yet
+    // Initialize with defaults if no data yet. A corrected date keeps the hours
+    // already there (OPE-1625): moving the event a week must not reset them.
     if (days.length === 0 || days[0].date !== dateStr) {
-      const newDay = {
-        date: dateStr,
-        openTime: "10:00",
-        closeTime: "18:00",
-        notes: "",
-        closed: false,
-        vendorOnly: false,
-      };
+      const newDay =
+        days.length === 1
+          ? { ...days[0], date: dateStr }
+          : {
+              date: dateStr,
+              openTime: "10:00",
+              closeTime: "18:00",
+              notes: "",
+              closed: false,
+              vendorOnly: false,
+            };
       setDays([newDay]);
       onChange([newDay]);
     }

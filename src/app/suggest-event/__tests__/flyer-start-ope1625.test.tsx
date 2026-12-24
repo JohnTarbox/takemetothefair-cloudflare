@@ -9,6 +9,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 vi.mock("next/script", () => ({ default: () => null }));
 
 import SuggestEventPage from "../page";
+import { singleDayHours } from "@/lib/url-import/single-day-hours";
 import { getHelpArticle } from "@/lib/help-articles";
 
 const EXTRACTED = {
@@ -83,6 +84,52 @@ describe("OPE-1625 start a suggestion from a flyer", () => {
     expect(before).toBeGreaterThan(0);
     fireEvent.change(name, { target: { value: "Spring Craft Fair and Sale" } });
     expect(tags()).toBe(before - 1);
+  });
+
+  it("starts the hours box at the flyer's own hours, submits them, and keeps them when the date is corrected", async () => {
+    prefill = () =>
+      json({
+        dry_run: true,
+        kind: "flyer",
+        extracted: {
+          ...EXTRACTED,
+          endDate: "2027-05-01",
+          startTime: "09:00",
+          endTime: "16:00",
+          hoursVaryByDay: false,
+        },
+        item: {},
+      });
+    render(<SuggestEventPage />);
+    upload();
+    await screen.findByDisplayValue("Spring Craft Fair");
+    expect(screen.getByLabelText("Open")).toHaveProperty("value", "09:00");
+    expect(screen.getByLabelText("Close")).toHaveProperty("value", "16:00");
+
+    fireEvent.change(screen.getByLabelText(/^End Date/), { target: { value: "2027-05-08" } });
+    fireEvent.change(screen.getByLabelText(/^Start Date/), { target: { value: "2027-05-08" } });
+    await waitFor(() => expect(screen.getByLabelText("Close")).toHaveProperty("value", "16:00"));
+
+    fireEvent.click(screen.getByRole("button", { name: /Submit Event/ }));
+    await waitFor(() => expect(callTo("/api/suggest-event/submit")).toBeTruthy());
+    const body = JSON.parse(callTo("/api/suggest-event/submit")![1].body);
+    expect(body.eventDays).toMatchObject([
+      { date: "2027-05-08", openTime: "09:00", closeTime: "16:00" },
+    ]);
+  });
+
+  it("does not turn one time range into hours for a multi-day run", () => {
+    const run = {
+      startDate: "2027-05-01",
+      endDate: "2027-05-02",
+      startTime: "09:00",
+      endTime: "16:00",
+      hoursVaryByDay: false,
+      specificDates: null,
+    };
+    expect(singleDayHours(run)).toEqual([]);
+    expect(singleDayHours({ ...run, endDate: null, endTime: null })).toEqual([]);
+    expect(singleDayHours({ ...run, endDate: null })).toHaveLength(1);
   });
 
   it("shows why a flyer could not be read and returns to the first step", async () => {
