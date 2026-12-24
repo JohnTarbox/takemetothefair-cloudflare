@@ -171,7 +171,8 @@ import {
   readFanoutAckMentionMinConfidence,
   resolveFanoutReplyRole,
 } from "../email-handlers/fanout-reply-leader.js";
-import { extractAllUrls, scanAllBodyUrls, type AttachmentRef } from "../email-handler.js";
+import { scanAllBodyUrls, type AttachmentRef } from "../email-handler.js";
+import { NO_LINKS, selectLinks, skippedLinkParams, type LinkSelection } from "../link-ranking.js";
 import {
   applySourceOutcomes,
   buildSourceDispositions,
@@ -2776,9 +2777,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     };
 
     const bodyRaw = row.bodyText ?? row.bodyTextExcerpt ?? "";
-    const urls = extractAllUrls(bodyRaw, "", 10)
-      .filter((u) => !isAiAnswerLink(u))
-      .slice(0, MAX_TEST_URLS);
+    // The same pick the real pipeline makes (OPE-1894), cut to the test's limit.
+    const urls = selectLinks(scanAllBodyUrls(bodyRaw)).read.slice(0, MAX_TEST_URLS);
     for (let i = 0; i < urls.length; i++) {
       try {
         const fetched = await step.do(
@@ -3082,16 +3082,19 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // whole body — a link is a link wherever it sits.
     const bodyProseText = submissionProseText(bodyTextRaw, subject);
     const bodyHasSubstance = bodyHasProseSubstance(stripSignature(bodyProseText));
-    const allBodyUrls = extractAllUrls(bodyTextRaw, "", 10);
+    // OPE-1894 — every link in the body, then the ones we open: all of them up
+    // to the cap, the likeliest event pages first beyond it.
+    const scannedBodyUrls = scanAllBodyUrls(bodyTextRaw);
+    const linkSelection = selectLinks(scannedBodyUrls);
     // OPE-1591 — a shared Google AI answer is not a source and is never fetched.
-    // Removed here, before any path can pick it up. When it was the only link,
+    // Left out by selectLinks, before any path can pick it up. When it was the only link,
     // the row routes as a no-URL submission: the text match and any body prose
     // still get their chance, and the reply is chosen at send (decideLinkReply).
-    const bodyUrls = allBodyUrls.filter((u) => !isAiAnswerLink(u));
+    const bodyUrls = linkSelection.read;
     const routingParsedUrl = isAiAnswerLink(rowSnapshot.parsedUrl) ? null : rowSnapshot.parsedUrl;
     const aiAnswerLink = isAiAnswerLink(rowSnapshot.parsedUrl)
       ? rowSnapshot.parsedUrl
-      : (allBodyUrls.find((u) => isAiAnswerLink(u)) ?? null);
+      : (scannedBodyUrls.find((s) => isAiAnswerLink(s.url))?.url ?? null);
     const aiAnswerLinkOnly =
       aiAnswerLink !== null && bodyUrls.length === 0 && routingParsedUrl === null;
 
@@ -3310,8 +3313,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // so every routed email has the record whichever path it takes. The
     // multi-source fan-out overwrites the `attempted` entries with outcomes.
     const sourceDispositions = buildSourceDispositions({
-      scanned: scanAllBodyUrls(bodyTextRaw),
-      cap: 10,
+      scanned: scannedBodyUrls,
       isFreeTextIntent,
       bodyUsed: isFreeTextIntent || bodyHasSubstance,
       attachmentRefs: safeParseArray<{ name: string; ocrSkipped?: boolean }>(
@@ -3346,14 +3348,15 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       // Then the OCR'd attachments (ordered last, same as the body pseudo-source
       // rationale — provenance-carrying URL/body events created first).
       sources.push(...attachmentSources);
-      const overflowed = allBodyUrls.length >= 10;
+      // A prose-only email opened none of its links, so the cap skipped none.
+      const links = isFreeTextIntent ? NO_LINKS : linkSelection;
       return await this.runMultiSourcePipeline(
         step,
         sources,
         subject,
         rowSnapshot.fromAddress,
         true, // hasAttachments — attachments were present + OCR'd
-        overflowed,
+        links,
         bodyProseText,
         messageRowId,
         instanceId,
@@ -3424,14 +3427,13 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       // URL string as if it were page content — which is how the fabricated
       // description got written in the first place.
       if (bodyHasSubstance) sources.push({ kind: "body", text: bodyProseText });
-      const overflowed = allBodyUrls.length >= 10;
       return await this.runMultiSourcePipeline(
         step,
         sources,
         subject,
         rowSnapshot.fromAddress,
         rowSnapshot.attachmentCount > 0,
-        overflowed,
+        linkSelection,
         bodyProseText,
         messageRowId,
         instanceId,
@@ -3450,16 +3452,14 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // already returned for any non-free-text body carrying a URL — but if a
     // routing change ever revives it, it must not come back on the preview.
     if (rowSnapshot.classifiedSubIntent === "multi_url" && bodyTextRaw) {
-      const allUrls = extractAllUrls(bodyTextRaw, "", 10).filter((u) => !isAiAnswerLink(u));
-      if (allUrls.length >= 2) {
-        const overflowed = allUrls.length >= 10;
+      if (bodyUrls.length >= 2) {
         return await this.runMultiUrlPipeline(
           step,
-          allUrls,
+          bodyUrls,
           subject,
           rowSnapshot.fromAddress,
           rowSnapshot.attachmentCount > 0,
-          overflowed,
+          linkSelection,
           messageRowId,
           bodyTextRaw
         );
@@ -4680,10 +4680,6 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         eventCount: countOutcomes(outcomes).landed,
         resultsText,
         hasAttachments,
-        // Multi-event fan-out doesn't overflow at the URL-extraction layer
-        // (those are URLs, not extracted events). Keep the template field
-        // satisfied with false.
-        overflowed: false,
       },
       status: "replied",
       resultingEventId: firstCreatedEventId,
@@ -5528,7 +5524,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     subject: string,
     fromAddress: string,
     hasAttachments: boolean,
-    overflowed: boolean,
+    links: LinkSelection,
     // Passed to each URL source's submitExtract so the AI's two-section
     // prompt can prefer body dates over the linked page's (analyst D1).
     emailBody: string,
@@ -5552,7 +5548,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       status: "ok",
       detail: {
         source_count: sources.length,
-        overflowed,
+        links_skipped_over_cap: links.skipped.length,
         sources: sources.map((src) => ({
           kind: src.kind,
           // Identifier per kind: the url for a url source, the filename for an
@@ -6623,7 +6619,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         eventCount: countOutcomes(outcomes).landed,
         resultsText,
         hasAttachments,
-        overflowed,
+        ...skippedLinkParams(links),
         // OPE-68 — outcome-aware attachment signal for the reply builder.
         attachmentsRead: attachmentEventsCreated > 0,
         attachmentEventsCreated,
@@ -6667,7 +6663,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     subject: string,
     fromAddress: string,
     hasAttachments: boolean,
-    overflowed: boolean,
+    links: LinkSelection,
     // OPE-804 — see runMultiEventFanOut. Required, and placed BEFORE the
     // defaulted `emailBody` so it cannot be silently omitted.
     messageRowId: string,
@@ -6851,7 +6847,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         eventCount: countOutcomes(outcomes).landed,
         resultsText,
         hasAttachments,
-        overflowed,
+        ...skippedLinkParams(links),
       },
       status: "replied",
       resultingEventId: firstCreatedEventId,

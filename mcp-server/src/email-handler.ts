@@ -1435,9 +1435,8 @@ export function extractAllUrls(text: string, html: string, cap: number = 10): st
  * OPE-1894 — every URL in a text body, in order, deduped, NOT capped, with the
  * denylisted ones kept and marked. extractAllUrls drops denylisted hosts and
  * stops at its cap, so neither group left any trace; this is the scan the
- * per-source disposition record is built from. Same regex and cleaning as
- * extractAllUrls, so its first `cap` non-denylisted entries are exactly what
- * extractAllUrls(text, "", cap) returns.
+ * link pick (link-ranking.ts) and the per-source disposition record are built
+ * from. Same regex and cleaning as extractAllUrls.
  *
  * `hardLimit` bounds a pathological body (a pasted link dump); 200 links is far
  * past any real submission and keeps the stored JSON small.

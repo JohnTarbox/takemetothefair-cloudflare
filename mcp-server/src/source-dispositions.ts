@@ -22,6 +22,7 @@
  * persists it to `inbound_emails.source_dispositions`.
  */
 import { isAiAnswerLink } from "@takemetothefair/utils";
+import { selectLinks } from "./link-ranking.js";
 
 export type SourceKind = "url" | "body" | "attachment";
 
@@ -41,8 +42,8 @@ export interface DispositionInputs {
   /** Every URL in the body, in text order, deduped, NOT capped — from
    *  scanAllBodyUrls. Denylisted entries included and marked. */
   scanned: ScannedUrl[];
-  /** The cap the routing applied (extractAllUrls' `cap`). */
-  cap: number;
+  /** Override of the routing's LINK_CAP, for tests. */
+  cap?: number;
   isFreeTextIntent: boolean;
   /** True when the body pseudo-source is used (prose substance, or a free-text
    *  intent that routes the body itself). */
@@ -57,19 +58,14 @@ export interface DispositionInputs {
 
 export function buildSourceDispositions(input: DispositionInputs): SourceDisposition[] {
   const out: SourceDisposition[] = [];
-  // Mirrors extractAllUrls exactly: denylisted links never count toward the
-  // cap, so the first `cap` NON-denylisted links are the ones routing saw.
-  let eligibleIndex = 0;
+  // The same pick the routing makes, so the record names the links that were
+  // really skipped — likeliest event pages first, not the first ten.
+  const overCap = new Set(selectLinks(input.scanned, input.cap).skipped);
   for (const { url, denylisted } of input.scanned) {
-    if (denylisted) {
-      out.push({ kind: "url", ref: url, disposition: "skipped:denylisted" });
-      continue;
-    }
-    const withinCap = eligibleIndex < input.cap;
-    eligibleIndex++;
     let disposition: string;
-    if (!withinCap) disposition = "skipped:over-cap";
+    if (denylisted) disposition = "skipped:denylisted";
     else if (isAiAnswerLink(url)) disposition = "skipped:ai-answer";
+    else if (overCap.has(url)) disposition = "skipped:over-cap";
     else if (input.isFreeTextIntent) disposition = "skipped:free-text-intent";
     else disposition = "attempted";
     out.push({ kind: "url", ref: url, disposition });

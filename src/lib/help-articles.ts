@@ -366,6 +366,7 @@ Find your organization on the [Promoters](/promoters) page, then use the claim l
 // OPE-1624 — copy approved by John 2026-12-22 ("Yes, publish it"), word for
 // word, from the 2026-11-16 draft. Every line was re-checked against what works
 // that day before publishing. Do not edit without a new approval.
+// OPE-1625 — the "Send a test first" paragraph: wording approved by John 2026-12-23.
 const PROMOTER_LIST_EVENT = `Listing on Meet Me at the Fair is free.
 
 Pick whichever is easiest for you.
@@ -373,6 +374,8 @@ Pick whichever is easiest for you.
 **Email us.** Send a link, a flyer or a schedule to [submit@meetmeatthefair.com](mailto:submit@meetmeatthefair.com). We'll enter it for you. One event or a whole season is fine.
 
 **Use the form.** No account needed. [Suggest an event](/suggest-event). We review every listing before it goes live.
+
+**Not sure how it will look? Send a test first.** Email [submit@meetmeatthefair.com](mailto:submit@meetmeatthefair.com) with **[TEST]** at the start of the subject, or press **Preview** on the form. We'll show you exactly what we'd list. Nothing goes live.
 
 **Manage your own events.** Claim your organization's page, then add and edit events yourself. [How to claim your organization](/help/claim-your-organization).
 

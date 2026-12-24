@@ -44,7 +44,6 @@ Agricultural Fair in August, and seasonal holiday markets. [1
 `;
 
 const base = {
-  cap: 10,
   isFreeTextIntent: false,
   bodyUsed: true,
   attachmentRefs: [],
@@ -215,12 +214,11 @@ describe("OPE-1894 workflow wiring", () => {
     expect(write).toBeLessThan(firstBranch);
   });
 
-  it("scans the FULL body, with the same cap routing uses", () => {
-    expect(SRC).toContain("scanned: scanAllBodyUrls(bodyTextRaw),");
-    expect(SRC).toContain('const allBodyUrls = extractAllUrls(bodyTextRaw, "", 10);');
-    expect(SRC).toMatch(
-      /buildSourceDispositions\(\{\n\s+scanned: scanAllBodyUrls\(bodyTextRaw\),\n\s+cap: 10,/
-    );
+  it("scans the FULL body once, for both the routing pick and the record", () => {
+    expect(SRC).toContain("const scannedBodyUrls = scanAllBodyUrls(bodyTextRaw);");
+    expect(SRC).toContain("const linkSelection = selectLinks(scannedBodyUrls);");
+    expect(SRC).toContain("const bodyUrls = linkSelection.read;");
+    expect(SRC).toMatch(/buildSourceDispositions\(\{\n\s+scanned: scannedBodyUrls,/);
   });
 
   it("both fan-out calls hand the record to the pipeline", () => {

@@ -31,6 +31,31 @@ beforeAll(async () => {
       ('e26', 'Golf Expo', 'golf-expo-2026', 'p1', 'keep', ${sec("2026-02-28T12:00:00Z")}, ${sec("2026-03-01T12:00:00Z")}, 'APPROVED', 'SCHEDULED'),
       ('e27', 'Golf Expo', 'golf-expo-2027', 'p1', 'dup', ${sec("2027-02-27T12:00:00Z")}, ${sec("2027-02-28T12:00:00Z")}, 'TENTATIVE', 'TENTATIVE');
   `);
+  // OPE-812 — a weekly market filed as one series per date. w3's event was
+  // renamed (its series slug names the wrong week), w4 has no trace of its old
+  // slug, and w5 is REJECTED.
+  raw.exec(`
+    INSERT INTO event_series (id, canonical_slug, name, promoter_id, edition_mode) VALUES
+      ('w1', 'z-market', 'Z Market', 'p1', 'multi'), ('w2', 'z-market-2027-01-10', 'Z Market', 'p1', 'multi'),
+      ('w3', 'z-market-2027-01-17', 'Z Market', 'p1', 'multi'), ('w4', 'z-market-2027-01-31', 'Z Market', 'p1', 'multi'),
+      ('w5', 'z-market-2027-02-07', 'Z Market', 'p1', 'multi');
+    INSERT INTO events (id, name, slug, promoter_id, series_id, edition_key, start_date, end_date, status, lifecycle_status) VALUES
+      ('m1', 'Z Market', 'z-market-2027-01-03', 'p1', 'w1', '2027-01-03', ${sec("2027-01-03T12:00:00Z")}, ${sec("2027-01-03T12:00:00Z")}, 'APPROVED', 'SCHEDULED'),
+      ('m2', 'Z Market', 'z-market-2027-01-10', 'p1', 'w2', '2027-01-10', ${sec("2027-01-10T12:00:00Z")}, ${sec("2027-01-10T12:00:00Z")}, 'APPROVED', 'SCHEDULED'),
+      ('m3', 'Z Market', 'z-market-2027-01-24', 'p1', 'w3', '2027-01-24', ${sec("2027-01-24T12:00:00Z")}, ${sec("2027-01-24T12:00:00Z")}, 'APPROVED', 'SCHEDULED'),
+      ('m4', 'Z Market', 'z-market-unrelated', 'p1', 'w4', '2027-01-31', ${sec("2027-01-31T12:00:00Z")}, ${sec("2027-01-31T12:00:00Z")}, 'APPROVED', 'SCHEDULED'),
+      ('m5', 'Z Market', 'z-market-2027-02-07', 'p1', 'w5', NULL, ${sec("2027-02-07T12:00:00Z")}, ${sec("2027-02-07T12:00:00Z")}, 'REJECTED', 'SCHEDULED');
+    INSERT INTO event_slug_history (id, event_id, old_slug, new_slug, changed_at)
+      VALUES ('eh1', 'm3', 'z-market-2027-01-17', 'z-market-2027-01-24', 1);
+  `);
+  for (const dup of ["w2", "w3", "w4", "w5"]) {
+    const m = await handleMergeSeries(
+      db as never,
+      { userId: "admin-1" },
+      { keeper_series_id: "w1", duplicate_series_id: dup, reason: "test", dry_run: false }
+    );
+    expect(m.applied, dup).toBe(true);
+  }
   // The MCP test db is better-sqlite3 with a D1 batch shim (setup-db.ts).
   const r = await handleMergeSeries(
     db as never,
@@ -87,6 +112,22 @@ describe("a merged series' URLs redirect through the real middleware", () => {
     expect((await follow("/events/golf-expo-2027")).hops).toEqual([
       `${ORIGIN}/events/golf-expo/2027`,
     ]);
+  });
+
+  it.each([
+    ["the event still holds the slug", "z-market-2027-01-10/2027", "2027-01-10"],
+    ["the event was renamed", "z-market-2027-01-17/2027", "2027-01-24"],
+    ["no event names the slug: the year's first date", "z-market-2027-01-31/2027", "2027-01-03"],
+    [
+      "the named event is rejected: the year's first date",
+      "z-market-2027-02-07/2027",
+      "2027-01-03",
+    ],
+    ["the year is not the event's: that year rule applies", "z-market-2027-01-10/2026", "2026"],
+  ])("OPE-812 a merged per-date series' year URL (%s)", async (_why, from, key) => {
+    const res = await get(`/events/${from}`);
+    expect(res.status).toBe(301);
+    expect(res.headers.get("location")).toBe(`${ORIGIN}/events/z-market/${key}`);
   });
 
   it("an unrelated slug does not redirect (negative control)", async () => {

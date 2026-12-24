@@ -20,6 +20,7 @@ import {
 import { isPublicEventStatus } from "@/lib/event-status";
 import {
   occurrencePath,
+  occurrenceYear,
   parseOccurrenceSegment,
   resolveOccurrence,
   seriesOccurrencePath,
@@ -395,6 +396,40 @@ async function handleRouting(request: NextRequest) {
           const r = resolveOccurrence(slug, series.editionMode, occ, parsed);
           return r?.action === "redirect" ? r.path : null;
         };
+        // OPE-812 — a retired PER-DATE series (`<market>-2027-02-14`) was merged
+        // into one multi-edition series, so `/<market>-2027-02-14/2027` names ONE
+        // date, while the year alone resolves to the year's first. The retired
+        // slug is also the slug its event has or had: read the date off that
+        // event. Same series and same year only; no match → the year rule.
+        const editionNamedBySlug = async (
+          retiredSlug: string,
+          slug: string,
+          series: { id: string; editionMode: string }
+        ): Promise<string | null> => {
+          if (series.editionMode !== "multi" || parsed.kind !== "year") return null;
+          const cols = { startDate: events.startDate, editionKey: events.editionKey };
+          const inSeries = and(eq(events.seriesId, series.id), isPublicEventStatus());
+          const old = unsafeSlug(retiredSlug);
+          let [named] = await db
+            .select(cols)
+            .from(events)
+            .where(and(eq(events.slug, old), inSeries))
+            .limit(1);
+          if (!named) {
+            [named] = await db
+              .select(cols)
+              .from(eventSlugHistory)
+              .innerJoin(events, eq(events.id, eventSlugHistory.eventId))
+              .where(and(eq(eventSlugHistory.oldSlug, old), inSeries))
+              .orderBy(desc(eventSlugHistory.changedAt))
+              .limit(1);
+          }
+          if (!named || occurrenceYear(named.startDate) !== parsed.year) return null;
+          return occurrencePath(slug, named.startDate, {
+            editionMode: series.editionMode,
+            editionKey: named.editionKey,
+          });
+        };
         try {
           const [live] = await db
             .select({ id: eventSeries.id, editionMode: eventSeries.editionMode })
@@ -439,7 +474,9 @@ async function handleRouting(request: NextRequest) {
                 // multi-edition series the year resolves to its edition here,
                 // never by chaining through /<new-slug>/<year>.
                 url.pathname =
-                  (await editionRedirect(cursor, target)) ?? seriesOccurrencePath(cursor, segment);
+                  (await editionNamedBySlug(seriesSlug, cursor, target)) ??
+                  (await editionRedirect(cursor, target)) ??
+                  seriesOccurrencePath(cursor, segment);
                 return NextResponse.redirect(url, 301);
               }
             }

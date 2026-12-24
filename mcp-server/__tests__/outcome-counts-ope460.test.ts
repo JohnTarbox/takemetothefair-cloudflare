@@ -141,9 +141,16 @@ describe("the review promise is conditional", () => {
   it("still renders the overflow note without the review line", () => {
     // The two are independent; an all-failed overflow email must not lose its
     // overflow explanation just because nothing landed.
-    const text = render({ subject: "x", eventCount: 0, resultsText: "❌ nope", overflowed: true });
+    const text = render({
+      subject: "x",
+      eventCount: 0,
+      resultsText: "❌ nope",
+      linksTotal: 11,
+      linksRead: 10,
+      skippedLinksText: "https://a.example.org/1",
+    });
     expect(text).not.toContain("within 24 hours");
-    expect(text).toContain("more than 10 URLs");
+    expect(text).toContain("• https://a.example.org/1");
   });
 
   it("uses the singular for exactly one event", () => {

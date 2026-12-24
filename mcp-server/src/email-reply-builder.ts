@@ -310,9 +310,13 @@ ${SIGN_OFF}`;
     case "ok-multi": {
       const count = Number(params.eventCount ?? 0);
       const resultsText = (params.resultsText as string | undefined) ?? "";
-      const overflowed = !!params.overflowed;
-      const overflowLine = overflowed
-        ? "\n\nNote: your email had more than 10 URLs — we processed the first 10. Reply with the remaining URLs and we'll handle those too."
+      // OPE-1894 (John, 2026-12-23) — name the links the cap skipped. Approved
+      // wording, verbatim.
+      const skipped = ((params.skippedLinksText as string | undefined) ?? "")
+        .split("\n")
+        .filter(Boolean);
+      const overflowLine = skipped.length
+        ? `\n\nNote: your email had ${Number(params.linksTotal)} links and we read ${Number(params.linksRead)} of them. We didn't open these:\n${skipped.map((u) => `• ${u}`).join("\n")}\nReply with any of them on their own and we'll handle those too.`
         : "";
       // OPE-460 scope 4 — only promise a review when there is something to
       // review. `count` is now events that landed (created + already-exists,

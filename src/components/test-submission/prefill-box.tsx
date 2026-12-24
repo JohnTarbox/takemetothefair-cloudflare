@@ -2,9 +2,9 @@
 
 /**
  * OPE-1625 phase 2, piece 2 — the "Start from a flyer or link" box above the
- * promoter portal's event form. (The public suggest form's first step already
- * reads a link or pasted text; putting this box there too is left open — see
- * OPE-1625.) It sends a link,
+ * promoter portal's event form. (The public suggest form has its own first step
+ * for a link, pasted text or, since John's OK on 2026-12-23, a flyer, which it
+ * sends to the same endpoint.) It sends a link,
  * pasted text or a flyer to `POST /api/v1/prefill-event` (dry run, saves
  * nothing) and hands what we read to the form, which fills itself in for the
  * person to check. The report (match, problems, what we read and from where)
