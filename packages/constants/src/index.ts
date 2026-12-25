@@ -1344,7 +1344,54 @@ export const TERMINAL_UNHANDLED_REPLY_KINDS = [
  * `reply_kind` is never rewritten on disposal, so without this an operator
  * rejecting a held photo would leave it counted for ever.
  */
-export const DISPOSED_INBOUND_STATUSES = ["rejected", "audit-noop", "salvaged"] as const;
+export const DISPOSED_INBOUND_STATUSES = ["rejected", "audit-noop", "salvaged", "expired"] as const;
+
+/**
+ * OPE-1903 — the 60-day close for unusable inbound emails.
+ *
+ * John's ruling, 2026-12-22 (OPE-1587, "Approve all five"), verbatim:
+ * *"An inbound row with no event, older than 60 days, whose reply_kind is
+ * no-url, no-url-prose-failed, unfetchable-url or extract-failed, is closed
+ * automatically with a logged reason. It stays readable and is reversible. Rows
+ * from a real person who asked something (`awaiting_human`) never expire this
+ * way."*
+ *
+ * This deliberately overrides the OPE-532 note further up that kept
+ * `no-url-prose-failed` and `unfetchable-url` out of the 21-day derived expiry
+ * ("an expiry cannot discharge an obligation we hold"). That argument holds at
+ * 21 days; at 60 days John ruled the obligation spent. The 21-day derived
+ * expiry for `no-url` is unchanged and still reads the same way.
+ *
+ * The pass (`mcp-server/src/inbound/unusable-expiry.ts`) WRITES a status,
+ * unlike the 21-day expiry, because the ruling asks for a close with a logged
+ * reason that can be reversed — a derived state can be neither logged nor
+ * reopened.
+ */
+export const INBOUND_UNUSABLE_EXPIRY_REPLY_KINDS = [
+  "no-url",
+  "no-url-prose-failed",
+  "unfetchable-url",
+  "extract-failed",
+] as const;
+
+export const INBOUND_UNUSABLE_EXPIRY_DAYS = 60;
+
+/**
+ * The only statuses the pass closes. An ALLOW-list on purpose: `awaiting_human`
+ * (a person asked us something), in-flight states (`received`, `processing`,
+ * `classifying`, `waiting`) and every disposed status are excluded by not being
+ * named, so a status added later is never closed by accident.
+ */
+export const INBOUND_UNUSABLE_EXPIRY_OPEN_STATUSES = ["replied", "failed"] as const;
+
+/** The status a closed row carries. Listed in DISPOSED_INBOUND_STATUSES. */
+export const INBOUND_EXPIRED_STATUS = "expired" as const;
+
+/** `admin_actions.action` written for each close; its payload keeps the reason and prior status. */
+export const INBOUND_EXPIRED_ACTION = "inbound.expired" as const;
+
+/** The logged reason, as the ticket names it. */
+export const INBOUND_EXPIRED_REASON = "expired:60d-no-event" as const;
 
 /**
  * OPE-532 ruling part 2 — the AWAITING-SUBMITTER queue, and its expiry.

@@ -77,7 +77,13 @@ import {
   productionDeploys,
 } from "@/lib/db/schema";
 import { oldestOwedRuleChangeFollowup } from "@takemetothefair/db-schema/feed-backtest";
-import { SITE_URL } from "@takemetothefair/constants";
+import {
+  SITE_URL,
+  INBOUND_UNUSABLE_EXPIRY_REPLY_KINDS,
+  INBOUND_UNUSABLE_EXPIRY_DAYS,
+  INBOUND_UNUSABLE_EXPIRY_OPEN_STATUSES,
+  INBOUND_EXPIRED_ACTION,
+} from "@takemetothefair/constants";
 import { NEAR_DUPLICATE_SWEEP_ACTION } from "@/lib/duplicates/near-duplicate-sweep";
 import { SWEEPABLE_MISSING } from "@/lib/venues/geocode-sweep-park";
 import { FULL_SWEEP_TYPES } from "@/lib/duplicates/full-sweep-types";
@@ -3753,6 +3759,57 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
         testSubmissionRuns.createdAt,
         eq(testSubmissionRuns.channel, "prefill")
       ),
+  },
+  {
+    // OPE-1903 — the daily 06:00Z rail that closes unusable inbound emails
+    // 60 days old (mcp-server/src/inbound/unusable-expiry.ts). Its normal
+    // output is nothing at all on most days, so this is an OVERDUE probe: red
+    // when a qualifying row has stayed open 48h past the day it became due.
+    // The clock starts no earlier than enablement, so the backlog standing on
+    // the ship date is not red before the first morning run.
+    name: "inbound-60d-expiry",
+    ownerOpe: "OPE-1903",
+    label: "Unusable inbound emails close at 60 days",
+    priority: "P1",
+    expectedWindowHours: 48,
+    lastEvidenceAt: async (db) => {
+      const armed = await db
+        .select({ enabledAt: heartbeatProbes.enabledAt })
+        .from(heartbeatProbes)
+        .where(eq(heartbeatProbes.probeName, "inbound-60d-expiry"))
+        .limit(1);
+      const since = armed[0]?.enabledAt ?? null;
+      if (!since) return null; // dormant — the evaluator ignores it anyway
+      const now = new Date();
+      const dayMs = 24 * 3_600_000;
+      const cutoff = new Date(now.getTime() - INBOUND_UNUSABLE_EXPIRY_DAYS * dayMs);
+      const [oldest] = await db
+        .select({ receivedAt: inboundEmails.receivedAt })
+        .from(inboundEmails)
+        .where(
+          and(
+            isNull(inboundEmails.resultingEventId),
+            inArray(inboundEmails.replyKind, [...INBOUND_UNUSABLE_EXPIRY_REPLY_KINDS]),
+            inArray(inboundEmails.status, [...INBOUND_UNUSABLE_EXPIRY_OPEN_STATUSES]),
+            lt(inboundEmails.receivedAt, cutoff),
+            sql`NOT EXISTS (SELECT 1 FROM ${adminActions}
+              WHERE ${adminActions.action} = ${INBOUND_EXPIRED_ACTION}
+                AND ${adminActions.targetType} = 'inbound_email'
+                AND ${adminActions.targetId} = ${inboundEmails.id})`
+          )
+        )
+        .orderBy(inboundEmails.receivedAt)
+        .limit(1);
+      if (!oldest?.receivedAt) return now;
+      const dueAt = new Date(
+        new Date(oldest.receivedAt).getTime() + INBOUND_UNUSABLE_EXPIRY_DAYS * dayMs
+      );
+      return demandConditionalEvidence(
+        dueAt.getTime() > since.getTime() ? dueAt : since,
+        null,
+        now
+      );
+    },
   },
 ];
 
