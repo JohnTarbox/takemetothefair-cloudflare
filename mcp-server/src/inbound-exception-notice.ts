@@ -107,6 +107,8 @@ import {
   AWAITING_SUBMITTER_EXPIRY_DAYS,
 } from "@takemetothefair/constants";
 import { sendEmailJob } from "./email-jobs.js";
+import { expireUnusableInbound } from "./inbound/unusable-expiry.js";
+import { INBOUND_UNUSABLE_EXPIRY_DAYS } from "@takemetothefair/constants";
 const DISPOSED_STATUSES = DISPOSED_INBOUND_STATUSES;
 
 /** The TRUE salvage-candidate predicate — the human-triage queue. Exported so
@@ -227,6 +229,8 @@ function escapeHtml(s: string): string {
 export interface ReconcileResult {
   autoSalvaged: number;
   autoRejected: number;
+  /** OPE-1903 — unusable rows closed by the 60-day rule this run. */
+  autoExpired: number;
 }
 
 /**
@@ -240,7 +244,7 @@ export async function reconcileInboundExceptions(
   now: Date,
   dbBinding: Env["DB"]
 ): Promise<ReconcileResult> {
-  const result: ReconcileResult = { autoSalvaged: 0, autoRejected: 0 };
+  const result: ReconcileResult = { autoSalvaged: 0, autoRejected: 0, autoExpired: 0 };
 
   // (a) Already-handled: failed but has a resulting event → salvaged.
   try {
@@ -283,6 +287,29 @@ export async function reconcileInboundExceptions(
     await logError(dbBinding, {
       source: SOURCE,
       message: "[inbound-exception] auto-reject reconcile failed",
+      error,
+    });
+  }
+
+  // (c) OPE-1903 — unusable rows older than 60 days with no event → 'expired',
+  //     each with an `inbound.expired` audit row (reason + previous status), so
+  //     it is reversible. Never touches `awaiting_human`. Runs before the count,
+  //     so the digest stops counting what it closed.
+  try {
+    const expired = await expireUnusableInbound(db, now);
+    result.autoExpired = expired.closed;
+    if (expired.closed > 0 || expired.skippedMoved > 0) {
+      await logError(dbBinding, {
+        level: "info",
+        source: SOURCE,
+        message: `[inbound-exception] 60-day expiry closed ${expired.closed} row(s)`,
+        context: { ...expired },
+      });
+    }
+  } catch (error) {
+    await logError(dbBinding, {
+      source: SOURCE,
+      message: "[inbound-exception] 60-day expiry failed",
       error,
     });
   }
@@ -382,6 +409,7 @@ export async function runInboundExceptionNotice(env: Env): Promise<void> {
     console.log(
       `[cron] inbound-exception-notice skip — candidates=${count} ` +
         `autoSalvaged=${reconciled.autoSalvaged} autoRejected=${reconciled.autoRejected} ` +
+        `autoExpired=${reconciled.autoExpired} ` +
         `lastNoticeDate=${lastNoticeDate ?? "never"} lastCount=${lastQueueCount ?? "n/a"} today=${today}`
     );
     return;
@@ -463,7 +491,9 @@ export async function runInboundExceptionNotice(env: Env): Promise<void> {
     (awaitingLine ? `${awaitingLine}\n\n` : "") +
     `Drain them interactively (the OPE-16 triage task). This run also auto-corrected ` +
     `${reconciled.autoSalvaged} already-handled row(s) → salvaged and auto-disposed ` +
-    `${reconciled.autoRejected} non-event row(s) → rejected (reversible).\n`;
+    `${reconciled.autoRejected} non-event row(s) → rejected (reversible), and closed ` +
+    `${reconciled.autoExpired} unusable row(s) older than ${INBOUND_UNUSABLE_EXPIRY_DAYS} days ` +
+    `with no event → expired (reversible).\n`;
   const sampleHtml = sampleLines.length
     ? `<p>Sample:</p><ul>${samples
         .map(
@@ -480,7 +510,9 @@ export async function runInboundExceptionNotice(env: Env): Promise<void> {
     (awaitingLine ? `<p>${escapeHtml(awaitingLine)}</p>` : "") +
     `<p>Drain them interactively (the OPE-16 triage task). This run also auto-corrected ` +
     `<strong>${reconciled.autoSalvaged}</strong> already-handled row(s) → salvaged and auto-disposed ` +
-    `<strong>${reconciled.autoRejected}</strong> non-event row(s) → rejected (reversible).</p>`;
+    `<strong>${reconciled.autoRejected}</strong> non-event row(s) → rejected (reversible), and closed ` +
+    `<strong>${reconciled.autoExpired}</strong> unusable row(s) older than ${INBOUND_UNUSABLE_EXPIRY_DAYS} days ` +
+    `with no event → expired (reversible).</p>`;
 
   const alertEmail = env.ALERT_EMAIL_TECHNICAL;
   if (alertEmail && env.EMAIL_JOBS) {

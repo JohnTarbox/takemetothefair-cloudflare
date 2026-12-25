@@ -177,6 +177,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       // success-row inter-arrival (none existed when it shipped).
       // OPE-1329 — measured: 33 rows, max gap 24.01h (daily holdout sampler) → 3 × max.
       "import-url-extract-success": 72,
+      // OPE-1903 — overdue probe: a qualifying row open 48h past its 60-day close date (daily 06:00Z rail + a day of slack).
+      "inbound-60d-expiry": 48,
       // OPE-1352 — an invariant, not a cadence: any inbound left on a loser for
       // a day is a writer that skipped the repoint. Dormant until the backfill.
       "inbound-follows-duplicate-keeper": 24,
