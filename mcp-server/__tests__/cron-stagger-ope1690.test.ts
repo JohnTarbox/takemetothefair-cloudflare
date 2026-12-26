@@ -100,6 +100,21 @@ describe("06:xx schedule (source-asserted)", () => {
     expect(batch).toContain("env.EVENT_DATE_DRIFT");
   });
 
+  it("the CPI stale-red scan runs alone at 07:35, not in the batch (12-26 rework)", () => {
+    const scanStart = SRC.indexOf('if (controller.cron === "35 7 * * *") {');
+    const scanBranch = SRC.slice(scanStart, SRC.indexOf("return;", scanStart));
+    expect(crons).toContain("35 7 * * *");
+    expect(scanStart).toBeGreaterThan(-1);
+    expect(scanStart).toBeLessThan(SRC.indexOf("// Default daily branch"));
+    expect(scanBranch).toContain("runScheduledCpiStaleRedCanary(env)");
+    expect(batch).not.toContain("runScheduledCpiStaleRedCanary(");
+    // Landmark: the batch still holds the event-date-drift sweep it used to
+    // collide with, so the negative assertion is reading the right slice.
+    expect(batch).toContain("env.EVENT_DATE_DRIFT");
+    // 07:35 shares a minute with neither the */10 nor the hourly fires.
+    expect(35 % 10).not.toBe(0);
+  });
+
   it("no two 06:xx daily triggers share a minute with the */10 or hourly fires", () => {
     const sixes = crons.filter((c) => / 6 \* \* \*$/.test(c)).map((c) => Number(c.split(" ")[0]));
     expect(sixes.length).toBeGreaterThanOrEqual(4);
