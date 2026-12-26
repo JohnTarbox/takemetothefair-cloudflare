@@ -238,8 +238,13 @@ function severityRank(severity: string | undefined): number {
  * weeks, making a stall read healthy). Only snapshots on or after this date
  * feed the outflow arithmetic; until one exists the row says "pending
  * snapshot history". Same pattern as VENUES_MISSING_COORDS_REDEFINED_ON.
+ *
+ * 12-27, not the 12-26 ship date: snapshots are upserted once a day by the
+ * ~06:06Z stale-red scan, so a 12-26 row may have been written by the OLD
+ * build if the deploy lands after that scan. 12-27's scan certainly runs the
+ * new build; the cost is one extra day reading "pending snapshot history".
  */
-export const INBOUND_EXCEPTIONS_REDEFINED_ON = "2026-12-26";
+export const INBOUND_EXCEPTIONS_REDEFINED_ON = "2026-12-27";
 
 export async function inboundExceptionFlow(db: Db, now: Date): Promise<QueueDrainRow> {
   const d = (days: number) => new Date(now.getTime() - days * DAY_MS);

@@ -82,11 +82,11 @@ describe("inboundExceptionFlow depth (OPE-1907 item 3)", () => {
   });
 
   it("a close shows up as outflow through the depth delta", async () => {
-    const later = new Date("2026-12-27T06:00:00Z");
+    const later = new Date("2026-12-28T06:00:00Z");
     row("replied", 1, 90);
     row("replied", 1, 90);
-    // The first new-definition snapshot (12-26) saw both open.
-    snapshot("2026-12-26", 2);
+    // The first new-definition snapshot (12-27) saw both open.
+    snapshot("2026-12-27", 2);
     raw.prepare("UPDATE inbound_emails SET status='expired' WHERE id = ?").run(`r${seq}`);
 
     const r = await inboundExceptionFlow(db, later);
@@ -95,14 +95,15 @@ describe("inboundExceptionFlow depth (OPE-1907 item 3)", () => {
   });
 
   it("ignores snapshots from before the redefinition, so old disposed rows are not booked as outflow", async () => {
-    expect(INBOUND_EXCEPTIONS_REDEFINED_ON).toBe("2026-12-26");
+    expect(INBOUND_EXCEPTIONS_REDEFINED_ON).toBe("2026-12-27");
     row("replied", 1, 90); // open
     row("expired", 1, 90); // disposed before the redefinition
     row("rejected", 1, 90); // disposed before the redefinition
-    // Old-definition snapshot counted all three as depth.
-    snapshot("2026-12-25", 3);
+    // A snapshot dated the ship day may still be old-definition (deploy after
+    // the 06:06Z scan): it counted all three as depth.
+    snapshot("2026-12-26", 3);
 
-    const r = await inboundExceptionFlow(db, NOW);
+    const r = await inboundExceptionFlow(db, new Date("2026-12-27T06:00:00Z"));
     expect(r.depth).toBe(1);
     // Without the date filter this would be 3 + 0 - 1 = 2.
     expect(r.outflow1d).toBeNull();
