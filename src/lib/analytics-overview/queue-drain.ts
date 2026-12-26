@@ -89,6 +89,56 @@ async function cnt(db: Db, table: SQLiteTable, where: SQL | undefined): Promise<
   return Number(r?.n ?? 0);
 }
 
+/**
+ * OPE-1909 — where the inflow window starts for a depth-delta outflow.
+ *
+ * `outflow = prior.depth + inflow − depth` only balances when `inflow` covers
+ * exactly the span since `prior.depth` was measured. A fixed 24h window drops
+ * every arrival in the gap whenever two snapshots are more than 24h apart — a
+ * late scan, a missed day, or the 06:06 → 07:35 move of the scan (OPE-1690) —
+ * and those rows then count in depth but never in inflow, so that day's
+ * outflow reads low. So: from the prior snapshot's write time, falling back to
+ * 24h when that time is missing or not in the past.
+ */
+export function deltaInflowSince(
+  prior: { createdAt: Date | null; snapshotDate: string } | undefined,
+  now: Date
+): Date {
+  const fallback = new Date(now.getTime() - DAY_MS);
+  const at = prior?.createdAt;
+  // The stamp is trusted only when it falls on the snapshot's own UTC date,
+  // which is always true for a row persistQueueSnapshots wrote. A NULL, zero or
+  // otherwise inconsistent stamp would stretch the window back to 1970.
+  if (
+    !(at instanceof Date) ||
+    Number.isNaN(at.getTime()) ||
+    at.getTime() >= now.getTime() ||
+    utcDate(at) !== prior?.snapshotDate
+  ) {
+    return fallback;
+  }
+  return at;
+}
+
+/**
+ * Inflow over the depth-delta window (see `deltaInflowSince`). Reuses the 24h
+ * count when the window is within a minute of 24h, so the usual day costs no
+ * extra query.
+ */
+async function inflowSincePrior(
+  db: Db,
+  table: SQLiteTable,
+  where: SQL | undefined,
+  arrivedAt: AnyColumn,
+  prior: { createdAt: Date | null; snapshotDate: string } | undefined,
+  now: Date,
+  inflow1d: number
+): Promise<number> {
+  const since = deltaInflowSince(prior, now);
+  if (Math.abs(since.getTime() - (now.getTime() - DAY_MS)) < 60_000) return inflow1d;
+  return cnt(db, table, and(where, gte(arrivedAt, since)));
+}
+
 function ratio(outflow7d: number | null, inflow7d: number): number | null {
   if (outflow7d === null || inflow7d <= 0) return null;
   return outflow7d / inflow7d;
@@ -240,7 +290,7 @@ function severityRank(severity: string | undefined): number {
  * snapshot history". Same pattern as VENUES_MISSING_COORDS_REDEFINED_ON.
  *
  * 12-27, not the 12-26 ship date: snapshots are upserted once a day by the
- * ~06:06Z stale-red scan, so a 12-26 row may have been written by the OLD
+ * daily stale-red scan (~06:06Z until OPE-1690 moved it to 07:35Z), so a 12-26 row may have been written by the OLD
  * build if the deploy lands after that scan. 12-27's scan certainly runs the
  * new build; the cost is one extra day reading "pending snapshot history".
  */
@@ -270,6 +320,7 @@ export async function inboundExceptionFlow(db: Db, now: Date): Promise<QueueDrai
       depth: queueDrainSnapshots.depth,
       outflow1d: queueDrainSnapshots.outflow1d,
       snapshotDate: queueDrainSnapshots.snapshotDate,
+      createdAt: queueDrainSnapshots.createdAt,
     })
     .from(queueDrainSnapshots)
     .where(
@@ -282,7 +333,20 @@ export async function inboundExceptionFlow(db: Db, now: Date): Promise<QueueDrai
     .orderBy(sql`${queueDrainSnapshots.snapshotDate} desc`)
     .limit(14);
 
-  const outflow1d = prior.length > 0 ? Math.max(0, prior[0].depth + inflow1d - depth) : null;
+  // OPE-1909 — inflow since the prior snapshot was taken, not a fixed 24h.
+  const deltaInflow =
+    prior.length > 0
+      ? await inflowSincePrior(
+          db,
+          inboundEmails,
+          flagged,
+          inboundEmails.receivedAt,
+          prior[0],
+          now,
+          inflow1d
+        )
+      : inflow1d;
+  const outflow1d = prior.length > 0 ? Math.max(0, prior[0].depth + deltaInflow - depth) : null;
   const sumStored = (n: number): number | null => {
     const rows = prior.slice(0, n).filter((r) => r.outflow1d != null);
     if (rows.length === 0) return null;
@@ -364,6 +428,7 @@ async function inboundHeldSubmissionFlow(db: Db, now: Date): Promise<QueueDrainR
       depth: queueDrainSnapshots.depth,
       outflow1d: queueDrainSnapshots.outflow1d,
       snapshotDate: queueDrainSnapshots.snapshotDate,
+      createdAt: queueDrainSnapshots.createdAt,
     })
     .from(queueDrainSnapshots)
     .where(
@@ -375,7 +440,20 @@ async function inboundHeldSubmissionFlow(db: Db, now: Date): Promise<QueueDrainR
     .orderBy(sql`${queueDrainSnapshots.snapshotDate} desc`)
     .limit(14);
 
-  const outflow1d = prior.length > 0 ? Math.max(0, prior[0].depth + inflow1d - depth) : null;
+  // OPE-1909 — inflow since the prior snapshot was taken, not a fixed 24h.
+  const deltaInflow =
+    prior.length > 0
+      ? await inflowSincePrior(
+          db,
+          inboundEmails,
+          held,
+          inboundEmails.receivedAt,
+          prior[0],
+          now,
+          inflow1d
+        )
+      : inflow1d;
+  const outflow1d = prior.length > 0 ? Math.max(0, prior[0].depth + deltaInflow - depth) : null;
   const sumStored = (n: number): number | null => {
     const rows = prior.slice(0, n).filter((r) => r.outflow1d != null);
     if (rows.length === 0) return null;
@@ -444,6 +522,7 @@ async function inboundAwaitingDecisionFlow(db: Db, now: Date): Promise<QueueDrai
       depth: queueDrainSnapshots.depth,
       outflow1d: queueDrainSnapshots.outflow1d,
       snapshotDate: queueDrainSnapshots.snapshotDate,
+      createdAt: queueDrainSnapshots.createdAt,
     })
     .from(queueDrainSnapshots)
     .where(
@@ -455,7 +534,20 @@ async function inboundAwaitingDecisionFlow(db: Db, now: Date): Promise<QueueDrai
     .orderBy(sql`${queueDrainSnapshots.snapshotDate} desc`)
     .limit(14);
 
-  const outflow1d = prior.length > 0 ? Math.max(0, prior[0].depth + inflow1d - depth) : null;
+  // OPE-1909 — inflow since the prior snapshot was taken, not a fixed 24h.
+  const deltaInflow =
+    prior.length > 0
+      ? await inflowSincePrior(
+          db,
+          inboundEmails,
+          waiting,
+          inboundEmails.receivedAt,
+          prior[0],
+          now,
+          inflow1d
+        )
+      : inflow1d;
+  const outflow1d = prior.length > 0 ? Math.max(0, prior[0].depth + deltaInflow - depth) : null;
   const sumStored = (n: number): number | null => {
     const rows = prior.slice(0, n).filter((r) => r.outflow1d != null);
     if (rows.length === 0) return null;
@@ -885,6 +977,7 @@ export async function venuesMissingCoordsFlow(db: Db, now: Date): Promise<QueueD
       depth: queueDrainSnapshots.depth,
       outflow1d: queueDrainSnapshots.outflow1d,
       snapshotDate: queueDrainSnapshots.snapshotDate,
+      createdAt: queueDrainSnapshots.createdAt,
     })
     .from(queueDrainSnapshots)
     .where(
@@ -897,7 +990,12 @@ export async function venuesMissingCoordsFlow(db: Db, now: Date): Promise<QueueD
     .orderBy(sql`${queueDrainSnapshots.snapshotDate} desc`)
     .limit(14);
 
-  const outflow1d = prior.length > 0 ? Math.max(0, prior[0].depth + inflow1d - depth) : null;
+  // OPE-1909 — inflow since the prior snapshot was taken, not a fixed 24h.
+  const deltaInflow =
+    prior.length > 0
+      ? await inflowSincePrior(db, venues, missing, venues.createdAt, prior[0], now, inflow1d)
+      : inflow1d;
+  const outflow1d = prior.length > 0 ? Math.max(0, prior[0].depth + deltaInflow - depth) : null;
   const sumStored = (n: number): number | null => {
     const rows = prior.slice(0, n).filter((r) => r.outflow1d != null);
     if (rows.length === 0) return null;
@@ -1181,6 +1279,10 @@ export async function persistQueueSnapshots(
           inflow1d: r.inflow1d,
           outflow1d: r.outflow1d,
           drainRatio7d: r.drainRatio7d,
+          // OPE-1909 — created_at is when these values were MEASURED. A second
+          // scan the same day rewrites depth, so it must move the stamp too, or
+          // tomorrow's depth delta (deltaInflowSince) reads the wrong window.
+          createdAt: now,
         },
       });
   }
