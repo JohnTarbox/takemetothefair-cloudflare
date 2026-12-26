@@ -230,6 +230,17 @@ function severityRank(severity: string | undefined): number {
 
 /** Inbound exception queue (`flagged_for_review=1`). Outflow is not
  *  timestamp-derivable — recovered from persisted snapshot deltas. */
+/**
+ * OPE-1907 — the day `inbound_exceptions` depth stopped counting disposed rows.
+ * A snapshot from before it measured a different population, and its depth
+ * delta against the first new snapshot would book every already-disposed
+ * flagged row as one day's outflow (then carry it in outflow7d/14d for two
+ * weeks, making a stall read healthy). Only snapshots on or after this date
+ * feed the outflow arithmetic; until one exists the row says "pending
+ * snapshot history". Same pattern as VENUES_MISSING_COORDS_REDEFINED_ON.
+ */
+export const INBOUND_EXCEPTIONS_REDEFINED_ON = "2026-12-26";
+
 export async function inboundExceptionFlow(db: Db, now: Date): Promise<QueueDrainRow> {
   const d = (days: number) => new Date(now.getTime() - days * DAY_MS);
   const flagged = eq(inboundEmails.flaggedForReview, 1);
@@ -259,7 +270,8 @@ export async function inboundExceptionFlow(db: Db, now: Date): Promise<QueueDrai
     .where(
       and(
         eq(queueDrainSnapshots.queueName, "inbound_exceptions"),
-        lt(queueDrainSnapshots.snapshotDate, utcDate(now))
+        lt(queueDrainSnapshots.snapshotDate, utcDate(now)),
+        gte(queueDrainSnapshots.snapshotDate, INBOUND_EXCEPTIONS_REDEFINED_ON)
       )
     )
     .orderBy(sql`${queueDrainSnapshots.snapshotDate} desc`)

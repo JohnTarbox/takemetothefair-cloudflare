@@ -11,7 +11,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import * as schema from "../../db/schema";
-import { inboundExceptionFlow } from "../queue-drain";
+import { inboundExceptionFlow, INBOUND_EXCEPTIONS_REDEFINED_ON } from "../queue-drain";
 
 const SCHEMA_SQL = `
   CREATE TABLE inbound_emails (
@@ -46,6 +46,14 @@ beforeEach(() => {
   db = drizzle(raw, { schema });
 });
 
+function snapshot(date: string, depth: number) {
+  raw
+    .prepare(
+      "INSERT INTO queue_drain_snapshots (queue_name, snapshot_date, depth, inflow_1d, outflow_1d, created_at) VALUES ('inbound_exceptions', ?, ?, 0, 0, 0)"
+    )
+    .run(date, depth);
+}
+
 let seq = 0;
 function row(status: string, flagged: 0 | 1, daysAgo: number) {
   seq += 1;
@@ -74,18 +82,30 @@ describe("inboundExceptionFlow depth (OPE-1907 item 3)", () => {
   });
 
   it("a close shows up as outflow through the depth delta", async () => {
+    const later = new Date("2026-12-27T06:00:00Z");
     row("replied", 1, 90);
     row("replied", 1, 90);
-    // Yesterday's snapshot saw both open.
-    raw
-      .prepare(
-        "INSERT INTO queue_drain_snapshots (queue_name, snapshot_date, depth, inflow_1d, outflow_1d, created_at) VALUES ('inbound_exceptions', '2026-12-25', 2, 0, 0, 0)"
-      )
-      .run();
+    // The first new-definition snapshot (12-26) saw both open.
+    snapshot("2026-12-26", 2);
     raw.prepare("UPDATE inbound_emails SET status='expired' WHERE id = ?").run(`r${seq}`);
+
+    const r = await inboundExceptionFlow(db, later);
+    expect(r.depth).toBe(1);
+    expect(r.outflow1d).toBe(1);
+  });
+
+  it("ignores snapshots from before the redefinition, so old disposed rows are not booked as outflow", async () => {
+    expect(INBOUND_EXCEPTIONS_REDEFINED_ON).toBe("2026-12-26");
+    row("replied", 1, 90); // open
+    row("expired", 1, 90); // disposed before the redefinition
+    row("rejected", 1, 90); // disposed before the redefinition
+    // Old-definition snapshot counted all three as depth.
+    snapshot("2026-12-25", 3);
 
     const r = await inboundExceptionFlow(db, NOW);
     expect(r.depth).toBe(1);
-    expect(r.outflow1d).toBe(1);
+    // Without the date filter this would be 3 + 0 - 1 = 2.
+    expect(r.outflow1d).toBeNull();
+    expect(r.flowExclusion).toBe("pending snapshot history");
   });
 });
