@@ -23,7 +23,13 @@ import { NextResponse } from "next/server";
 import { withAuth } from "@/lib/api/with-auth";
 import { inboundEmails, events, inboundEmailSenders } from "@/lib/db/schema";
 import { inArray, sql } from "drizzle-orm";
-import { SUBMIT_PIPELINE_INTENTS } from "@takemetothefair/constants";
+import {
+  INBOUND_STATUS_BEFORE_EXPIRY_SQL,
+  SUBMIT_PIPELINE_INTENTS,
+} from "@takemetothefair/constants";
+
+/** OPE-1907 — see INBOUND_STATUS_BEFORE_EXPIRY_SQL. */
+const statusBeforeExpiry = sql.raw(INBOUND_STATUS_BEFORE_EXPIRY_SQL);
 
 const NE_STATES = new Set(["ME", "NH", "VT", "MA", "CT", "RI"]);
 
@@ -41,8 +47,12 @@ export const GET = withAuth({ role: "ADMIN" }, async ({ request, db }) => {
     .select({
       fromAddress: inboundEmails.fromAddress,
       total: sql<number>`COUNT(*)`,
-      replied: sql<number>`SUM(CASE WHEN ${inboundEmails.status} = 'replied' THEN 1 ELSE 0 END)`,
-      failed: sql<number>`SUM(CASE WHEN ${inboundEmails.status} = 'failed' THEN 1 ELSE 0 END)`,
+      // OPE-1907 — counted by the status BEFORE the 60-day close (OPE-1903), so
+      // housekeeping never moves a sender's replied/failed/noEventOk numbers.
+      // `expired` says how many of them have since been closed.
+      replied: sql<number>`SUM(CASE WHEN ${statusBeforeExpiry} = 'replied' THEN 1 ELSE 0 END)`,
+      failed: sql<number>`SUM(CASE WHEN ${statusBeforeExpiry} = 'failed' THEN 1 ELSE 0 END)`,
+      expired: sql<number>`SUM(CASE WHEN ${inboundEmails.status} = 'expired' THEN 1 ELSE 0 END)`,
       dedupHits: sql<number>`SUM(CASE WHEN ${inboundEmails.replyKind} = 'already-exists' THEN 1 ELSE 0 END)`,
       noUrl: sql<number>`SUM(CASE WHEN ${inboundEmails.replyKind} = 'no-url' THEN 1 ELSE 0 END)`,
       extractFailed: sql<number>`SUM(CASE WHEN ${inboundEmails.replyKind} = 'extract-failed' THEN 1 ELSE 0 END)`,
@@ -124,6 +134,7 @@ export const GET = withAuth({ role: "ADMIN" }, async ({ request, db }) => {
         total: i.total,
         replied: i.replied,
         failed: i.failed,
+        expired: i.expired,
         eventsCreated,
         approved,
         pending: e?.pending ?? 0,
