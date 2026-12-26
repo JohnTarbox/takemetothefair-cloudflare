@@ -112,6 +112,14 @@ a heartbeat probe in the same PR — an entry in `HEARTBEAT_PROBES`
   the flag flips). A silent probe escalates through the OPE-75 digest AND auto-proposes
   a defect OPE via the OPE-76 rail. Treat the probe as part of the ship, not a follow-up.
 
+## Independent review before merge (trial, 2026-12-26 to 2027-01-09)
+
+Before merging any PR to `main`, have a **fresh subagent that did not write the change** review it,
+fix every confirmed blocking finding, and post the `INDEPENDENT-REVIEW v1` record on the PR. Steps,
+reviewer prompt, exceptions and record format: `docs/independent-review.md`. Applies to every agent
+working in this repo. It adds a check and grants no merge or deploy permission. It lapses after
+2027-01-09 unless John extends it.
+
 ## Critical: OpenNext (Workers) runtime — do NOT declare `runtime = "edge"`
 
 Post-OpenNext (2026-06-10), the entire Next.js app runs on the Cloudflare **Workers**
