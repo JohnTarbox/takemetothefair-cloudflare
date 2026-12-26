@@ -18,6 +18,7 @@ import {
   reconcileInboundExceptions,
 } from "../src/inbound-exception-notice.js";
 import { adminActions, inboundEmails } from "../src/schema.js";
+import { computeSenderSummaries } from "../src/tools/admin-email-senders.js";
 
 const NOW = new Date("2026-12-25T06:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
@@ -185,5 +186,84 @@ describe("the triage digest stops counting closed rows (acceptance 4)", () => {
 describe("per-run cap", () => {
   it("is a sane bound above today's backlog", () => {
     expect(MAX_EXPIRES_PER_RUN).toBeGreaterThanOrEqual(100);
+  });
+});
+
+describe("OPE-1907 item 1 — a row answered by hand mid-pass is left alone", () => {
+  /** Wrap the db so a manual reply lands between the pass's SELECT and its
+   *  batch, exactly as `reply_to_inbound_email` writes it
+   *  (status='replied', reply_kind='manual'). */
+  function racingDb(id: string): TestDb {
+    return new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async (stmts: unknown[]) => {
+            raw
+              .prepare("UPDATE inbound_emails SET status='replied', reply_kind='manual' WHERE id=?")
+              .run(id);
+            return (target as unknown as { batch: (s: unknown[]) => Promise<unknown> }).batch(
+              stmts
+            );
+          };
+        }
+        const v = Reflect.get(target, prop, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }) as TestDb;
+  }
+
+  it("does not close or audit a replied row whose reply_kind changed to manual", async () => {
+    const id = await insertRow({ status: "replied", replyKind: "no-url" });
+    const r = await expireUnusableInbound(racingDb(id), NOW);
+    expect(r).toEqual({ candidates: 1, closed: 0, skippedMoved: 1 });
+    expect(await statusOf(id)).toBe("replied");
+    const audits = await db.select().from(adminActions).where(eq(adminActions.targetId, id));
+    expect(audits).toHaveLength(0);
+  });
+});
+
+describe("OPE-1907 item 2 — sender stats count a closed row by its status before the close", () => {
+  it("replied/failed/noEventOk do not move when the pass runs; expired counts the closes", async () => {
+    await insertRow({ fromAddress: "a@example.com", status: "replied", replyKind: "no-url" });
+    await insertRow({
+      fromAddress: "a@example.com",
+      status: "failed",
+      replyKind: "extract-failed",
+    });
+    // Young row: stays replied, not expired.
+    await insertRow({ fromAddress: "a@example.com", status: "replied", receivedAt: daysAgo(5) });
+
+    const pick = (rows: Awaited<ReturnType<typeof computeSenderSummaries>>) => {
+      const a = rows.find((x) => x.fromAddress === "a@example.com")!;
+      return {
+        total: a.total,
+        replied: a.replied,
+        failed: a.failed,
+        noEventOk: a.noEventOk,
+        expired: a.expired,
+      };
+    };
+    const before = pick(await computeSenderSummaries(db as never, 50));
+    expect(before).toEqual({ total: 3, replied: 2, failed: 1, noEventOk: 2, expired: 0 });
+
+    const r = await expireUnusableInbound(db, NOW);
+    expect(r.closed).toBe(2);
+
+    const after = pick(await computeSenderSummaries(db as never, 50));
+    expect(after).toEqual({ ...before, expired: 2 });
+  });
+
+  it("a reopened row counts by its restored status and no longer as expired", async () => {
+    const id = await insertRow({
+      fromAddress: "b@example.com",
+      status: "failed",
+      replyKind: "unfetchable-url",
+    });
+    await expireUnusableInbound(db, NOW);
+    raw.prepare(REOPEN_EXPIRED_INBOUND_SQL).run(id);
+    const b = (await computeSenderSummaries(db as never, 50)).find(
+      (x) => x.fromAddress === "b@example.com"
+    )!;
+    expect({ failed: b.failed, expired: b.expired }).toEqual({ failed: 1, expired: 0 });
   });
 });

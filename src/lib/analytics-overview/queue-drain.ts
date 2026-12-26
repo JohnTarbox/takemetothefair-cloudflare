@@ -230,11 +230,17 @@ function severityRank(severity: string | undefined): number {
 
 /** Inbound exception queue (`flagged_for_review=1`). Outflow is not
  *  timestamp-derivable — recovered from persisted snapshot deltas. */
-async function inboundExceptionFlow(db: Db, now: Date): Promise<QueueDrainRow> {
+export async function inboundExceptionFlow(db: Db, now: Date): Promise<QueueDrainRow> {
   const d = (days: number) => new Date(now.getTime() - days * DAY_MS);
   const flagged = eq(inboundEmails.flaggedForReview, 1);
+  // OPE-1907 — depth is what is still OPEN. A row a person rejected, or the
+  // 60-day pass closed (OPE-1903, status 'expired'), keeps flagged_for_review=1
+  // because nothing clears the flag on disposal, so without this filter it sat
+  // in depth for ever. Inflow keeps counting every flagged ARRIVAL, so a close
+  // shows up as outflow through the depth delta below instead of vanishing.
+  const open = and(flagged, not(inArray(inboundEmails.status, [...DISPOSED_INBOUND_STATUSES])));
   const [depth, inflow1d, inflow7d, inflow14d] = await Promise.all([
-    cnt(db, inboundEmails, flagged),
+    cnt(db, inboundEmails, open),
     cnt(db, inboundEmails, and(flagged, gte(inboundEmails.receivedAt, d(1)))),
     cnt(db, inboundEmails, and(flagged, gte(inboundEmails.receivedAt, d(7)))),
     cnt(db, inboundEmails, and(flagged, gte(inboundEmails.receivedAt, d(14)))),

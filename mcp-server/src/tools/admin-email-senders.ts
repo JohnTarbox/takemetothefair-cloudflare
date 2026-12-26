@@ -18,11 +18,17 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { inArray, sql } from "drizzle-orm";
-import { SUBMIT_PIPELINE_INTENTS } from "@takemetothefair/constants";
+import {
+  INBOUND_STATUS_BEFORE_EXPIRY_SQL,
+  SUBMIT_PIPELINE_INTENTS,
+} from "@takemetothefair/constants";
 import { adminActions, events, inboundEmails, inboundEmailSenders } from "../schema.js";
 import { jsonContent } from "../helpers.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
+
+/** OPE-1907 — see INBOUND_STATUS_BEFORE_EXPIRY_SQL. */
+const statusBeforeExpiry = sql.raw(INBOUND_STATUS_BEFORE_EXPIRY_SQL);
 
 const NE_STATES = new Set(["ME", "NH", "VT", "MA", "CT", "RI"]);
 
@@ -34,6 +40,9 @@ interface SenderSummary {
   total: number;
   replied: number;
   failed: number;
+  /** OPE-1907 — rows the 60-day pass has closed. Still counted in
+   *  `replied`/`failed` by the status they had before the close. */
+  expired: number;
   eventsCreated: number;
   approved: number;
   pending: number;
@@ -65,13 +74,17 @@ interface SenderSummary {
  * drizzle queries — no HTTP. Shared between the two tools below and
  * easy to unit-test against an in-memory drizzle.
  */
-async function computeSenderSummaries(db: Db, limit: number): Promise<SenderSummary[]> {
+export async function computeSenderSummaries(db: Db, limit: number): Promise<SenderSummary[]> {
   const inboundRows = await db
     .select({
       fromAddress: inboundEmails.fromAddress,
       total: sql<number>`COUNT(*)`,
-      replied: sql<number>`SUM(CASE WHEN ${inboundEmails.status} = 'replied' THEN 1 ELSE 0 END)`,
-      failed: sql<number>`SUM(CASE WHEN ${inboundEmails.status} = 'failed' THEN 1 ELSE 0 END)`,
+      // OPE-1907 — counted by the status BEFORE the 60-day close (OPE-1903), so
+      // housekeeping never moves a sender's replied/failed/noEventOk numbers.
+      // `expired` says how many of them have since been closed.
+      replied: sql<number>`SUM(CASE WHEN ${statusBeforeExpiry} = 'replied' THEN 1 ELSE 0 END)`,
+      failed: sql<number>`SUM(CASE WHEN ${statusBeforeExpiry} = 'failed' THEN 1 ELSE 0 END)`,
+      expired: sql<number>`SUM(CASE WHEN ${inboundEmails.status} = 'expired' THEN 1 ELSE 0 END)`,
       dedupHits: sql<number>`SUM(CASE WHEN ${inboundEmails.replyKind} = 'already-exists' THEN 1 ELSE 0 END)`,
       noUrl: sql<number>`SUM(CASE WHEN ${inboundEmails.replyKind} = 'no-url' THEN 1 ELSE 0 END)`,
       emptyMessage: sql<number>`SUM(CASE WHEN ${inboundEmails.replyKind} = 'empty-message' THEN 1 ELSE 0 END)`,
@@ -142,6 +155,7 @@ async function computeSenderSummaries(db: Db, limit: number): Promise<SenderSumm
         total: i.total,
         replied: i.replied,
         failed: i.failed,
+        expired: i.expired,
         eventsCreated,
         approved,
         pending: e?.pending ?? 0,

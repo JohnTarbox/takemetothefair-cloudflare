@@ -96,12 +96,19 @@ export async function expireUnusableInbound(db: Db, now: Date): Promise<Unusable
   const result: UnusableExpiryResult = { candidates: rows.length, closed: 0, skippedMoved: 0 };
 
   for (const row of rows) {
-    // Re-check inside the batch: the UPDATE only lands on the status we read,
-    // and the audit row is written by INSERT … SELECT off the SAME guard, so a
-    // row that moved in between gets neither write.
+    // Re-check inside the batch: the UPDATE only lands on the status AND reply
+    // kind we read, and the audit row is written by INSERT … SELECT off the
+    // SAME guard, so a row that moved in between gets neither write.
+    // OPE-1907 — reply kind too: `reply_to_inbound_email` sets
+    // status='replied', reply_kind='manual', so a `replied` row an operator
+    // answered by hand between the read and this batch keeps its status and
+    // would still match a status-only guard.
     const guard = and(
       eq(inboundEmails.id, row.id),
       eq(inboundEmails.status, row.status),
+      row.replyKind === null
+        ? isNull(inboundEmails.replyKind)
+        : eq(inboundEmails.replyKind, row.replyKind),
       isNull(inboundEmails.resultingEventId)
     );
     const payload = JSON.stringify({

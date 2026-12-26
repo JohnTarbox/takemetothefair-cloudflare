@@ -1394,6 +1394,29 @@ export const INBOUND_EXPIRED_ACTION = "inbound.expired" as const;
 export const INBOUND_EXPIRED_REASON = "expired:60d-no-event" as const;
 
 /**
+ * OPE-1907 — an inbound row's status as it was BEFORE the 60-day close, for
+ * reports that describe what happened to a submission rather than whether it is
+ * still open. The close is housekeeping: a row that was `replied` still got its
+ * reply, and counting it out of `replied` would move a sender's stats on the
+ * morning the pass runs. Non-expired rows return their own status; an expired
+ * row returns `previousStatus` from its newest `inbound.expired` audit row
+ * (falling back to 'expired' if the audit row is missing).
+ *
+ * Raw SQL over the bare table name, so the main app and the MCP Worker (two
+ * schema modules) read the SAME expression. Use only in a query whose FROM is
+ * `inbound_emails` without an alias. The subquery runs only for expired rows
+ * and hits `idx_admin_actions_target`.
+ */
+export const INBOUND_STATUS_BEFORE_EXPIRY_SQL = `(CASE WHEN inbound_emails.status = 'expired' THEN COALESCE((
+  SELECT json_extract(a.payload_json, '$.previousStatus')
+  FROM admin_actions a
+  WHERE a.target_type = 'inbound_email'
+    AND a.target_id = inbound_emails.id
+    AND a.action = 'inbound.expired'
+  ORDER BY a.created_at DESC LIMIT 1
+), 'expired') ELSE inbound_emails.status END)`;
+
+/**
  * OPE-532 ruling part 2 — the AWAITING-SUBMITTER queue, and its expiry.
  *
  * The mirror image of `TERMINAL_UNHANDLED_REPLY_KINDS` above. There, we owe the
