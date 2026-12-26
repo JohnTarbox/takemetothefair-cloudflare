@@ -1867,6 +1867,7 @@ export default {
     //   - "5 6 * * *"     → daily heavy work (recs, gsc, time-to-index); was 06:00 (OPE-1690)
     //   - "10 6 * * *"    → GW1.3 holdout-sampling (added 2026-06-03)
     //   - "25 6 * * *"    → analytics ingest + photo coverage (OPE-1607)
+    //   - "35 7 * * *"    → CPI stale-red scan, alone (OPE-1690, 12-26 rework)
     //   - "*/10 * * * *"  → §6.3 KPI state-machine recompute (light)
     //   - "0 * * * *"     → hourly: drain pending_search_pings older than 1h
     console.warn(
@@ -2041,6 +2042,24 @@ export default {
       return;
     }
 
+    if (controller.cron === "35 7 * * *") {
+      // OPE-1690 (12-26 rework) — the CPI stale-red scan, on its own. In the
+      // 06:05 batch it was the first source to fail in every 06:06Z D1 overload
+      // from 12-15 to 12-25 (its uncited-dates / attestation / duplicate-flag
+      // reads and its weekly_inventory_state + signal writes), always in the
+      // same second as the event-date-drift sweep's url_health_checks insert.
+      // 07:35 is clear of the */10 fires (07:30, 07:40), the 07:00 vendor and
+      // 08:00 promoter sweeps, and runs before the 08:00 cpi-scan-watchdog.
+      // Monday's weekly inventory (06:05 batch) now reads the previous
+      // morning's stale_red_current; it read a racy same-morning value before.
+      ctx.waitUntil(
+        settleCronTasks(env.DB, controller.cron, [
+          ["cpi-stale-red-canary", () => runScheduledCpiStaleRedCanary(env)],
+        ]).then(() => undefined)
+      );
+      return;
+    }
+
     if (controller.cron === "45 6 * * *") {
       // OPE-1690 — the full duplicate sweep, on its own. In the 06:00 batch its
       // multi-row pair inserts failed on D1 overload on 11-16, 11-18 and 11-19,
@@ -2200,14 +2219,8 @@ export default {
           // OPE-1205 — a synced row whose source went quiet (> N days, tunable)
           // stops claiming confirmed dates unless a qualifying citation backs it.
           ["sync-stale-sweep", () => runScheduledSyncStaleSweep(env)],
-          // OPE-75 (2026-07-03) — CPI Move 1: daily stale-red canary. POSTs the
-          // main-app scan endpoint, which rebuilds the §6.3 action queue, picks
-          // the P0/P1 signals red past threshold (P0 > 24h, P1 > 72h), and
-          // best-effort enqueues ONE operator digest to ALERT_EMAIL_TECHNICAL.
-          // Turns the pull-only dashboard into a self-escalating loop so a red
-          // signal can't sit silent for weeks (the IndexNow-dead-2-weeks case).
-          // Failsoft by construction — logs + swallows, never throws.
-          ["cpi-stale-red-canary", () => runScheduledCpiStaleRedCanary(env)],
+          // OPE-75's daily CPI stale-red canary moved to its own "35 7 * * *"
+          // branch (OPE-1690, 12-26 rework). Do not add it back to this batch.
           // OPE-510 §3 (2026-08-28) — newsletter list-balance canary.
           //
           // Compares confirmed-and-active subscribers against members of any

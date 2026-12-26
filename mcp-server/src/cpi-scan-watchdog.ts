@@ -38,11 +38,10 @@ import { sendEmailJob } from "./email-jobs.js";
 /**
  * How stale the newest snapshot may get before we alarm.
  *
- * 30h, not 24h: the scan runs daily at 06:00, so a healthy gap is ~24h and a
- * 24h threshold would false-fire on ordinary jitter. 30h means "you missed a
- * day" and cannot be produced by a merely-late run. The watchdog itself runs at
- * 08:00, two hours after the scan, so a genuine miss surfaces the same morning
- * — well inside the 24h requirement.
+ * 30h, not 24h: the scan runs daily (07:35 UTC since OPE-1690; 06:00 before),
+ * so a healthy gap is ~24h and a 24h threshold would false-fire on ordinary
+ * jitter. 30h means "you missed a day" and cannot be produced by a merely-late
+ * run. The watchdog itself runs at 08:00, 25 minutes after the scan.
  */
 export const CPI_SCAN_STALE_HOURS = 30;
 
@@ -117,17 +116,17 @@ export async function runScheduledCpiScanWatchdog(
     const lastIso = result.lastSnapshotAt?.toISOString() ?? "never";
     const subject = `🔴 CPI scan appears DEAD — no evidence for ${ageH}h`;
     const text =
-      `The 06:00 CPI stale-red scan has not written a queue_drain_snapshots row in ${ageH}h ` +
+      `The daily (07:35 UTC) CPI stale-red scan has not written a queue_drain_snapshots row in ${ageH}h ` +
       `(last: ${lastIso}; threshold ${CPI_SCAN_STALE_HOURS}h).\n\n` +
       `This matters more than one missed job: the scan EVALUATES every heartbeat probe, ` +
       `queue-freeze and integration-silence red. While it is down, those alarms cannot fire — ` +
       `the dashboard will look calm because nothing is being measured, not because nothing is wrong.\n\n` +
-      `Check the MCP Worker's 06:00 cron and POST /api/internal/cpi/stale-red-scan.\n` +
+      `Check the MCP Worker's 35 7 * * * cron and POST /api/internal/cpi/stale-red-scan.\n` +
       `Admin: https://meetmeatthefair.com/admin/analytics\n`;
     const html =
       `<p><strong>🔴 CPI scan appears DEAD</strong> — no <code>queue_drain_snapshots</code> row in <strong>${ageH}h</strong> (last: ${lastIso}, threshold ${CPI_SCAN_STALE_HOURS}h).</p>` +
       `<p>The scan <em>evaluates</em> every heartbeat probe, queue-freeze and integration-silence red. While it is down those alarms cannot fire — the dashboard looks calm because nothing is being measured, not because nothing is wrong.</p>` +
-      `<p>Check the MCP Worker 06:00 cron and <code>POST /api/internal/cpi/stale-red-scan</code>.<br>` +
+      `<p>Check the MCP Worker 35 7 * * * cron and <code>POST /api/internal/cpi/stale-red-scan</code>.<br>` +
       `<a href="https://meetmeatthefair.com/admin/analytics">Open admin analytics</a></p>`;
 
     if (env.ALERT_EMAIL_TECHNICAL && env.EMAIL_JOBS) {
