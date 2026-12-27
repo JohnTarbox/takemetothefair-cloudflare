@@ -52,14 +52,21 @@ export function Header() {
         Skip to main content
       </a>
       <nav className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="flex h-16 justify-between items-center">
-          <div className="flex items-center">
+        {/* OPE-1920 — the row's natural one-line width (name 188 + links and
+            CTA ~649 + search/theme/auth ~302, measured 2026-12-27) only fits
+            the 1216 px content row at xl. Below xl the links and the CTA live
+            in the menu button; search, theme and auth stay from md. Nothing
+            in the row may wrap: a wrapped name spilled out of the 64 px bar. */}
+        <div className="flex h-16 justify-between items-center gap-4">
+          <div className="flex items-center shrink-0">
             <Link href="/" className="flex items-center space-x-2">
-              <span className="text-xl font-bold text-navy">Meet Me at the Fair</span>
+              <span className="text-xl font-bold text-navy whitespace-nowrap">
+                Meet Me at the Fair
+              </span>
             </Link>
           </div>
 
-          <div className="hidden md:flex md:items-center md:space-x-8">
+          <div className="hidden xl:flex xl:items-center xl:gap-3">
             {navigation.map((item) => {
               const isActive = pathname === item.href || pathname.startsWith(item.href + "/");
               if (item.href === "/events") {
@@ -68,7 +75,7 @@ export function Header() {
                     <Link
                       href={item.href}
                       aria-current={isActive ? "page" : undefined}
-                      className={`font-medium transition-colors ${isActive ? "text-royal" : "text-muted-foreground hover:text-foreground"}`}
+                      className={`font-medium whitespace-nowrap transition-colors ${isActive ? "text-royal" : "text-muted-foreground hover:text-foreground"}`}
                     >
                       {item.name}
                     </Link>
@@ -102,7 +109,7 @@ export function Header() {
                   key={item.name}
                   href={item.href}
                   aria-current={isActive ? "page" : undefined}
-                  className={`font-medium transition-colors ${isActive ? "text-royal" : "text-muted-foreground hover:text-foreground"}`}
+                  className={`font-medium whitespace-nowrap transition-colors ${isActive ? "text-royal" : "text-muted-foreground hover:text-foreground"}`}
                 >
                   {item.name}
                 </Link>
@@ -112,13 +119,13 @@ export function Header() {
                 the footer into the primary nav. */}
             <ListEventCtaLink
               placement="nav_desktop"
-              className="hidden lg:inline-flex whitespace-nowrap rounded-lg bg-royal px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-navy"
+              className="inline-flex whitespace-nowrap rounded-lg bg-royal px-3 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-navy"
             >
               List your event free
             </ListEventCtaLink>
           </div>
 
-          <div className="hidden md:flex md:items-center md:space-x-4">
+          <div className="hidden md:flex md:items-center md:gap-3 md:ml-auto xl:ml-0 shrink-0">
             <GlobalSearch />
             {/* PR 4 (2026-06-07) — theme toggle next to search.
                 IconButton size="md" (40×40) matches the GlobalSearch
@@ -130,6 +137,15 @@ export function Header() {
               <div className="relative">
                 <button
                   onClick={() => setUserMenuOpen(!userMenuOpen)}
+                  aria-label={`Account menu for ${session.user.name || session.user.email}${
+                    session.user.role === "ADMIN"
+                      ? ", Admin"
+                      : session.user.role === "PROMOTER"
+                        ? ", Promoter"
+                        : session.user.role === "VENDOR"
+                          ? ", Vendor"
+                          : ""
+                  }`}
                   className="flex items-center space-x-2 text-foreground hover:text-foreground"
                 >
                   <div className="w-8 h-8 rounded-full bg-brand-blue-light flex items-center justify-center">
@@ -156,7 +172,12 @@ export function Header() {
                       <User className="w-4 h-4 text-royal" />
                     )}
                   </div>
-                  <span className="font-medium">{session.user.name || session.user.email}</span>
+                  {/* OPE-1920 — the name only fits while the links are in
+                      the menu button (md to xl); from xl it moves into the
+                      dropdown below. */}
+                  <span className="font-medium whitespace-nowrap max-w-[10rem] truncate xl:hidden">
+                    {session.user.name || session.user.email}
+                  </span>
                   {session.user.role !== "USER" && (
                     <span
                       className={`hidden sm:inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
@@ -179,6 +200,9 @@ export function Header() {
 
                 {userMenuOpen && (
                   <div className="absolute right-0 mt-2 w-48 bg-card rounded-lg shadow-lg border border-border py-1 z-50">
+                    <p className="px-4 py-2 text-sm font-medium text-foreground truncate border-b border-border">
+                      {session.user.name || session.user.email}
+                    </p>
                     {userNavigation.map((item) => (
                       <Link
                         key={item.name}
@@ -239,18 +263,20 @@ export function Header() {
                 )}
               </div>
             ) : (
-              <div className="flex items-center space-x-3">
+              <div className="flex items-center gap-3">
                 <Link href="/login">
-                  <Button variant="ghost">Sign In</Button>
+                  <Button variant="ghost" className="whitespace-nowrap">
+                    Sign In
+                  </Button>
                 </Link>
                 <Link href="/register">
-                  <Button>Get Started</Button>
+                  <Button className="whitespace-nowrap">Get Started</Button>
                 </Link>
               </div>
             )}
           </div>
 
-          <div className="md:hidden">
+          <div className="xl:hidden">
             {/* U7 (2026-06-07) — migrated to IconButton primitive so the
                 hit-area floor (min 40×40 at size="md") is enforced at the
                 type level and the required-aria-label prop guarantees a
@@ -268,7 +294,7 @@ export function Header() {
         </div>
 
         {mobileMenuOpen && (
-          <div className="md:hidden py-4 border-t border-border">
+          <div className="xl:hidden py-4 border-t border-border">
             <div className="space-y-2">
               {/* OPE-1559 — first item in the mobile menu. */}
               <ListEventCtaLink
@@ -303,7 +329,7 @@ export function Header() {
                 );
               })}
               {!session && (
-                <>
+                <div className="md:hidden">
                   <Link
                     href="/login"
                     className="block px-3 py-2 text-muted-foreground hover:text-foreground hover:bg-muted rounded-lg"
@@ -318,7 +344,7 @@ export function Header() {
                   >
                     Get Started
                   </Link>
-                </>
+                </div>
               )}
             </div>
           </div>

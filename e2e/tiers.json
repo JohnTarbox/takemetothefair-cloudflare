@@ -19,7 +19,8 @@
     "soft-404.spec.ts",
     "vendor-logo.spec.ts",
     "funnel-canary.spec.ts",
-    "register-mobile-layout.spec.ts"
+    "register-mobile-layout.spec.ts",
+    "header-fit.spec.ts"
   ],
   "excluded": ["import-url-authenticated.spec.ts", "single-day-event.spec.ts", "smoke.spec.ts"]
 }
