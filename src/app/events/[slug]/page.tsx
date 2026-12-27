@@ -113,6 +113,7 @@ import { buildSuperEventRef } from "@/lib/series/series-schema-org";
 import { getEvent, buildEventMetadata, countEventView } from "./event-detail-data";
 import { getCategoryMatchedBlogPosts } from "@/lib/blog/category-matched-posts";
 import { containsCI } from "@/lib/db/contains-ci";
+import { buildShowProfitHref } from "@/lib/show-profit";
 import { isD1PlatformFault } from "@/lib/db/degraded";
 import { DegradedPanel } from "@/components/layout/degraded-panel";
 import { ShareButtons } from "@/components/ShareButtons";
@@ -1504,6 +1505,24 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
                           {event.vendorFeeNotes}
                         </p>
                       )}
+                      {(() => {
+                        // OPE-1913 — hand the published fee to the profit calculator.
+                        const href = buildShowProfitHref(
+                          event.name,
+                          event.vendorFeeMinCents,
+                          event.vendorFeeMaxCents
+                        );
+                        return href ? (
+                          <Link
+                            href={href}
+                            prefetch={false}
+                            className="mt-1 inline-block text-sm text-royal hover:underline"
+                            data-testid="show-profit-link"
+                          >
+                            Is this show worth it? Estimate your profit
+                          </Link>
+                        ) : null;
+                      })()}
                     </div>
                   </div>
                 )}
