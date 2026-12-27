@@ -53,7 +53,7 @@ export function Header() {
       </a>
       <nav className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* OPE-1920 — the row's natural one-line width (name 188 + links and
-            CTA ~677 + search/theme/auth ~302, measured 2026-12-27) only fits
+            CTA ~649 + search/theme/auth ~302, measured 2026-12-27) only fits
             the 1216 px content row at xl. Below xl the links and the CTA live
             in the menu button; search, theme and auth stay from md. Nothing
             in the row may wrap: a wrapped name spilled out of the 64 px bar. */}
@@ -66,7 +66,7 @@ export function Header() {
             </Link>
           </div>
 
-          <div className="hidden xl:flex xl:items-center xl:gap-4">
+          <div className="hidden xl:flex xl:items-center xl:gap-3">
             {navigation.map((item) => {
               const isActive = pathname === item.href || pathname.startsWith(item.href + "/");
               if (item.href === "/events") {
@@ -137,7 +137,15 @@ export function Header() {
               <div className="relative">
                 <button
                   onClick={() => setUserMenuOpen(!userMenuOpen)}
-                  aria-label={`Account menu for ${session.user.name || session.user.email}`}
+                  aria-label={`Account menu for ${session.user.name || session.user.email}${
+                    session.user.role === "ADMIN"
+                      ? ", Admin"
+                      : session.user.role === "PROMOTER"
+                        ? ", Promoter"
+                        : session.user.role === "VENDOR"
+                          ? ", Vendor"
+                          : ""
+                  }`}
                   className="flex items-center space-x-2 text-foreground hover:text-foreground"
                 >
                   <div className="w-8 h-8 rounded-full bg-brand-blue-light flex items-center justify-center">
