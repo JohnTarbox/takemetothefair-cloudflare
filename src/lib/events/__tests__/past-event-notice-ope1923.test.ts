@@ -214,3 +214,77 @@ describe("which edition it links", () => {
     expect(n?.lead).toBe("This event's date has passed.");
   });
 });
+
+describe("a next edition whose year address shows a different member (review round 1)", () => {
+  it("is not linked by its date; the notice points at the series' upcoming dates", () => {
+    const n = pastEventNotice({
+      event: PAST,
+      next: cand(),
+      hasOtherEditions: true,
+      nextAddressable: false,
+      now: NOW,
+    });
+    expect(n).toMatchObject({
+      kind: "none",
+      linkText: "See upcoming dates for this event.",
+      href: "/events/harvest-festival-of-crafts",
+    });
+  });
+});
+
+describe("loadNextEdition against a real database", () => {
+  // Same-year annual series: January (past, the page) and March (next). The
+  // year address /events/<series>/2027 renders January, so March is not
+  // addressable — the Boxborough shape the review found in prod.
+  const SQL = `CREATE TABLE events (
+    id TEXT PRIMARY KEY, series_id TEXT, start_date INTEGER, end_date INTEGER,
+    edition_key TEXT, dates_confirmed INTEGER, status TEXT, lifecycle_status TEXT,
+    merged_into TEXT
+  );`;
+  const sec = (d: string) => Math.floor(noon(d).getTime() / 1000);
+
+  async function run(rows: [string, string, string | null][], now: Date, current: NoticeEvent) {
+    const Database = (await import("better-sqlite3")).default;
+    const { drizzle } = await import("drizzle-orm/better-sqlite3");
+    const { loadNextEdition } = await import("../past-event-notice");
+    const raw = new Database(":memory:");
+    raw.exec(SQL);
+    for (const [id, start, key] of rows) {
+      raw
+        .prepare("INSERT INTO events VALUES (?, 's1', ?, ?, ?, 1, 'APPROVED', 'SCHEDULED', NULL)")
+        .run(id, sec(start), sec(start), key);
+    }
+    return loadNextEdition(drizzle(raw) as never, current, now);
+  }
+
+  it("same year: the later member is not addressable", async () => {
+    const now = new Date("2027-01-05T12:00:00Z");
+    const jan = { ...PAST, id: "jan", startDate: noon("2027-01-03"), endDate: noon("2027-01-03") };
+    const out = await run(
+      [
+        ["jan", "2027-01-03", null],
+        ["mar", "2027-03-14", null],
+      ],
+      now,
+      jan
+    );
+    expect(out.next?.id).toBe("mar");
+    expect(out.nextAddressable).toBe(false);
+    const n = pastEventNotice({ event: jan, ...out, now });
+    expect(n?.href).toBe("/events/harvest-festival-of-crafts");
+    expect(n?.linkText).not.toContain("March");
+  });
+
+  it("next year: the next member owns its year address", async () => {
+    const out = await run(
+      [
+        ["e2026", "2026-10-24", null],
+        ["e2027", "2027-10-23", null],
+      ],
+      NOW,
+      PAST
+    );
+    expect(out).toMatchObject({ nextAddressable: true, hasOtherEditions: true });
+    expect(out.next?.id).toBe("e2027");
+  });
+});

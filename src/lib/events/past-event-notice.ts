@@ -9,8 +9,9 @@
  * already has a public future edition.
  *
  * The decision is pure (`pastEventNotice`) so every case is unit-tested; the
- * loader (`loadNextEdition`) does one indexed read by `series_id`, run only on
- * a page that is already past.
+ * loader (`loadNextEdition`) runs two small indexed reads by `series_id` (plus a
+ * third when the next edition shares a year address), only on a page that is
+ * already past.
  *
  * Rules (the ticket's):
  *  - "past" is the listing's own rule (`isPastEnd`, OPE-1375): end date (or
@@ -169,9 +170,18 @@ export function pastEventNotice(input: {
   event: NoticeEvent;
   next: EditionCandidate | null;
   hasOtherEditions: boolean;
+  /**
+   * False when the next edition's URL would render a DIFFERENT member: a year
+   * address (`/events/<series>/2027`) always shows the earliest member of that
+   * year, so on an annual series with two dates in one year the later one has
+   * no address of its own — linking it would land on the earlier page (often
+   * the very page the visitor is on) under the later one's date.
+   */
+  nextAddressable?: boolean;
   now: Date;
 }): PastEventNotice | null {
-  const { event, next, hasOtherEditions, now } = input;
+  const { event, hasOtherEditions, now } = input;
+  const next = input.nextAddressable === false ? null : input.next;
   if (!showsPastNotice(event, now)) return null;
   // OPE-1098 — a TENTATIVE row whose date passed was never confirmed to have
   // taken place; "is over" would claim it did.
@@ -205,6 +215,14 @@ export function pastEventNotice(input: {
     }
   }
 
+  if (series && input.next && input.nextAddressable === false) {
+    return {
+      kind: "none",
+      lead,
+      linkText: "See upcoming dates for this event.",
+      href: `/events/${series.canonicalSlug}`,
+    };
+  }
   if (series && hasOtherEditions) {
     return {
       kind: "none",
@@ -233,7 +251,7 @@ function toDate(d: DateLike): Date | null {
 type Db = ReturnType<typeof getCloudflareDb>;
 
 /**
- * One read, only for a past page in a series: the upcoming public members (a
+ * Two small reads, only for a past page in a series: the upcoming public members (a
  * small window, enough to find a same-key edition on a multi-edition series)
  * and whether any other public member exists. `series_id` is indexed.
  */
@@ -241,8 +259,8 @@ export async function loadNextEdition(
   db: Db,
   event: NoticeEvent,
   now: Date
-): Promise<{ next: EditionCandidate | null; hasOtherEditions: boolean }> {
-  if (!event.seriesId) return { next: null, hasOtherEditions: false };
+): Promise<{ next: EditionCandidate | null; hasOtherEditions: boolean; nextAddressable: boolean }> {
+  if (!event.seriesId) return { next: null, hasOtherEditions: false, nextAddressable: true };
   const base = and(
     eq(events.seriesId, event.seriesId),
     ne(events.id, event.id),
@@ -271,8 +289,41 @@ export async function loadNextEdition(
       .where(base)
       .limit(1),
   ]);
-  return {
-    next: pickNextEdition(event, upcoming as EditionCandidate[], now),
-    hasOtherEditions: other.length > 0,
-  };
+  const next = pickNextEdition(event, upcoming as EditionCandidate[], now);
+  let nextAddressable = true;
+  if (next && !hasOwnEditionAddress(event, next)) {
+    // Is `next` the member its year address resolves to (pickOccurrenceForYear:
+    // earliest start in that UTC year, id as tiebreak)? Any public member of
+    // the series starting earlier in the same year — including this past page —
+    // would take the address instead.
+    const year = occurrenceYear(next.startDate);
+    const nextStart = toDate(next.startDate);
+    if (year === null || nextStart === null) {
+      nextAddressable = false;
+    } else {
+      const yearStartSec = Math.floor(Date.UTC(year, 0, 1) / 1000);
+      const nextSec = Math.floor(nextStart.getTime() / 1000);
+      const earlier = await db
+        .select({ n: sql<number>`1` })
+        .from(events)
+        .where(
+          and(
+            eq(events.seriesId, event.seriesId),
+            ne(events.id, next.id),
+            isNull(events.mergedInto),
+            isPublicEventStatus(),
+            sql`${events.startDate} >= ${yearStartSec}`,
+            sql`(${events.startDate} < ${nextSec} OR (${events.startDate} = ${nextSec} AND ${events.id} < ${next.id}))`
+          )
+        )
+        .limit(1);
+      nextAddressable = earlier.length === 0;
+    }
+  }
+  return { next, hasOtherEditions: other.length > 0, nextAddressable };
+}
+
+/** A multi-edition member with a valid key is addressed by that key, uniquely. */
+function hasOwnEditionAddress(event: NoticeEvent, next: EditionCandidate): boolean {
+  return event.series?.editionMode === "multi" && isEditionKey(next.editionKey);
 }

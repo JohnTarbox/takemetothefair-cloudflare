@@ -594,7 +594,16 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
     // OPE-517 — public name variants (never `historical`; see the helper).
     getPublicNameVariants(getCloudflareDb(), event.id, event.name),
     showsPastNotice(event, noticeNow)
-      ? loadNextEdition(getCloudflareDb(), event, noticeNow).catch(() => null)
+      ? loadNextEdition(getCloudflareDb(), event, noticeNow).catch(async (error) => {
+          // The notice still shows, with the venue/list fallback.
+          await logError(getCloudflareDb(), {
+            message: "Past-event notice: next-edition read failed",
+            error,
+            source: "app/events/[slug]/page.tsx:pastNotice",
+            context: { slug },
+          });
+          return null;
+        })
       : Promise.resolve(null),
   ]);
   const pastNotice = nextEdition
@@ -602,6 +611,7 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
         event,
         next: nextEdition.next,
         hasOtherEditions: nextEdition.hasOtherEditions,
+        nextAddressable: nextEdition.nextAddressable,
         now: noticeNow,
       })
     : pastEventNotice({ event, next: null, hasOtherEditions: false, now: noticeNow });
