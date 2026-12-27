@@ -31,6 +31,7 @@ import { Pagination } from "@/components/ui/pagination";
 import { Badge } from "@/components/ui/badge";
 import { formatDateRange } from "@/lib/utils";
 import { haversineDistance } from "@/lib/geo";
+import { fromCacheable } from "@/lib/cache-codec";
 import { trackFilterApplied } from "@/lib/analytics";
 import { parseJsonArray } from "@/types";
 import type { venues, promoters } from "@/lib/db/schema";
@@ -73,11 +74,22 @@ interface EventsViewProps {
   myEvents?: boolean;
   /** Base path for pagination links. Defaults to "/events". */
   basePath?: string;
+  /**
+   * OPE-1915 — radius and "nearest" search the WHOLE /events listing on the
+   * server. Only the main /events page sets this: state, category, facet and
+   * past pages scope their list by path, and the nearby endpoint only knows
+   * the /events query string, so they keep the one-page client filter.
+   */
+  serverDistance?: boolean;
   /** Vendor home coordinates for distance calculation */
   vendorCoords?: { lat: number; lng: number } | null;
   /** F3 C2 — admin calendar host: enables empty-cell "+ Add event" affordances. */
   isAdmin?: boolean;
 }
+
+// OPE-1915 — sessionStorage keys for the visitor's chosen location and radius.
+const NEAR_COORDS_KEY = "mmatf.events.nearCoords";
+const NEAR_RADIUS_KEY = "mmatf.events.radiusMiles";
 
 const SORT_OPTIONS = [
   { value: "date-asc", label: "Date (soonest)" },
@@ -1147,6 +1159,7 @@ export function EventsView({
   total,
   myEvents = false,
   basePath = "/events",
+  serverDistance = false,
   vendorCoords = null,
   isAdmin = false,
 }: EventsViewProps) {
@@ -1273,13 +1286,145 @@ export function EventsView({
   };
 
   // Distance filter & computation
-  const [browserCoords, setBrowserCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [maxRadius, setMaxRadius] = useState<number | null>(null);
+  // OPE-1915 — the browser location and radius live in sessionStorage, not the
+  // URL (John's option B), so they survive the full-page navigations that
+  // sorting and paging do and never reach a request log or GA4.
+  const [browserCoords, setBrowserCoordsRaw] = useState<{ lat: number; lng: number } | null>(null);
+  const [maxRadius, setMaxRadiusRaw] = useState<number | null>(null);
+  useEffect(() => {
+    // Persistence belongs to the whole-list search only; elsewhere a radius
+    // set on /events must not silently re-filter a state or past page.
+    if (!serverDistance) return;
+    try {
+      const c = JSON.parse(window.sessionStorage.getItem(NEAR_COORDS_KEY) ?? "null");
+      if (c && typeof c.lat === "number" && typeof c.lng === "number") {
+        setBrowserCoordsRaw({ lat: c.lat, lng: c.lng });
+      }
+      const r = Number(window.sessionStorage.getItem(NEAR_RADIUS_KEY));
+      if (r > 0) setMaxRadiusRaw(r);
+    } catch {
+      // Sandboxed storage — distance simply starts unset.
+    }
+  }, [serverDistance]);
+  const setBrowserCoords = useCallback(
+    (c: { lat: number; lng: number } | null) => {
+      setBrowserCoordsRaw(c);
+      if (!serverDistance) return;
+      try {
+        if (c) window.sessionStorage.setItem(NEAR_COORDS_KEY, JSON.stringify(c));
+        else window.sessionStorage.removeItem(NEAR_COORDS_KEY);
+      } catch {
+        // Best-effort persistence.
+      }
+    },
+    [serverDistance]
+  );
+  const setMaxRadius = useCallback(
+    (r: number | null) => {
+      setMaxRadiusRaw(r);
+      if (!serverDistance) return;
+      try {
+        if (r) window.sessionStorage.setItem(NEAR_RADIUS_KEY, String(r));
+        else window.sessionStorage.removeItem(NEAR_RADIUS_KEY);
+      } catch {
+        // Best-effort persistence.
+      }
+    },
+    [serverDistance]
+  );
   const activeCoords = vendorCoords || browserCoords;
+
+  // OPE-1915 — with a radius or "nearest", ask the server for this page of the
+  // WHOLE filtered list (POST body, never the URL). Until it answers, or if it
+  // fails, the old one-page behaviour below stays in place.
+  // includePast keeps the one-page filter: the server search covers upcoming
+  // events only (it answers 422), and that is not a failure to report.
+  const wantsDistance =
+    serverDistance &&
+    currentSearchParams.get("includePast") !== "true" &&
+    viewMode !== "calendar" &&
+    !!activeCoords &&
+    (!!maxRadius || currentSort === "nearest");
+  const nearbyKey = wantsDistance
+    ? JSON.stringify([
+        activeCoords,
+        maxRadius,
+        currentSort,
+        currentPage,
+        currentSearchParams.toString(),
+      ])
+    : null;
+  const [nearby, setNearby] = useState<{
+    key: string;
+    events: EventWithRelations[];
+    total: number;
+    totalPages: number;
+    page: number;
+  } | null>(null);
+  const [nearbyFailed, setNearbyFailed] = useState<{ key: string; status: number } | null>(null);
+  useEffect(() => {
+    if (!nearbyKey || !activeCoords) return;
+    let cancelled = false;
+    const params: Record<string, string> = {};
+    currentSearchParams.forEach((v, k) => {
+      if (k !== "page" && k !== "view") params[k] = v;
+    });
+    fetch("/api/events/nearby", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        lat: activeCoords.lat,
+        lng: activeCoords.lng,
+        radiusMiles: maxRadius,
+        nearest: currentSort === "nearest",
+        page: currentPage,
+        params,
+      }),
+    })
+      .then((r) => {
+        if (r.ok) {
+          return r.json() as Promise<{
+            events: unknown;
+            total: number;
+            totalPages: number;
+            page: number;
+          }>;
+        }
+        if (!cancelled) setNearbyFailed({ key: nearbyKey, status: r.status });
+        return null;
+      })
+      .then((data) => {
+        if (cancelled || !data) return;
+        setNearby({
+          key: nearbyKey,
+          events: fromCacheable<EventWithRelations[]>(data.events),
+          total: data.total,
+          totalPages: data.totalPages,
+          page: data.page,
+        });
+      })
+      .catch(() => {
+        // Network failure: keep the one-page fallback, and say so.
+        if (!cancelled) setNearbyFailed({ key: nearbyKey, status: 0 });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // nearbyKey captures every input; the rest are read through it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nearbyKey]);
+  const serverNearby = nearby && nearby.key === nearbyKey ? nearby : null;
+  const nearbyFailure =
+    nearbyFailed && nearbyFailed.key === nearbyKey && !serverNearby ? nearbyFailed : null;
+  const nearbyLoading = wantsDistance && !serverNearby && !nearbyFailure;
+  const listEvents = serverNearby ? serverNearby.events : events;
+  const listTotalPages = serverNearby ? serverNearby.totalPages : totalPages;
+  // The server clamps the page (a radius chosen on page 4 can leave 1 page).
+  const listPage = serverNearby ? serverNearby.page : currentPage;
 
   const distanceMap = new Map<string, number>();
   if (activeCoords) {
-    for (const event of events) {
+    for (const event of listEvents) {
       if (event.venue?.latitude && event.venue?.longitude) {
         distanceMap.set(
           event.id,
@@ -1298,7 +1443,7 @@ export function EventsView({
   // client sorted the grid differently from the server, so a card slot held a
   // different card and React threw #418 (args[]=HTML).
   const nowForSort = renderNow;
-  const sortedEvents = sortData(events, sortConfig, {
+  const sortedEvents = sortData(listEvents, sortConfig, {
     name: (e) => e.name.toLowerCase(),
     venue: (e) => e.venue?.name?.toLowerCase() || "",
     city: (e) => e.venue?.city?.toLowerCase() || "",
@@ -1327,9 +1472,14 @@ export function EventsView({
     endDate: (e) => (e.endDate ? new Date(e.endDate).getTime() : Infinity),
   });
 
-  // Apply client-side radius filter and "nearest" sort
-  const radiusFiltered =
-    maxRadius && activeCoords
+  // Apply client-side radius filter and "nearest" sort — the one-page
+  // fallback. When the server answered (OPE-1915) it already filtered and
+  // ordered the whole list, so its order is used as-is.
+  const radiusFiltered = serverNearby
+    ? currentSort === "nearest"
+      ? [...listEvents]
+      : sortedEvents
+    : maxRadius && activeCoords
       ? (currentSort === "nearest" ? [...events] : sortedEvents).filter((e) => {
           const dist = distanceMap.get(e.id);
           return dist != null && dist <= maxRadius;
@@ -1339,7 +1489,7 @@ export function EventsView({
         : sortedEvents;
 
   const displayEvents =
-    currentSort === "nearest" && activeCoords
+    currentSort === "nearest" && activeCoords && !serverNearby
       ? radiusFiltered.sort((a, b) => {
           const distA = distanceMap.get(a.id) ?? Infinity;
           const distB = distanceMap.get(b.id) ?? Infinity;
@@ -1365,8 +1515,12 @@ export function EventsView({
       }
       return `Showing ${count} event${count !== 1 ? "s" : ""}${suffix} ${label}`;
     }
+    if (serverNearby) {
+      // OPE-1915 — the count covers every page, not just this one.
+      return `Showing ${displayEvents.length} of ${serverNearby.total} event${serverNearby.total !== 1 ? "s" : ""}${radiusSuffix}${suffix}`;
+    }
     if (maxRadius && activeCoords && total !== undefined) {
-      return `Showing ${displayEvents.length} event${displayEvents.length !== 1 ? "s" : ""}${radiusSuffix}${suffix} (${total} total)`;
+      return `Showing ${displayEvents.length} event${displayEvents.length !== 1 ? "s" : ""}${radiusSuffix}${suffix} on this page (${total} total)`;
     }
     if (total !== undefined) {
       return `Showing ${events.length} of ${total} event${total !== 1 ? "s" : ""}${suffix}`;
@@ -1379,6 +1533,23 @@ export function EventsView({
       {/* Summary Text */}
       {summaryText && (
         <p className="text-sm text-muted-foreground mb-4 print:hidden">{summaryText}</p>
+      )}
+      {nearbyLoading && (
+        <p className="text-sm text-muted-foreground mb-4 print:hidden" role="status">
+          Searching all events by distance…
+        </p>
+      )}
+      {nearbyFailure && (
+        <p className="text-sm text-muted-foreground mb-4 print:hidden" role="status">
+          {nearbyFailure.status === 429
+            ? "Too many distance searches just now, so this shows events on this page only."
+            : "Couldn't search all events by distance, so this shows events on this page only."}
+        </p>
+      )}
+      {serverNearby && serverNearby.total === 0 && (
+        <p className="text-center py-8 text-muted-foreground">
+          {maxRadius ? `No events within ${maxRadius} mi. Try a larger distance.` : emptyMessage}
+        </p>
       )}
 
       {/* Sort, View Toggle, and Download */}
@@ -1652,8 +1823,8 @@ export function EventsView({
       {/* Pagination - only shown for cards/table views, not calendar */}
       {viewMode !== "calendar" && (
         <Pagination
-          currentPage={currentPage}
-          totalPages={totalPages}
+          currentPage={listPage}
+          totalPages={listTotalPages}
           basePath={basePath}
           searchParams={searchParams}
         />

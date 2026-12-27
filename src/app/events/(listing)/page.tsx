@@ -836,6 +836,7 @@ async function EventsResults({ params }: { params: SearchParams }) {
             <EventsView
               events={eventsList}
               view={viewMode}
+              serverDistance
               emptyMessage={
                 params.myEvents === "true"
                   ? "You are not participating in any events yet. Apply to events to see them here."
