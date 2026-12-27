@@ -122,7 +122,7 @@ export default async function VendorShowsPage({
     await logError(db, {
       message: "OPE-1912: vendor shows page failed to load",
       error,
-      source: "app/for-vendors/shows/page.tsx",
+      source: "app/for-vendors/shows/page.tsx:VendorShowsPage",
     }).catch(() => {});
   }
 
