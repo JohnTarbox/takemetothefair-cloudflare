@@ -231,6 +231,13 @@ describe("<ShowProfitCalculator /> rendered text", () => {
     expect(screen.getByRole("status").textContent).toMatch(/^Loss of \$400\.00/);
   });
 
+  it("a typed minus sign is dropped, so the box never shows a value the maths ignores", () => {
+    render(<ShowProfitCalculator />);
+    type(/^Booth fee/, "-50");
+    expect((screen.getByLabelText(/^Booth fee/) as HTMLInputElement).value).toBe("50");
+    expect(screen.getByTestId("total-costs").textContent).toBe("$50.00");
+  });
+
   it("every input has an accessible name", () => {
     render(<ShowProfitCalculator />);
     const inputs = screen.getAllByRole("spinbutton");

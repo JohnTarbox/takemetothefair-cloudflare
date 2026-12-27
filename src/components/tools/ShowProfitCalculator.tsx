@@ -213,7 +213,7 @@ export function ShowProfitCalculator() {
                       step={f.step ?? "0.01"}
                       value={values[f.key]}
                       aria-describedby={hintId}
-                      onChange={(e) => setValues(f.key, e.target.value)}
+                      onChange={(e) => setValues(f.key, e.target.value.replace(/^-+/, ""))}
                       className={`w-full rounded-lg border border-stone-300 py-3 text-lg focus:border-amber focus:outline-none focus:ring-2 focus:ring-amber ${
                         f.unit === "$" ? "pl-8 pr-4" : "pl-4 pr-12"
                       }`}
