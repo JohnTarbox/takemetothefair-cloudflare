@@ -1418,6 +1418,30 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
       ),
   },
   {
+    // OPE-1921 — proof the out-of-region vendor lane still runs. Its evidence
+    // is the `stubbed` ledger row it writes whenever it withholds the generic
+    // vendor ack (draft queued, or location unclear). Low traffic, so a long
+    // window; dormant until John's go-live sets enabled_at.
+    name: "out-of-region-vendor",
+    ownerOpe: "OPE-1921",
+    label: "Out-of-region vendor → ack held, draft or obligation queued",
+    priority: "P1",
+    expectedWindowHours: 1440,
+    lastEvidenceAt: async (db) =>
+      maxTs(
+        db,
+        emailSendLedger,
+        emailSendLedger.sentAt,
+        and(
+          eq(emailSendLedger.status, "stubbed"),
+          or(
+            sql`${emailSendLedger.error} LIKE 'suppressed: out-of-region vendor%'`,
+            sql`${emailSendLedger.error} LIKE 'suppressed: vendor location unclear%'`
+          )
+        )
+      ),
+  },
+  {
     // OPE-1683 — a sent operator draft answers its recipient's contact
     // obligation. The email-jobs consumer closes it on the confirmed send, so
     // after arming NO sent `operator:outbound` row should sit next to an OPEN

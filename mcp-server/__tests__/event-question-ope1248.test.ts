@@ -196,6 +196,6 @@ describe("event_question wiring (structural)", () => {
   it("the prompt defines it and the version is bumped", async () => {
     const p = await import("../src/intent-classifier-prompt.js");
     expect(p.INTENT_TAXONOMY_DOC).toMatch(/^- event_question:/m);
-    expect(p.CLASSIFIER_VERSION).toBe("c-2026-12-22-v10");
+    expect(p.CLASSIFIER_VERSION).toBe("c-2026-12-27-v11");
   });
 });

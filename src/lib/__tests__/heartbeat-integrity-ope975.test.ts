@@ -217,6 +217,9 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "outreach-reply-link": 24,
       "enrich-auto-apply": 24,
       "contact-lane": 720,
+      // OPE-1921 — out-of-state vendors write in a few times a month at most;
+      // 60 days covers a quiet winter without hiding a dead lane all season.
+      "out-of-region-vendor": 1440,
       "operator-draft-closes-obligation": 2,
       "photo-intake-storage-record": 30 * 24,
       // OPE-325 — demand-conditional: counts from an unanswered poster, not

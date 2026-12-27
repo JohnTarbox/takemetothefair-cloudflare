@@ -89,6 +89,7 @@ import {
   chooseTrustedVenueDateReply,
 } from "../email-handlers/trusted-no-url-reply.js";
 import { runContactLane } from "../inbound/contact-lane.js";
+import { runOutOfRegionVendorLane } from "../inbound/out-of-region-vendor.js";
 import { heldSendReason } from "../inbound/replies-suppressed.js";
 import {
   ledgerSuppressedReply,
@@ -1657,6 +1658,49 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         error: err,
         context: { messageRowId, replyKind: result.replyKind },
       });
+    }
+
+    // OPE-1921 — a vendor based outside New England gets John's "New England
+    // only — which shows do you do?" draft instead of the generic vendor ack;
+    // one whose location is unclear goes to a person. Same failure rule as the
+    // contact lane: a broken lane leaves today's ack and logs at error level.
+    if (!contactLaneFired && result.replyKind === "vendor-inquiry-ack" && !result.suppressReply) {
+      try {
+        const regionReplyKind = result.replyKind;
+        const region = await step.do(
+          "out-of-region-vendor",
+          { retries: { limit: 2, delay: "5 seconds", backoff: "constant" }, timeout: "20 seconds" },
+          async () =>
+            runOutOfRegionVendorLane(getDb(this.env.DB), {
+              messageRowId,
+              replyKind: regionReplyKind,
+              replyAlreadySuppressed: false,
+            })
+        );
+        if (region.fired) {
+          await logError(this.env.DB, {
+            level: "info",
+            source: SOURCE,
+            message: `vendor location ${region.region}: ack withheld, obligation${region.draftId ? " and draft" : ""} queued (OPE-1921)`,
+            sessionId,
+            context: { messageRowId, draftId: region.draftId },
+          });
+          result = {
+            ...result,
+            suppressReply: true,
+            status: OWED_HUMAN_STATUS as typeof result.status,
+            ...(region.obligationRef ? { crossingDestinationRef: region.obligationRef } : {}),
+          };
+        }
+      } catch (err) {
+        await logError(this.env.DB, {
+          source: SOURCE,
+          message: "out-of-region-vendor lane failed; the generic vendor ack is sent (OPE-1921)",
+          sessionId,
+          error: err,
+          context: { messageRowId },
+        });
+      }
     }
 
     // OPE-1163 — no `thread-reply-ack` into a live human conversation. Decided

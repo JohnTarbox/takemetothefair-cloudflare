@@ -53,7 +53,11 @@
 // directories, and vendors who want to hear about shows; a pitch goes to `unclear`,
 // which reaches a person and sends no automatic reply.
 // v10 (OPE-1248, 2026-12-22): event_question (#1721's v7, rebased past v8/v9).
-export const CLASSIFIER_VERSION = "c-2026-12-22-v10";
+// v11 (OPE-1921, 2026-12-27): a business asking for a listing in our vendor or
+// business directory, with no events of its own, is vendor_inquiry. D'era House
+// (a New Jersey bakery) asked for "a free basic listing in your event and food
+// vendor directory" and got promoter_onboarding at 0.96.
+export const CLASSIFIER_VERSION = "c-2026-12-27-v11";
 
 /** Default confidence gate. Below this, we fall back to address-based
  *  routing and flag the row for admin review. Tuned per Q1 in spec —
@@ -107,7 +111,10 @@ export const INTENT_TAXONOMY_DOC = `INTENT TAXONOMY (pick exactly one per messag
                       "I exhibit at fairs and would like to be added";
                       "How do I sign up to vend?"; "Can we get on your list
                       for shows?"; a vendor who wants to hear about or take
-                      part in more shows, or says they made an account.
+                      part in more shows, or says they made an account;
+                      a business (bakery, food truck, maker, caterer)
+                      asking to be added to our vendor or business
+                      directory, even when it names no fair and no events.
 - promoter_onboarding: An ORGANIZER (fair, festival, museum, venue, event
                       promoter) asking how to get THEIR events on the site, to
                       set up or get a promoter or organizer account, or about
@@ -118,7 +125,10 @@ export const INTENT_TAXONOMY_DOC = `INTENT TAXONOMY (pick exactly one per messag
                       NOT promoter_onboarding: an email that carries an event
                       (new_event); claiming one existing listing
                       (claim_request); a vendor asking to sell at events or
-                      hear about shows (vendor_inquiry); a company selling a
+                      hear about shows (vendor_inquiry); a business asking
+                      for a listing in our vendor or business directory
+                      with no events of its own to list (vendor_inquiry);
+                      a company selling a
                       product, membership or promotion TO US, or wanting to
                       place its own customers' listings (unclear).
 - event_question:     A reader ASKING about one specific event we list —
