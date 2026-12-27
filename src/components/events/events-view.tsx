@@ -74,6 +74,13 @@ interface EventsViewProps {
   myEvents?: boolean;
   /** Base path for pagination links. Defaults to "/events". */
   basePath?: string;
+  /**
+   * OPE-1915 — radius and "nearest" search the WHOLE /events listing on the
+   * server. Only the main /events page sets this: state, category, facet and
+   * past pages scope their list by path, and the nearby endpoint only knows
+   * the /events query string, so they keep the one-page client filter.
+   */
+  serverDistance?: boolean;
   /** Vendor home coordinates for distance calculation */
   vendorCoords?: { lat: number; lng: number } | null;
   /** F3 C2 — admin calendar host: enables empty-cell "+ Add event" affordances. */
@@ -1152,6 +1159,7 @@ export function EventsView({
   total,
   myEvents = false,
   basePath = "/events",
+  serverDistance = false,
   vendorCoords = null,
   isAdmin = false,
 }: EventsViewProps) {
@@ -1284,6 +1292,9 @@ export function EventsView({
   const [browserCoords, setBrowserCoordsRaw] = useState<{ lat: number; lng: number } | null>(null);
   const [maxRadius, setMaxRadiusRaw] = useState<number | null>(null);
   useEffect(() => {
+    // Persistence belongs to the whole-list search only; elsewhere a radius
+    // set on /events must not silently re-filter a state or past page.
+    if (!serverDistance) return;
     try {
       const c = JSON.parse(window.sessionStorage.getItem(NEAR_COORDS_KEY) ?? "null");
       if (c && typeof c.lat === "number" && typeof c.lng === "number") {
@@ -1294,32 +1305,43 @@ export function EventsView({
     } catch {
       // Sandboxed storage — distance simply starts unset.
     }
-  }, []);
-  const setBrowserCoords = useCallback((c: { lat: number; lng: number } | null) => {
-    setBrowserCoordsRaw(c);
-    try {
-      if (c) window.sessionStorage.setItem(NEAR_COORDS_KEY, JSON.stringify(c));
-      else window.sessionStorage.removeItem(NEAR_COORDS_KEY);
-    } catch {
-      // Best-effort persistence.
-    }
-  }, []);
-  const setMaxRadius = useCallback((r: number | null) => {
-    setMaxRadiusRaw(r);
-    try {
-      if (r) window.sessionStorage.setItem(NEAR_RADIUS_KEY, String(r));
-      else window.sessionStorage.removeItem(NEAR_RADIUS_KEY);
-    } catch {
-      // Best-effort persistence.
-    }
-  }, []);
+  }, [serverDistance]);
+  const setBrowserCoords = useCallback(
+    (c: { lat: number; lng: number } | null) => {
+      setBrowserCoordsRaw(c);
+      if (!serverDistance) return;
+      try {
+        if (c) window.sessionStorage.setItem(NEAR_COORDS_KEY, JSON.stringify(c));
+        else window.sessionStorage.removeItem(NEAR_COORDS_KEY);
+      } catch {
+        // Best-effort persistence.
+      }
+    },
+    [serverDistance]
+  );
+  const setMaxRadius = useCallback(
+    (r: number | null) => {
+      setMaxRadiusRaw(r);
+      if (!serverDistance) return;
+      try {
+        if (r) window.sessionStorage.setItem(NEAR_RADIUS_KEY, String(r));
+        else window.sessionStorage.removeItem(NEAR_RADIUS_KEY);
+      } catch {
+        // Best-effort persistence.
+      }
+    },
+    [serverDistance]
+  );
   const activeCoords = vendorCoords || browserCoords;
 
   // OPE-1915 — with a radius or "nearest", ask the server for this page of the
   // WHOLE filtered list (POST body, never the URL). Until it answers, or if it
   // fails, the old one-page behaviour below stays in place.
   const wantsDistance =
-    viewMode !== "calendar" && !!activeCoords && (!!maxRadius || currentSort === "nearest");
+    serverDistance &&
+    viewMode !== "calendar" &&
+    !!activeCoords &&
+    (!!maxRadius || currentSort === "nearest");
   const nearbyKey = wantsDistance
     ? JSON.stringify([
         activeCoords,
@@ -1336,6 +1358,7 @@ export function EventsView({
     totalPages: number;
     page: number;
   } | null>(null);
+  const [nearbyFailed, setNearbyFailed] = useState<{ key: string; status: number } | null>(null);
   useEffect(() => {
     if (!nearbyKey || !activeCoords) return;
     let cancelled = false;
@@ -1355,16 +1378,18 @@ export function EventsView({
         params,
       }),
     })
-      .then((r) =>
-        r.ok
-          ? (r.json() as Promise<{
-              events: unknown;
-              total: number;
-              totalPages: number;
-              page: number;
-            }>)
-          : null
-      )
+      .then((r) => {
+        if (r.ok) {
+          return r.json() as Promise<{
+            events: unknown;
+            total: number;
+            totalPages: number;
+            page: number;
+          }>;
+        }
+        if (!cancelled) setNearbyFailed({ key: nearbyKey, status: r.status });
+        return null;
+      })
       .then((data) => {
         if (cancelled || !data) return;
         setNearby({
@@ -1376,7 +1401,8 @@ export function EventsView({
         });
       })
       .catch(() => {
-        // Network failure: keep the one-page fallback.
+        // Network failure: keep the one-page fallback, and say so.
+        if (!cancelled) setNearbyFailed({ key: nearbyKey, status: 0 });
       });
     return () => {
       cancelled = true;
@@ -1385,6 +1411,9 @@ export function EventsView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nearbyKey]);
   const serverNearby = nearby && nearby.key === nearbyKey ? nearby : null;
+  const nearbyFailure =
+    nearbyFailed && nearbyFailed.key === nearbyKey && !serverNearby ? nearbyFailed : null;
+  const nearbyLoading = wantsDistance && !serverNearby && !nearbyFailure;
   const listEvents = serverNearby ? serverNearby.events : events;
   const listTotalPages = serverNearby ? serverNearby.totalPages : totalPages;
   // The server clamps the page (a radius chosen on page 4 can leave 1 page).
@@ -1502,9 +1531,21 @@ export function EventsView({
       {summaryText && (
         <p className="text-sm text-muted-foreground mb-4 print:hidden">{summaryText}</p>
       )}
+      {nearbyLoading && (
+        <p className="text-sm text-muted-foreground mb-4 print:hidden" role="status">
+          Searching all events by distance…
+        </p>
+      )}
+      {nearbyFailure && (
+        <p className="text-sm text-muted-foreground mb-4 print:hidden" role="status">
+          {nearbyFailure.status === 429
+            ? "Too many distance searches just now, so this shows events on this page only."
+            : "Couldn't search all events by distance, so this shows events on this page only."}
+        </p>
+      )}
       {serverNearby && serverNearby.total === 0 && (
         <p className="text-center py-8 text-muted-foreground">
-          No events within {maxRadius} mi. Try a larger distance.
+          {maxRadius ? `No events within ${maxRadius} mi. Try a larger distance.` : emptyMessage}
         </p>
       )}
 

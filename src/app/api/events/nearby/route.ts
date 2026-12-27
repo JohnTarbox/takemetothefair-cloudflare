@@ -50,7 +50,10 @@ const bodySchema = z.object({
   // Lenient on purpose: the client forwards every URL parameter, and an
   // unrelated long one (a tracking `_gl`) must not 400 the whole request.
   // Only PARAM_KEYS are read, each capped below.
-  params: z.record(z.string(), z.string()).optional(),
+  params: z
+    .record(z.string(), z.string())
+    .refine((o) => Object.keys(o).length <= 50, "too many params")
+    .optional(),
 });
 
 export async function POST(request: Request) {
