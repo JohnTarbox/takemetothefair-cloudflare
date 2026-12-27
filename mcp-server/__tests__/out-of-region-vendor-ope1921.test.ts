@@ -28,6 +28,9 @@ import {
 } from "../src/inbound/out-of-region-vendor.js";
 import { keepInVendorLane, isVendorDirectoryRequest } from "../src/inbound/vendor-conversation.js";
 import type { IntentClassification } from "../src/intent-classifier.js";
+import { ledgerSuppressedReply } from "../src/email-handlers/ack-suppression.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 function ddlFor(table: Parameters<typeof getTableConfig>[0]): string {
   const cfg = getTableConfig(table);
@@ -155,6 +158,24 @@ describe("routing: a directory request stays in the vendor lane", () => {
     expect(out[0].rationale).toContain("OPE-1921");
   });
 
+  it.each([
+    "Our church holds a craft fair every May. Could we get a business listing?",
+    "The Grange hosts a holiday craft sale; please add a business listing.",
+    "I'm the coordinator of the Town Farmers Market and want a business profile.",
+    "We're a venue and want a business listing.",
+    "I'm organizing a vendor fair on May 3 and would like to be in your vendor directory.",
+    "Can we get our craft show into your vendor directory?",
+  ])("an organizer's directory wording is not re-routed: %s", async (text) => {
+    expect(isVendorDirectoryRequest(text)).toBe(false);
+    const out = await keepInVendorLane(db as never, [verdict("promoter_onboarding")], {
+      isReply: false,
+      senderText: text,
+      fromAddress: "org@example.test",
+      before: T,
+    });
+    expect(out.map((c) => c.intent)).toEqual(["promoter_onboarding"]);
+  });
+
   it("leaves a real organizer's onboarding ask alone", async () => {
     const organizer =
       "We run the Lakeside Craft Fair and would like to list our events on your site. Can we add our show to your event calendar?";
@@ -205,6 +226,30 @@ describe("the lane", () => {
     expect(l).toHaveLength(1);
     expect(l[0].status).toBe("stubbed");
     expect(l[0].error).toMatch(/^suppressed: out-of-region vendor, draft queued/);
+  });
+
+  it("the workflow's reply-guard ledger step keeps the lane's reason (heartbeat evidence)", async () => {
+    inbound("bakery", BAKERY);
+    const out = await lane("bakery");
+    // inbound-email.ts sets replySuppressedReason = region.ledgerReason, and its
+    // reply-guard/ledger-suppression step then upserts the same reply-<id> row.
+    await ledgerSuppressedReply(db as never, {
+      messageRowId: "bakery",
+      replyKind: "vendor-inquiry-ack",
+      reason: out.ledgerReason ?? "handler-suppressed",
+    });
+    const l = ledger();
+    expect(l).toHaveLength(1);
+    expect(l[0].error).toMatch(/^suppressed: out-of-region vendor/);
+  });
+
+  it("the workflow wires the reason through and skips a closed conversation", () => {
+    const wf = readFileSync(join(__dirname, "../src/workflows/inbound-email.ts"), "utf8");
+    const at = wf.indexOf('"out-of-region-vendor",');
+    expect(at).toBeGreaterThan(0);
+    const before = wf.slice(at - 600, at);
+    expect(before).toContain("!closedBySender &&");
+    expect(wf.slice(at, at + 1200)).toContain("replySuppressedReason = region.ledgerReason;");
   });
 
   it("names a New England show the vendor mentioned", async () => {

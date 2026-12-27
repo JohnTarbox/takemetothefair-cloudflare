@@ -62,17 +62,36 @@ export function hasOnboardingAsk(senderText: string): boolean {
 
 /**
  * OPE-1921 — a business asking to be put in our vendor or business DIRECTORY.
- * D'era House (a New Jersey bakery, `d829ea45`) asked for "a free basic listing
- * in your event and food vendor directory" in a first email, named no events of
- * its own, and was classified `promoter_onboarding` — so it was offered a
- * promoter account. A first email has no vendor history for the rule below to
+ * An out-of-state bakery asked for "a free basic listing in your event and food
+ * vendor directory" in a first email, named no events of its own, and was
+ * classified `promoter_onboarding` — so it was offered a promoter account. A first email has no vendor history for the rule below to
  * find, so the request's own words have to carry it.
  */
 const DIRECTORY_REQUEST =
   /\b(?:vendor|vendors|business|food vendor|maker|makers|artisan|exhibitor|merchant)\s+(?:directory|listing|profile)\b/i;
 
+/**
+ * Words an ORGANIZER uses about their own event or place: "our church holds a
+ * craft fair", "the Grange hosts a sale", "I'm organizing a vendor fair", "I'm
+ * the coordinator of the farmers market", "we're a venue", "our craft show".
+ * A directory request carrying any of these is left to the classifier, which
+ * may rightly call it promoter_onboarding. Vendors rarely write these, and when
+ * one does, leaving the verdict alone only keeps today's behaviour.
+ */
+const ORGANIZER_CUE = new RegExp(
+  [
+    String.raw`\b(?:holds?|hosts?|hosting|holding)\s+(?:a|an|the|our|its|their)\b`,
+    String.raw`\b(?:organi[sz](?:e|es|ed|ing|er|ers)|coordinat(?:e|es|ed|ing|or|ors))\b`,
+    String.raw`\b(?:puts?|putting)\s+on\s+(?:a|an|the|our)\b`,
+    String.raw`\bruns?\s+(?:a|an|the|our)\s+(?:[\w'’-]+\s+){0,3}(?:fair|show|festival|market|expo|bazaar|sale)\b`,
+    String.raw`\b(?:we're|we\s+are|i'm|i\s+am)\s+(?:a|an|the)\s+(?:[\w'’-]+\s+){0,2}venue\b`,
+    String.raw`\bour\s+(?:annual\s+)?(?:[\w'’-]+\s+){0,3}(?:fair|show|festival|market|expo|bazaar|sale|event)s?\b`,
+  ].join("|"),
+  "i"
+);
+
 export function isVendorDirectoryRequest(senderText: string): boolean {
-  return DIRECTORY_REQUEST.test(senderText);
+  return DIRECTORY_REQUEST.test(senderText) && !ORGANIZER_CUE.test(senderText);
 }
 
 /** An earlier email from this address that was in the vendor lane, or null. */

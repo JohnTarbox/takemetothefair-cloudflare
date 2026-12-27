@@ -30,6 +30,7 @@ import {
 } from "../schema.js";
 import type { Db } from "../db.js";
 import { ledgerEmailSend } from "../mailer.js";
+import { stripQuotedReply } from "../email-handlers/strip-quoted-reply.js";
 import type { ReplyKind } from "../email-handlers/types.js";
 import { isEmailSuppressed } from "../tools/admin-send-vendor-email.js";
 import { ref } from "./crossing-ledger.js";
@@ -96,7 +97,7 @@ const OTHER_STATES: Record<string, string> = {
   dc: "district of columbia",
 };
 
-/** Countries named as where a business IS — "based in Turkey", "Manisa 45100, Turkey". */
+/** Countries named as where a business IS — "based in Turkey", "Izmir 35000, Turkey". */
 const COUNTRIES = [
   "canada",
   "mexico",
@@ -145,11 +146,42 @@ export interface LocationReading {
 
 /**
  * Where the sender SAYS they are. Only stated forms count — an address line
- * ("Clifton, NJ 07011"), "based in / located in / from <place>", or a country on
+ * ("Riverton, NJ 07011"), "based in / located in / from <place>", or a country on
  * an address line. A state named anywhere else ("we did a show in New York")
  * is not where they are, so it is not read.
  */
-export function readSenderLocation(text: string): LocationReading {
+/**
+ * A line that lists a show or event, or the line right after one: in a vendor's
+ * email "Upcoming: Garlic Fest / Saugerties, New York" is a place they SELL,
+ * not where they are, and reading it would send a New England vendor the
+ * "New England only" draft. Dropping it can only lose a draft, never an ack.
+ */
+const SHOW_CUE =
+  /\b(?:shows?|fairs?|festivals?|fests?|markets?|expos?|bazaars?|upcoming|next|schedule|events?|booth)\b/i;
+
+function withoutShowListings(text: string): string {
+  const lines = text.split(/\r?\n/);
+  const kept: string[] = [];
+  let previousWasCue = false;
+  for (const line of lines) {
+    if (line.trim() === "") {
+      kept.push(line);
+      previousWasCue = false;
+      continue;
+    }
+    const cue = SHOW_CUE.test(line);
+    if (!cue && !previousWasCue) kept.push(line);
+    previousWasCue = cue;
+  }
+  return kept.join("\n");
+}
+
+export function readSenderLocation(rawText: string): LocationReading {
+  // The sender's own words only: a quoted reply is someone else's.
+  const text = stripQuotedReply(rawText);
+  // Address and "City, State" lines are read with show listings removed;
+  // "based in …" is an explicit statement and is read from the whole text.
+  const lineText = withoutShowListings(text);
   const ne = new Set<string>();
   const other = new Set<string>();
   const evidence: string[] = [];
@@ -166,29 +198,37 @@ export function readSenderLocation(text: string): LocationReading {
     if (COUNTRIES.includes(w)) return note(other, w, ev);
   };
 
-  // Address line: "Clifton, NJ 07011" / "Plainville, CT 06062" / "Manisa 45100, Turkey".
-  for (const m of text.matchAll(/,\s*([A-Z]{2})\.?\s+\d{5}(?:-\d{4})?\b/g))
+  // Address line: "Riverton, NJ 07011" / "Plainfield, CT 06374" / "Izmir 35000, Turkey".
+  for (const m of lineText.matchAll(/,\s*([A-Z]{2})\.?\s+\d{5}(?:-\d{4})?\b/g))
     classify(m[1], m[0].trim());
-  for (const m of text.matchAll(/\b\d{4,6},?\s+([A-Z][a-zü]+(?:\s[A-Z][a-z]+)?)\s*$/gm))
+  for (const m of lineText.matchAll(/\b\d{4,6},?\s+([A-Z][a-zü]+(?:\s[A-Z][a-z]+)?)\s*$/gm))
     classify(m[1], m[0].trim());
 
-  // "based in Manisa, Turkey" / "located in Clifton, New Jersey" / "Plainville, Connecticut".
+  // "based in Izmir, Turkey" / "located in Riverton, New Jersey" / "Plainfield, Connecticut".
   const STATE_NAMES = [...Object.values(NE_STATES), ...Object.values(OTHER_STATES), ...COUNTRIES]
     .sort((a, b) => b.length - a.length)
     .map((s) => s.replace(/ /g, "\\s+"))
     .join("|");
   const placeRe = new RegExp(
-    `\\b(?:based|located|headquartered)\\s+(?:in|out\\s+of)\\s+(?:[\\w.'’-]+\\s*){0,4}?,?\\s*(${STATE_NAMES})\\b`,
-    "gi"
+    // The state must END the phrase: "located in Washington County, Maine"
+    // must not stop at "Washington" (a state name) and read as elsewhere.
+    `\\b(?:based|located|headquartered)\\s+(?:in|out\\s+of)\\s+(?:[\\w.'’-]+,?\\s*){0,4}?(${STATE_NAMES})(?=\\s*(?:[.,;:!?)]|$|\\s(?:and|where|since|with|for|but)\\b))`,
+    "gim"
   );
   for (const m of text.matchAll(placeRe)) classify(m[1].replace(/\s+/g, " "), m[0].trim());
+  // "we're a Maine farm", "an Ohio-based bakery".
+  const descriptorRe = new RegExp(
+    `\\b(?:a|an)\\s+(${STATE_NAMES})(?:-based)?\\s+(?:small\\s+|family(?:-run|-owned)?\\s+)?(?:farm|business|bakery|company|maker|artist|artisan|winery|brewery|distillery|shop|studio|vendor|crafter|potter|woodworker|creamery|apiary|candle\\s+company|soap\\s+company)s?\\b`,
+    "gi"
+  );
+  for (const m of text.matchAll(descriptorRe)) classify(m[1].replace(/\s+/g, " "), m[0].trim());
   // "Albany, New York" only as a line of its own (a signature or address line):
   // in a sentence it is as likely a place they sold as where they are.
   const cityStateRe = new RegExp(
     `^[ \\t]*(?:[\\w.'’#-]+[ \\t]+){0,4}?[A-Z][a-z]+(?:[ \\t][A-Z][a-z]+)?,[ \\t]*(${STATE_NAMES})[ \\t]*$`,
     "gim"
   );
-  for (const m of text.matchAll(cityStateRe)) classify(m[1].replace(/\s+/g, " "), m[0].trim());
+  for (const m of lineText.matchAll(cityStateRe)) classify(m[1].replace(/\s+/g, " "), m[0].trim());
 
   const region: SenderRegion =
     ne.size > 0 && other.size > 0
@@ -203,7 +243,7 @@ export function readSenderLocation(text: string): LocationReading {
 
 /**
  * Someone selling TO us, not asking to be listed: a wholesaler or exporter asking
- * who does the purchasing (596a47dd). OPE-278 handles those; they never get this
+ * who does the purchasing. OPE-278 handles those; they never get this
  * draft.
  */
 export function isSalesPitch(text: string): boolean {
@@ -319,6 +359,13 @@ export interface OutOfRegionOutcome {
   region: SenderRegion | null;
   obligationRef: string | null;
   draftId: string | null;
+  /**
+   * Why the ack was withheld, without the "suppressed: " prefix. The workflow
+   * hands it to its own reply-guard ledger step, which re-writes the same
+   * `reply-<id>` row; passing it keeps the reason (and the heartbeat probe's
+   * evidence) instead of "handler-suppressed".
+   */
+  ledgerReason: string | null;
 }
 
 function parseVendorIds(raw: string | null | undefined): string[] {
@@ -360,6 +407,7 @@ export async function runOutOfRegionVendorLane(
     region,
     obligationRef: null,
     draftId: null,
+    ledgerReason: null,
   });
   if (input.replyAlreadySuppressed) return skipped("already-suppressed");
   if (input.replyKind !== "vendor-inquiry-ack") return skipped("not-the-vendor-ack");
@@ -446,6 +494,10 @@ export async function runOutOfRegionVendorLane(
     draftId = draft?.id ?? null;
   }
 
+  const ledgerReason =
+    loc.region === "elsewhere"
+      ? `out-of-region vendor, draft queued (${loc.evidence.join("; ")})`
+      : `vendor location unclear, left to a person (${loc.evidence.join("; ")})`;
   await ledgerEmailSend(db, {
     messageId: `reply-${input.messageRowId}`,
     recipient: row.fromAddress,
@@ -453,10 +505,7 @@ export async function runOutOfRegionVendorLane(
     subject: row.subject ?? null,
     status: "stubbed",
     provider: "stub",
-    error:
-      loc.region === "elsewhere"
-        ? `suppressed: out-of-region vendor, draft queued (${loc.evidence.join("; ")})`
-        : `suppressed: vendor location unclear, left to a person (${loc.evidence.join("; ")})`,
+    error: `suppressed: ${ledgerReason}`,
     inboundEmailId: input.messageRowId,
   });
 
@@ -466,5 +515,6 @@ export async function runOutOfRegionVendorLane(
     region: loc.region,
     obligationRef: obligation ? ref.supportObligation(obligation.id) : null,
     draftId,
+    ledgerReason,
   };
 }

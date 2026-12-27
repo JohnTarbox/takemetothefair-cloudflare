@@ -1664,7 +1664,14 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // only — which shows do you do?" draft instead of the generic vendor ack;
     // one whose location is unclear goes to a person. Same failure rule as the
     // contact lane: a broken lane leaves today's ack and logs at error level.
-    if (!contactLaneFired && result.replyKind === "vendor-inquiry-ack" && !result.suppressReply) {
+    // Not when the sender has closed the conversation ("thanks, all set"): the
+    // thread-ack guard below withholds every reply then, and nobody is owed.
+    if (
+      !contactLaneFired &&
+      !closedBySender &&
+      result.replyKind === "vendor-inquiry-ack" &&
+      !result.suppressReply
+    ) {
       try {
         const regionReplyKind = result.replyKind;
         const region = await step.do(
@@ -1678,6 +1685,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             })
         );
         if (region.fired) {
+          replySuppressedReason = region.ledgerReason;
           await logError(this.env.DB, {
             level: "info",
             source: SOURCE,

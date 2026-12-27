@@ -54,8 +54,8 @@
 // which reaches a person and sends no automatic reply.
 // v10 (OPE-1248, 2026-12-22): event_question (#1721's v7, rebased past v8/v9).
 // v11 (OPE-1921, 2026-12-27): a business asking for a listing in our vendor or
-// business directory, with no events of its own, is vendor_inquiry. D'era House
-// (a New Jersey bakery) asked for "a free basic listing in your event and food
+// business directory, with no events of its own, is vendor_inquiry. An out-of-state
+// bakery asked for "a free basic listing in your event and food
 // vendor directory" and got promoter_onboarding at 0.96.
 export const CLASSIFIER_VERSION = "c-2026-12-27-v11";
 
