@@ -9,7 +9,7 @@
  *
  * Cost: the common (cacheable) filters run over the OPE-1668 cached set, so a
  * request costs what an `/events` render costs. No rate limit beyond the page's
- * own, for the same reason.
+ * own for the cached branch; the live branch is rate-limited.
  */
 export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
@@ -20,7 +20,8 @@ import { auth } from "@/lib/auth";
 import { vendors } from "@/lib/db/schema";
 import { logError } from "@/lib/logger";
 import { toCacheable } from "@/lib/cache-codec";
-import { loadEventsNearby, NEARBY_PAGE_SIZE } from "@/lib/events/nearby-listing";
+import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
+import { isLiveNearby, loadEventsNearby, NEARBY_PAGE_SIZE } from "@/lib/events/nearby-listing";
 import type { EventsListingParams } from "@/lib/events/events-listing";
 
 const PARAM_KEYS = [
@@ -46,7 +47,10 @@ const bodySchema = z.object({
   radiusMiles: z.number().int().min(1).max(500).nullable().optional(),
   nearest: z.boolean().optional(),
   page: z.number().int().min(1).max(1000).optional(),
-  params: z.record(z.string(), z.string().max(200)).optional(),
+  // Lenient on purpose: the client forwards every URL parameter, and an
+  // unrelated long one (a tracking `_gl`) must not 400 the whole request.
+  // Only PARAM_KEYS are read, each capped below.
+  params: z.record(z.string(), z.string()).optional(),
 });
 
 export async function POST(request: Request) {
@@ -66,7 +70,14 @@ export async function POST(request: Request) {
   const params: EventsListingParams = {};
   for (const k of PARAM_KEYS) {
     const v = body.params?.[k];
-    if (v) params[k] = v;
+    if (v) params[k] = v.slice(0, 500);
+  }
+
+  // The cached branch costs what an /events render costs. The live branch
+  // (free-text search, my events, favorites) runs unpaged, so it is limited.
+  if (isLiveNearby(params)) {
+    const rl = await checkRateLimit(request, "events-nearby-live");
+    if (!rl.allowed) return rateLimitResponse(rl);
   }
 
   const db = getCloudflareDb();
@@ -105,6 +116,7 @@ export async function POST(request: Request) {
       {
         events: toCacheable(result.events),
         total: result.total,
+        page: result.page,
         totalPages: Math.max(1, Math.ceil(result.total / NEARBY_PAGE_SIZE)),
       },
       // Per-visitor answer: never cache it anywhere.

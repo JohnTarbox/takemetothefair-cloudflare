@@ -147,6 +147,26 @@ describe("OPE-1915 loadEventsNearby — the radius covers every page", () => {
   });
 });
 
+describe("OPE-1915 review finding 1 — a page past the end is clamped", () => {
+  it("a radius chosen on page 4 serves the last real page, not an empty one", async () => {
+    const r = await loadEventsNearby(
+      db,
+      null,
+      {},
+      {
+        origin: AUGUSTA,
+        radiusMiles: 25,
+        nearest: false,
+        page: 4,
+        limit: NEARBY_PAGE_SIZE,
+      }
+    );
+    if (!r.ok) throw new Error("unexpected refusal");
+    expect(r.page).toBe(1);
+    expect(r.events.map((e) => e.id)).toEqual(["e35"]);
+  });
+});
+
 describe("OPE-1915 applyDistance", () => {
   const rows = [
     card("far"),

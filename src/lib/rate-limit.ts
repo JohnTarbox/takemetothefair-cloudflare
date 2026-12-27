@@ -82,6 +82,14 @@ export const RATE_LIMITS = {
     windowMs: 60 * 60 * 1000,
   },
   // Export endpoints - authenticated only, moderate limits
+  // OPE-1915 — /api/events/nearby when it must run the live listing query
+  // unpaged (free-text search, my events, favorites). The cached branch is
+  // not limited: it costs what an /events render costs.
+  "events-nearby-live": {
+    anonymousLimit: 60,
+    authenticatedLimit: 120,
+    windowMs: 60 * 60 * 1000,
+  },
   "export-events": {
     anonymousLimit: 0, // Must be authenticated
     authenticatedLimit: 10,

@@ -1334,6 +1334,7 @@ export function EventsView({
     events: EventWithRelations[];
     total: number;
     totalPages: number;
+    page: number;
   } | null>(null);
   useEffect(() => {
     if (!nearbyKey || !activeCoords) return;
@@ -1355,7 +1356,14 @@ export function EventsView({
       }),
     })
       .then((r) =>
-        r.ok ? (r.json() as Promise<{ events: unknown; total: number; totalPages: number }>) : null
+        r.ok
+          ? (r.json() as Promise<{
+              events: unknown;
+              total: number;
+              totalPages: number;
+              page: number;
+            }>)
+          : null
       )
       .then((data) => {
         if (cancelled || !data) return;
@@ -1364,6 +1372,7 @@ export function EventsView({
           events: fromCacheable<EventWithRelations[]>(data.events),
           total: data.total,
           totalPages: data.totalPages,
+          page: data.page,
         });
       })
       .catch(() => {
@@ -1378,6 +1387,8 @@ export function EventsView({
   const serverNearby = nearby && nearby.key === nearbyKey ? nearby : null;
   const listEvents = serverNearby ? serverNearby.events : events;
   const listTotalPages = serverNearby ? serverNearby.totalPages : totalPages;
+  // The server clamps the page (a radius chosen on page 4 can leave 1 page).
+  const listPage = serverNearby ? serverNearby.page : currentPage;
 
   const distanceMap = new Map<string, number>();
   if (activeCoords) {
@@ -1490,6 +1501,11 @@ export function EventsView({
       {/* Summary Text */}
       {summaryText && (
         <p className="text-sm text-muted-foreground mb-4 print:hidden">{summaryText}</p>
+      )}
+      {serverNearby && serverNearby.total === 0 && (
+        <p className="text-center py-8 text-muted-foreground">
+          No events within {maxRadius} mi. Try a larger distance.
+        </p>
       )}
 
       {/* Sort, View Toggle, and Download */}
@@ -1763,7 +1779,7 @@ export function EventsView({
       {/* Pagination - only shown for cards/table views, not calendar */}
       {viewMode !== "calendar" && (
         <Pagination
-          currentPage={currentPage}
+          currentPage={listPage}
           totalPages={listTotalPages}
           basePath={basePath}
           searchParams={searchParams}

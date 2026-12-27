@@ -11,7 +11,8 @@
  *  - Cacheable filters (the common case) run over the OPE-1668 cached set, so
  *    a distance request adds no D1 scan on a warm cache.
  *  - The live filters (free-text `query`, `myEvents`, `favorites`) run the live
- *    query unpaged. Those sets are bounded by the filter itself.
+ *    query unpaged. A short `query` can match nearly every upcoming event, so
+ *    the route rate-limits this branch (`isLiveNearby`).
  *  - `includePast=true` is refused: unpaged, it is the whole events history.
  *
  * An event whose venue has no coordinates has no distance: a radius excludes
@@ -74,8 +75,21 @@ export function applyDistance<T extends HasVenueCoords>(
 }
 
 export type NearbyResult =
-  | { ok: true; events: Array<EventsListingCard & { distanceMiles: number | null }>; total: number }
+  | {
+      ok: true;
+      events: Array<EventsListingCard & { distanceMiles: number | null }>;
+      total: number;
+      /** The page actually served — clamped, so a radius chosen on page 4 of
+       *  the unfiltered list lands on the last real page, not an empty one. */
+      page: number;
+    }
   | { ok: false; reason: "include-past-unsupported" };
+
+/** Whether a request takes the (costlier, rate-limited) live branch. */
+export function isLiveNearby(params: EventsListingParams): boolean {
+  const base = { ...params, sort: params.sort === "nearest" ? undefined : params.sort };
+  return !canServeEventsFromCache(base, { isCalendarView: false });
+}
 
 export async function loadEventsNearby(
   db: ListingDb,
@@ -129,5 +143,7 @@ export async function loadEventsNearby(
     radiusMiles: opts.radiusMiles,
     nearest: opts.nearest,
   });
-  return { ok: true, events: pageSlice(filtered, opts.page, opts.limit), total: filtered.length };
+  const lastPage = Math.max(1, Math.ceil(filtered.length / opts.limit));
+  const page = Math.min(Math.max(1, opts.page), lastPage);
+  return { ok: true, events: pageSlice(filtered, page, opts.limit), total: filtered.length, page };
 }
