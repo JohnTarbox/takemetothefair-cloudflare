@@ -247,3 +247,98 @@ describe("the site-level and fetch rules", () => {
     ).toEqual(["4/17-4/18:2027", "4/10-4/11:", "5/2-5/3:", "10/3-10/4:", "3/30-4/2:2027"]);
   });
 });
+
+/**
+ * Independent review of #2029: each input the reviewer showed producing a
+ * wrong proposal or a missed hold, pinned.
+ */
+describe("review findings (#2029)", () => {
+  const noFees = GOOD.replace(/<p>Booth fees[^<]*<\/p>/, "").replace(/<p>Admission[^<]*<\/p>/, "");
+  const withP = (p: string) => noFees.replace("</body>", `<p>${p}</p></body>`);
+
+  it.each([
+    ["Booth fee: 10x10 $175 plus $25 jury fee", "$175"],
+    ["Booth fee $175 ($25 late fee after March 1)", "$175"],
+    ["10x10 booth $175, $50 deposit due with application", "$175"],
+    ["10x10 booth $175, electricity $50", "$175"],
+  ])("an add-on fee is not the booth fee: %s", (line, want) => {
+    expect(fields(checkOrganizerPage(withP(line), listing())).booth_fee).toBe(want);
+  });
+
+  it("a price under another year, or 'last year', is not this year's", () => {
+    const c = checkOrganizerPage(
+      withP(
+        "2027 booth fees: $175</p><p>2026 booth fees: $150</p><p>Admission 2027: $8. Last year admission was $6"
+      ),
+      listing()
+    );
+    expect(fields(c).booth_fee).toBe("$175");
+    expect(fields(c).admission).toBe("$8");
+  });
+
+  it("Fall and Holiday Sampler pages do not pass for each other", () => {
+    const holiday = html(
+      "<h1>Old Deerfield Holiday Sampler</h1><p>April 17 &amp; 18, 2027, West Springfield.</p>"
+    );
+    expect(
+      checkOrganizerPage(
+        holiday,
+        listing({ name: "Old Deerfield Fall Sampler 2027", city: "West Springfield" })
+      ).hold?.reason
+    ).toBe("identity_name");
+    // Control: the same page for the Holiday listing agrees.
+    expect(
+      checkOrganizerPage(
+        holiday,
+        listing({ name: "Old Deerfield Holiday Sampler 2027", city: "West Springfield" })
+      ).datesAgree
+    ).toBe(true);
+  });
+
+  it("a page naming only a word or two of the event does not identify it", () => {
+    const c = checkOrganizerPage(
+      html("<p>Great deals at the Spring Craft Show in Milford, April 17 &amp; 18, 2027!</p>"),
+      listing()
+    );
+    expect(c.hold?.reason).toBe("identity_name");
+  });
+
+  it("a page with two events confirms dates but reads no hours or prices", () => {
+    const c = checkOrganizerPage(
+      GOOD.replace("</body>", "<p>Fall show: October 9 &amp; 10, 2027. Admission $8.</p></body>"),
+      listing()
+    );
+    expect(c.datesAgree).toBe(true);
+    expect(fields(c).admission).toBeUndefined();
+    expect(fields(c).event_days).toBeUndefined();
+    expect(c.fieldHolds).toContainEqual({ field: "admission", reason: "multi_event_page" });
+  });
+
+  it.each([
+    "Save the date: 4/10/2027 - 4/11/2027",
+    "Show dates: 10 April - 11 April 2027",
+    "the 10th and 11th of April",
+  ])("a second date in another written form holds: %s", (line) => {
+    expect(checkOrganizerPage(withP(line), listing()).hold?.reason).toBe("second_date");
+  });
+
+  it("'new dates' or a move holds for John's queue, even when our dates are on the page", () => {
+    expect(
+      checkOrganizerPage(withP("New dates: November 6 &amp; 7, 2027"), listing()).hold?.reason
+    ).toBe("change_language");
+    expect(
+      checkOrganizerPage(
+        withP("Formerly the Old Deerfield show, it moves to Greenfield this year."),
+        listing()
+      ).hold?.reason
+    ).toBe("change_language");
+  });
+
+  it("hours are proposed only for days that have none", () => {
+    const c = checkOrganizerPage(
+      GOOD,
+      listing({ dayRows: 2, dayRowsWithoutHours: 1, daysWithHours: ["2027-04-17"] })
+    );
+    expect(fields(c).event_days).toBe("2027-04-18 10:00–16:00");
+  });
+});

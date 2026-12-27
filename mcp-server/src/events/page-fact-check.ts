@@ -45,6 +45,8 @@ export interface ListingFacts {
   /** Number of event_days rows, and how many have no open time. */
   dayRows: number;
   dayRowsWithoutHours: number;
+  /** YYYY-MM-DD of event_days rows that already have hours — never proposed again. */
+  daysWithHours?: string[];
   ticketPriceMinCents: number | null;
   vendorFeeMinCents: number | null;
 }
@@ -57,7 +59,9 @@ export type HoldReason =
   | "end_absent"
   | "year_mismatch"
   | "hedged"
-  | "second_date";
+  | "second_date"
+  /** "Formerly …", "new location", "moves to", "new dates": a change for John's queue, never automatic. */
+  | "change_language";
 
 export interface DayHours {
   /** YYYY-MM-DD in America/New_York. */
@@ -106,20 +110,20 @@ const MONTH_RE = MONTH_NAMES.join("|");
 const WEEKDAY_RE =
   "(?:sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|nesday|sday|urday|rsday)?";
 const DAY = "(\\d{1,2})(?:st|nd|rd|th)?";
+const sep = "\\s*(?:-|–|—|&|/|and|to|through|thru)\\s*";
 
 function monthIndex(word: string): number {
   const w = word.toLowerCase();
   return MONTH_NAMES.findIndex((m) => new RegExp(`^(?:${m})$`).test(w.replace(/\.$/, "")));
 }
 
-/** Words that name the kind of event, not which one — never enough to identify a page on their own. */
-const GENERIC = new Set(
-  (
-    "the a an and of at in on for annual show shows fair fairs festival fest craft crafts artisan " +
-    "artisans market markets expo holiday spring summer fall winter autumn christmas new england " +
-    "event events sale day days weekend edition th st nd rd"
-  ).split(" ")
-);
+/**
+ * Stop words only. Season and event-kind words DO identify an event: "Old
+ * Deerfield Fall Sampler" and "Old Deerfield Holiday Sampler" differ only in
+ * "fall" / "holiday", and dropping those let one page pass for the other
+ * (independent review of #2029).
+ */
+const GENERIC = new Set("the a an and of at in on for annual edition th st nd rd".split(" "));
 
 function norm(s: string): string {
   return s
@@ -141,16 +145,16 @@ export function distinctiveTokens(name: string): string[] {
 }
 
 /**
- * The page names this event: at least two-thirds of the distinctive words (all
- * of them when there are only one or two). A name with no distinctive word
- * ("Craft Fair 2027") cannot be identified from a page and holds.
+ * The page names this event: at least 80% of the name's words (all of them
+ * when there are only one or two). A name with no word left cannot be
+ * identified from a page and holds.
  */
 export function pageNamesEvent(text: string, name: string): boolean {
   const toks = distinctiveTokens(name);
   if (toks.length === 0) return false;
   const words = new Set(norm(text).split(" "));
   const hit = toks.filter((t) => words.has(t)).length;
-  const need = toks.length <= 2 ? toks.length : Math.ceil((toks.length * 2) / 3);
+  const need = toks.length <= 2 ? toks.length : Math.ceil(toks.length * 0.8);
   return hit >= need;
 }
 
@@ -222,7 +226,6 @@ interface RangeMention {
  */
 export function findRanges(text: string): RangeMention[] {
   const out: RangeMention[] = [];
-  const sep = "\\s*(?:-|–|—|&|/|and|to|through|thru)\\s*";
   const re = new RegExp(
     `\\b(${MONTH_RE})\\.?\\s+${DAY}(?![0-9])(?:${sep}(?:${WEEKDAY_RE}\\.?,?\\s*)?(?:(${MONTH_RE})\\.?\\s+)?${DAY}(?![0-9:]))?(?:\\s*,?\\s*(20\\d{2})\\b)?`,
     "gi"
@@ -257,7 +260,58 @@ export function findRanges(text: string): RangeMention[] {
       year: m[5] ? Number(m[5]) : null,
     });
   }
-  return out;
+  // "17 April", "10 April - 11 April 2027", "the 10th and 11th of April".
+  const dm = new RegExp(
+    `(?<![0-9/])${DAY}(?:${sep}${DAY})?\\s+(?:of\\s+)?(${MONTH_RE})\\b\\.?(?:\\s*(?:-|–|—|to|through)\\s*${DAY}\\s+(?:of\\s+)?(${MONTH_RE})\\b\\.?)?(?:\\s*,?\\s*(20\\d{2})\\b)?`,
+    "gi"
+  );
+  for (const m of text.matchAll(dm)) {
+    const month = monthIndex(m[3]) + 1;
+    if (month === 0) continue;
+    const startDay = Number(m[1]);
+    const endMonth = m[5] ? monthIndex(m[5]) + 1 : month;
+    const endDay = m[4] ? Number(m[4]) : m[2] ? Number(m[2]) : startDay;
+    if (startDay < 1 || startDay > 31 || endDay < 1 || endDay > 31) continue;
+    out.push({
+      index: m.index ?? 0,
+      text: m[0],
+      month,
+      startDay,
+      endMonth,
+      endDay,
+      year: m[6] ? Number(m[6]) : null,
+    });
+  }
+  // "4/10/2027", "4/10/2027 - 4/11/2027", ISO "2027-04-10". A numeric form must
+  // carry its year (OPE-1586's rule: a bare "4/10" is too often a score).
+  const num =
+    /(?<![0-9/])(\d{1,2})\/(\d{1,2})\/(20\d{2})(?:\s*(?:-|–|—|to)\s*(\d{1,2})\/(\d{1,2})\/(20\d{2}))?(?![0-9/])/g;
+  for (const m of text.matchAll(num)) {
+    const month = Number(m[1]);
+    const startDay = Number(m[2]);
+    if (month < 1 || month > 12 || startDay < 1 || startDay > 31) continue;
+    out.push({
+      index: m.index ?? 0,
+      text: m[0],
+      month,
+      startDay,
+      endMonth: m[4] ? Number(m[4]) : month,
+      endDay: m[5] ? Number(m[5]) : startDay,
+      year: Number(m[3]),
+    });
+  }
+  for (const m of text.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) {
+    out.push({
+      index: m.index ?? 0,
+      text: m[0],
+      month: Number(m[2]),
+      startDay: Number(m[3]),
+      endMonth: Number(m[2]),
+      endDay: Number(m[3]),
+      year: Number(m[1]),
+    });
+  }
+  return out.sort((a, b) => a.index - b.index);
 }
 
 function ymd(c: CalendarDate): string {
@@ -415,7 +469,16 @@ interface PriceHit {
   index: number;
 }
 
-function pricesNear(text: string, keyword: RegExp, exclude: RegExp, window = 50): PriceHit[] {
+/** Another year, or "last year", near a price: that is not this year's price. */
+const PAST_PRICE = /\b(?:last|previous|prior) (?:year|season)\b/i;
+
+function pricesNear(
+  text: string,
+  keyword: RegExp,
+  exclude: RegExp,
+  year: number,
+  window = 50
+): PriceHit[] {
   const hits: PriceHit[] = [];
   for (const m of text.matchAll(MONEY)) {
     const idx = m.index ?? 0;
@@ -432,13 +495,38 @@ function pricesNear(text: string, keyword: RegExp, exclude: RegExp, window = 50)
     );
     const after = text.slice(idx + m[0].length, idx + m[0].length + 25);
     const end = after.search(/\n|•|;|[.!?](?:\s|$)/);
-    const ctx = before.slice(Math.max(0, cut)) + m[0] + (end >= 0 ? after.slice(0, end) : after);
-    if (!keyword.test(ctx) || exclude.test(ctx)) continue;
+    const clauseBefore = before.slice(Math.max(0, cut));
+    const clauseAfter = end >= 0 ? after.slice(0, end) : after;
+    const ctx = clauseBefore + m[0] + clauseAfter;
+    if (!keyword.test(ctx)) continue;
+    // The words that qualify THIS amount: back to the previous dollar figure,
+    // forward to the next one. "Booth fee $175 plus $25 jury fee" keeps $175 and
+    // drops $25; checking the whole clause dropped neither or both.
+    const prevAmount = clauseBefore.lastIndexOf("$");
+    const ownBefore = clauseBefore
+      .slice(prevAmount >= 0 ? clauseBefore.indexOf(" ", prevAmount) + 1 : 0)
+      .slice(-25);
+    const nextAmount = clauseAfter.indexOf("$");
+    const upToNext = nextAmount >= 0 ? clauseAfter.slice(0, nextAmount) : clauseAfter;
+    const stop = upToNext.search(/[,(;]/);
+    const ownAfter = (stop >= 0 ? upToNext.slice(0, stop) : upToNext).slice(0, 20);
+    if (exclude.test(ownBefore + " " + ownAfter)) continue;
+    // Tied to the year: no other year in the clause or the line above it, and no "last year".
+    // The line above may be a heading ("2027 booth fees"), but not past the
+    // previous dollar figure, which belongs to another price.
+    const above = text.slice(Math.max(0, idx - 80), idx - clauseBefore.length);
+    const scope = above.slice(above.lastIndexOf("$") + 1) + ctx;
+    const years = [...scope.matchAll(/\b(20\d{2})\b/g)].map((y) => Number(y[1]));
+    if (years.some((y) => y !== year) || PAST_PRICE.test(scope)) continue;
     const cents = Number(m[1].replace(/,/g, "")) * 100 + Number(m[2] ?? 0);
     hits.push({ cents, index: idx });
   }
   return hits;
 }
+
+/** Fees that sit next to a booth price but are not it. */
+const ADD_ON_FEE =
+  /\b(jury|jurying|application|late|deposit|electric(?:ity)?|power|corner|parking|cancell?ation|refund|processing|insurance)\b/i;
 
 function rangeProposal(
   field: "admission" | "booth_fee",
@@ -464,11 +552,12 @@ function rangeProposal(
 const FREE_ADMISSION =
   /\b(?:free admission|admission(?: is)?\s*(?::|-|–)?\s*free|free (?:and open )?to the public|free entry)\b/i;
 
-function proposeAdmission(text: string): Proposal | FieldHold {
+function proposeAdmission(text: string, year: number): Proposal | FieldHold {
   const hits = pricesNear(
     text,
     /\b(admission|tickets?|entry|entrance|adults?|general|seniors?|students?|military|children|kids|youth)\b/i,
-    /\b(booth|vendor|exhibitor|space|parking|application|jury|deposit|table|shirt|t-shirt|add to cart|merch|bundle|vip|valued?|prize|raffle|gift|off|coupon|discount|special)\b/i
+    /\b(booth|vendor|exhibitor|space|parking|application|jury|deposit|table|shirt|t-shirt|add to cart|merch|bundle|vip|valued?|prize|raffle|gift|off|coupon|discount|special)\b/i,
+    year
   );
   const free = text.match(FREE_ADMISSION);
   if (free && hits.length === 0) {
@@ -482,14 +571,21 @@ function proposeAdmission(text: string): Proposal | FieldHold {
   return rangeProposal("admission", text, hits, 100);
 }
 
-function proposeBoothFee(text: string): Proposal | FieldHold {
+function proposeBoothFee(text: string, year: number): Proposal | FieldHold {
   const hits = pricesNear(
     text,
     /\b(booth (?:fees?|space|spaces|rental|prices?|costs?|rates?)|booths? (?:are|is|start)|vendor fees?|exhibitor fees?|space fees?|table fees?|exhibit space|\d{1,2}\s?['′]?\s?x\s?\d{1,2}['′]?)(?![a-z])/i,
-    /\b(admission|tickets?|parking|adults?|seniors?|children|kids|valued?|prize|giveaway|gift|win|raffle|photo booth)\b/i
+    new RegExp(
+      `\\b(admission|tickets?|parking|adults?|seniors?|children|kids|valued?|prize|giveaway|gift|win|raffle|photo booth)\\b|${ADD_ON_FEE.source}`,
+      "i"
+    ),
+    year
   );
   return rangeProposal("booth_fee", text, hits, 1000);
 }
+
+const CHANGE_LANGUAGE =
+  /\b(formerly|previously (?:known|called)|now (?:called|known as)|new (?:name|location|venue|home|dates?)|(?:has |have |is |will be )?mov(?:ed|es|ing) to|relocat(?:ed|es|ing)|renamed)\b/i;
 
 // ── the verdict ──────────────────────────────────────────────────────────────
 
@@ -514,6 +610,18 @@ export function checkOrganizerPage(html: string, listing: ListingFacts): PageChe
   }
   if (!pageNamesTown(text, listing.city) && !pageNamesVenue(text, listing.venue ?? null)) {
     res.hold = { reason: "identity_town", detail: listing.city ?? "(no town)" };
+    return res;
+  }
+
+  // A name change, a move or new dates on the page is the ticket's "queue for
+  // John" class: never confirm or fill through it, even when our dates match
+  // (the Fall Sampler's rename and move to Greenfield is the specimen).
+  const change = text.match(CHANGE_LANGUAGE);
+  if (change) {
+    res.hold = {
+      reason: "change_language",
+      detail: quoteAround(text, change.index ?? 0, change[0].length, 30),
+    };
     return res;
   }
 
@@ -583,6 +691,19 @@ export function checkOrganizerPage(html: string, listing: ListingFacts): PageChe
     return res;
   }
 
+  // Other dates in our year further out: the page covers more than one event
+  // (a spring and a fall show). Dates may still confirm, but hours and prices
+  // could belong to the other one, so they are not read from this page.
+  // Only an EVENT-shaped date counts: a multi-day range, or a date with its
+  // weekday ("Saturday, October 9"). "Apply by March 1" is a deadline.
+  const eventShaped = (r: RangeMention) =>
+    r.startDay !== r.endDay ||
+    r.month !== r.endMonth ||
+    new RegExp(`\\b${WEEKDAY_RE}\\b\\.?,?\\s*$`, "i").test(
+      text.slice(Math.max(0, r.index - 14), r.index)
+    );
+  const multiEvent = ranges.some((r) => !isOurs(r) && !inside(r) && eventShaped(r));
+
   res.datesAgree = true;
   const dateQuote = ours[0]
     ? quoteAround(text, ours[0].index, ours[0].text.length, 40)
@@ -594,9 +715,20 @@ export function checkOrganizerPage(html: string, listing: ListingFacts): PageChe
     res.proposals.push({ field: "lifecycle", value: "SCHEDULED", quote: dateQuote });
   }
 
-  // Blank fields only — never overwrite.
-  const days = eventDays(start, end);
-  if (listing.dayRows === 0 || listing.dayRowsWithoutHours > 0) {
+  if (multiEvent) {
+    if (listing.dayRows === 0 || listing.dayRowsWithoutHours > 0)
+      res.fieldHolds.push({ field: "event_days", reason: "multi_event_page" });
+    if (listing.ticketPriceMinCents == null)
+      res.fieldHolds.push({ field: "admission", reason: "multi_event_page" });
+    if (listing.vendorFeeMinCents == null)
+      res.fieldHolds.push({ field: "booth_fee", reason: "multi_event_page" });
+    return res;
+  }
+
+  // Blank fields only — never overwrite. Hours only for days that have none.
+  const filled = new Set(listing.daysWithHours ?? []);
+  const days = eventDays(start, end).filter((d) => !filled.has(ymd(d)));
+  if (days.length > 0 && (listing.dayRows === 0 || listing.dayRowsWithoutHours > 0)) {
     const h = proposeHours(text, days);
     if ("hold" in h) res.fieldHolds.push({ field: "event_days", reason: h.hold });
     else
@@ -607,12 +739,12 @@ export function checkOrganizerPage(html: string, listing: ListingFacts): PageChe
       });
   }
   if (listing.ticketPriceMinCents == null) {
-    const a = proposeAdmission(text);
+    const a = proposeAdmission(text, start.year);
     if ("quote" in a) res.proposals.push(a);
     else res.fieldHolds.push(a);
   }
   if (listing.vendorFeeMinCents == null) {
-    const b = proposeBoothFee(text);
+    const b = proposeBoothFee(text, start.year);
     if ("quote" in b) res.proposals.push(b);
     else res.fieldHolds.push(b);
   }
