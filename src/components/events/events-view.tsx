@@ -1337,8 +1337,11 @@ export function EventsView({
   // OPE-1915 — with a radius or "nearest", ask the server for this page of the
   // WHOLE filtered list (POST body, never the URL). Until it answers, or if it
   // fails, the old one-page behaviour below stays in place.
+  // includePast keeps the one-page filter: the server search covers upcoming
+  // events only (it answers 422), and that is not a failure to report.
   const wantsDistance =
     serverDistance &&
+    currentSearchParams.get("includePast") !== "true" &&
     viewMode !== "calendar" &&
     !!activeCoords &&
     (!!maxRadius || currentSort === "nearest");
