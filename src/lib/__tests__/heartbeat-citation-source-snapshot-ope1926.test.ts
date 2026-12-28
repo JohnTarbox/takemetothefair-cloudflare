@@ -22,7 +22,7 @@ const SCHEMA_SQL = `
   );
   CREATE TABLE events (id TEXT PRIMARY KEY, created_at INTEGER);
   CREATE TABLE event_data_citations (
-    id TEXT PRIMARY KEY, event_id TEXT NOT NULL, source_content_hash TEXT, created_at INTEGER
+    id TEXT PRIMARY KEY, event_id TEXT NOT NULL, source_url TEXT, source_content_hash TEXT, created_at INTEGER
   );
 `;
 const NAME = "citation-source-snapshot";
@@ -51,12 +51,13 @@ const created = (
     .run(emailId, T(at), eventId, method);
   raw.prepare(`INSERT INTO events (id, created_at) VALUES (?, ?)`).run(eventId, T(at) + secs);
 };
-const cite = (eventId: string, hash: string | null, at: string) =>
+const cite = (eventId: string, url: string, hash: string | null, at: string) =>
   raw
     .prepare(
-      `INSERT INTO event_data_citations (id, event_id, source_content_hash, created_at) VALUES (?, ?, ?, ?)`
+      `INSERT INTO event_data_citations (id, event_id, source_url, source_content_hash, created_at) VALUES (?, ?, ?, ?, ?)`
     )
-    .run(`c${++seq}`, eventId, hash, T(at));
+    .run(`c${++seq}`, eventId, url, hash, T(at));
+const PAGE = "https://example.org/fair";
 const count = (t: string) => (raw.prepare(`SELECT COUNT(*) n FROM ${t}`).get() as { n: number }).n;
 
 async function verdict(now: Date) {
@@ -86,15 +87,16 @@ describe("OPE-1926 citation-source-snapshot probe, armed as owed work", () => {
 
   it("the 2026-12-01 → 12-28 stretch is GREEN: the only creation was free-text", async () => {
     created("e-1201", "ev-1201", "2026-12-01T01:20:03Z", "ai");
-    cite("ev-1201", "abc", "2026-12-01T01:20:36Z");
+    cite("ev-1201", PAGE, "abc", "2026-12-01T01:20:36Z");
+    cite("ev-1201", "email://kathy@example.net", null, "2026-12-01T01:20:45Z");
     created("e-1223", "ev-1223", "2026-12-23T03:19:43Z", "free-text");
-    expect(count("event_data_citations")).toBe(1);
+    expect(count("event_data_citations")).toBe(2);
     expect(await verdict(new Date("2026-12-28T00:00:00Z"))).toBeNull();
   });
 
-  it("DRIVEN TO FAILURE: a fetched-page creation with no hashed citation goes red after 6h", async () => {
+  it("DRIVEN TO FAILURE: a web-page citation with no hashed citation goes red after 6h", async () => {
     created("e1", "ev-1", "2026-12-28T00:00:00Z", "ai");
-    cite("ev-1", null, "2026-12-28T00:00:31Z"); // a citation, but no snapshot
+    cite("ev-1", PAGE, null, "2026-12-28T00:00:31Z");
     expect(await verdict(new Date("2026-12-28T05:00:00Z"))).toBeNull(); // in grace
     const red = await verdict(new Date("2026-12-28T07:00:00Z"));
     expect(red).not.toBeNull();
@@ -102,30 +104,45 @@ describe("OPE-1926 citation-source-snapshot probe, armed as owed work", () => {
     expect(red!.firstDetectedAt).toBe("2026-12-28T00:00:30.000Z");
   });
 
-  it("json-ld is owed too; free-text and an unknown method are not", async () => {
+  it("a poster- or body-only creation labelled `ai` owes nothing (cited email://, review of #2037)", async () => {
+    created("e-poster", "ev-poster", "2026-12-27T00:00:00Z", "ai");
+    cite("ev-poster", "email://x@example.org/attachment/image.png", null, "2026-12-27T00:00:31Z");
+    created("e-none", "ev-none", "2026-12-27T00:00:00Z", "ai");
+    expect(await verdict(new Date("2026-12-27T12:00:00Z"))).toBeNull();
+  });
+
+  it("free-text and photo creations citing an unfetched URL owe nothing (prod 2026-09-23, 10-24, 11-06)", async () => {
     created("e-free", "ev-free", "2026-12-27T00:00:00Z", "free-text");
-    created("e-null", "ev-null", "2026-12-27T00:00:00Z", null);
+    cite("ev-free", PAGE, null, "2026-12-27T00:00:31Z");
+    created("e-photo", "ev-photo", "2026-12-27T00:00:00Z", null);
+    cite("ev-photo", PAGE, null, "2026-12-27T00:00:31Z");
     expect(await verdict(new Date("2026-12-27T12:00:00Z"))).toBeNull();
     created("e-jsonld", "ev-jsonld", "2026-12-27T00:00:00Z", "json-ld");
+    cite("ev-jsonld", PAGE, null, "2026-12-27T00:00:31Z");
     expect(await verdict(new Date("2026-12-27T12:00:00Z"))).not.toBeNull();
   });
 
   it("a match to an OLDER event owes nothing (the email did not create it)", async () => {
     // Event two days older than the email: inside the 30-day lookback.
     created("e-match", "ev-old", "2026-12-27T00:00:00Z", "ai", -2 * 24 * 3600);
+    cite("ev-old", PAGE, null, "2026-12-25T00:00:31Z");
     expect(await verdict(new Date("2026-12-27T12:00:00Z"))).toBeNull();
   });
 
   it("an email later pointed at a NEWER event (held photo, correction) is not a creation", async () => {
     created("e-photo", "ev-later", "2026-12-01T00:00:00Z", "ai", 19 * 24 * 3600);
+    cite("ev-later", PAGE, null, "2026-12-20T00:00:31Z");
     expect(await verdict(new Date("2026-12-21T00:00:00Z"))).toBeNull();
   });
 
   it("anchors on the OLDEST owed creation; a later snapshot does not settle it", async () => {
-    created("e1", "ev-1", "2026-12-20T00:00:00Z", "ai");
-    created("e2", "ev-2", "2026-12-25T00:00:00Z", "ai");
+    // Inserted newest-first, so only the ORDER BY can put e1 first.
     created("e3", "ev-3", "2026-12-26T00:00:00Z", "ai");
-    cite("ev-3", "def", "2026-12-26T00:00:31Z");
+    cite("ev-3", PAGE, "def", "2026-12-26T00:00:31Z");
+    created("e2", "ev-2", "2026-12-25T00:00:00Z", "ai");
+    cite("ev-2", PAGE, null, "2026-12-25T00:00:31Z");
+    created("e1", "ev-1", "2026-12-20T00:00:00Z", "ai");
+    cite("ev-1", PAGE, null, "2026-12-20T00:00:31Z");
     const red = await verdict(new Date(Date.parse("2026-12-26T00:00:00Z") + 12 * H));
     expect(red).not.toBeNull();
     expect(red!.firstDetectedAt).toBe("2026-12-20T00:00:30.000Z");
@@ -133,6 +150,7 @@ describe("OPE-1926 citation-source-snapshot probe, armed as owed work", () => {
 
   it("ignores creations older than the 30-day lookback", async () => {
     created("e-old", "ev-old", "2026-09-01T00:00:00Z", "ai");
+    cite("ev-old", PAGE, null, "2026-09-01T00:00:31Z");
     expect(await verdict(new Date("2026-12-28T00:00:00Z"))).toBeNull();
   });
 });

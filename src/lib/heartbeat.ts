@@ -132,10 +132,10 @@ export function demandConditionalEvidence(
   return demand;
 }
 
+/** OPE-1926 — extraction methods that read a fetched page (prod: `ai`, `json-ld`). */
+export const SNAPSHOT_EXTRACTION_METHODS = ["ai", "json-ld"] as const;
 /** OPE-1926 — how far back the citation-source-snapshot probe looks for an owed snapshot. */
 export const CITATION_SNAPSHOT_LOOKBACK_DAYS = 30;
-/** OPE-1926 — extraction methods that read a fetched page, so the citation writer owes a snapshot. */
-export const SNAPSHOT_EXTRACTION_METHODS = ["ai", "json-ld"] as const;
 /** OPE-1926 — an event created this soon after an email arrived was created BY that email's pipeline. */
 export const SNAPSHOT_CREATED_WITHIN_SECONDS = 6 * 3600;
 
@@ -874,11 +874,18 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     //
     // Owed = an email whose resulting event was created within 6h after the
     // email arrived (so its pipeline created it, not a later held-photo or
-    // correction repoint), extracted by a fetched-page method, with no hashed citation on
-    // that event. The snapshot lands with the creation, so 6h is pure grace.
-    // `thin` (deterministic salvage) is left out until a real one shows it
-    // writes a snapshot; none has been created yet. Bounded to 30 days, the
-    // same as inbound-email-event-links.
+    // correction repoint), extracted by a fetched-page method (`ai`/`json-ld`),
+    // which carries a citation to a WEB page (source_url http…) but no hashed
+    // citation at all. BOTH conditions: free-text and photo emails can cite a
+    // URL they never fetched (3 such rows on prod since 09-19), and the
+    // multi-source pipeline labels poster/body-only creations `ai`. That is the writer's own condition:
+    // it snapshots url-sources only, so a poster- or body-only creation (cited
+    // `email://…`) owes nothing, even though the multi-source pipeline labels
+    // it `ai` (review of #2037). The snapshot lands with the creation, so 6h is
+    // pure grace. Blind spots, stated: a path that writes no citations at all
+    // (the single-URL submit outside the fan-out) is not seen; an empty page
+    // text or a timed-out best-effort citation step DOES read as owed, which
+    // is the alarm wanted. Bounded to 30 days, as inbound-email-event-links.
     name: "citation-source-snapshot",
     ownerOpe: "OPE-838",
     label: "Citation source snapshot (title/excerpt/hash from the fetch)",
@@ -896,6 +903,7 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
             sql`${events.createdAt} <= ${inboundEmails.receivedAt} + ${SNAPSHOT_CREATED_WITHIN_SECONDS}`,
             gte(events.createdAt, since),
             inArray(inboundEmails.extractionMethod, [...SNAPSHOT_EXTRACTION_METHODS]),
+            sql`EXISTS (SELECT 1 FROM ${eventDataCitations} WHERE ${eventDataCitations.eventId} = ${events.id} AND ${eventDataCitations.sourceUrl} LIKE 'http%')`,
             sql`NOT EXISTS (SELECT 1 FROM ${eventDataCitations} WHERE ${eventDataCitations.eventId} = ${events.id} AND ${eventDataCitations.sourceContentHash} IS NOT NULL)`
           )
         )
