@@ -332,8 +332,10 @@ export async function runHostSilenceWatch(
       const due =
         prevRefused.state !== "stuck" ||
         prevRefused.at === null ||
-        // One minute of slack: both times are floored to the minute.
-        (nowMin - prevRefused.at) * 60_000 >= REFUSED_REPEAT_MS - 60_000;
+        // One minute of slack: both times are floored to the minute. Measured to the
+        // same point as `stuck`: a settling fire 4h on may be the one that was fixed,
+        // so the reminder waits an hour rather than land on its good run (OPE-1936).
+        (toMin(knownRefusedUntil) - prevRefused.at) * 60_000 >= REFUSED_REPEAT_MS - 60_000;
       // Until a mail is enqueued, carry the previous state forward (retry next hour).
       next.set(refusedKey, prev.get(refusedKey) ?? "ok");
       if (due) {
