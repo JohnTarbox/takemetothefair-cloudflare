@@ -19,8 +19,11 @@
  *   (b) a lane's first `refused` since its last `run` is over 2 h old → stuck,
  *       with the reason; repeated every 4 h while stuck; "cleared" on the next run;
  *   (c) a lane has had no `run` for 7 h (the pre-check forces a real run at
- *       least every 6 h, so a healthy lane never gets there). Not mailed while
- *       (b) already covers the same lane.
+ *       least every 6 h, so a healthy lane never gets there). ONE alert covers all
+ *       lanes (John, 2026-12-28): a usage limit stops all five together, at
+ *       different hours. One mail opens it, an update goes out at most every 4 h
+ *       when another lane joins, and one mail closes it once every named lane has
+ *       completed a run. A lane that (b) already covers doesn't join.
  *
  * Specimen for (b)/(c): 2026-12-20 19:18 → 12-21 11:10 ET, every Organize run was
  * refused (33 × rc=3, dirty worktree) and nobody heard — cron kept firing, so (a)
@@ -69,6 +72,9 @@ export const REFUSED_STUCK_MS = 2 * 60 * 60 * 1000;
 export const REFUSED_REPEAT_MS = 4 * 60 * 60 * 1000;
 /** (c) no real run for this long (pre-check HEARTBEAT = 6h, so 7h is never healthy). */
 export const NO_RUN_THRESHOLD_MS = 7 * 60 * 60 * 1000;
+
+/** (c) while the alert is open, name newly stopped lanes at most this often. */
+export const NO_RUN_UPDATE_MS = 4 * 60 * 60 * 1000;
 
 export const NOTE_MAX = 300;
 
@@ -138,7 +144,7 @@ export interface LaneVerdict {
   refusedReason: string | null;
   /** (b) ok | stuck */
   refused: "ok" | "stuck";
-  /** (c) ok | stale | dormant (fires seen, no run yet, under 7h) */
+  /** (c) ok | stale (no run for 7h, or named in the open alert) | dormant (nothing posted yet) */
   noRun: "ok" | "stale" | "dormant";
 }
 
@@ -156,7 +162,34 @@ interface Mail {
   body: string[];
   /** Note entries to write if (and only if) the mail is enqueued. */
   onSent: Array<[string, string]>;
+  /** Note entries to drop if (and only if) the mail is enqueued. */
+  onSentDelete?: string[];
 }
+
+/** The open (c) alert: `open@<minute of its last mail>`. */
+const NO_RUN_ALERT_KEY = "norun-alert";
+
+interface StoppedLane {
+  lane: string;
+  runAt: Date | null;
+  fireAt: Date | null;
+  /** Epoch ms the 7h clock started from. */
+  clockStart: number | null;
+}
+
+const noRunHours = (l: StoppedLane, now: Date) =>
+  Math.floor((now.getTime() - (l.runAt?.getTime() ?? l.clockStart ?? now.getTime())) / 3_600_000);
+
+function noRunSubject(stopped: StoppedLane[], now: Date, update: boolean): string {
+  if (stopped.length === 1) {
+    return `🚨 ${stopped[0].lane}: no completed queue run for ${noRunHours(stopped[0], now)} h`;
+  }
+  const names = stopped.map((l) => l.lane.replace(/^developer-/, "")).join(", ");
+  return `🚨 ${update ? "Now " : ""}${stopped.length} lanes with no completed queue run: ${names}`;
+}
+
+const noRunLine = (l: StoppedLane) =>
+  `${l.lane}: last completed run ${l.runAt?.toISOString() ?? "none recorded"}, last cron fire ${l.fireAt?.toISOString() ?? "none"}.`;
 
 export async function runHostSilenceWatch(
   env: HostWatchEnv,
@@ -190,13 +223,10 @@ export async function runHostSilenceWatch(
   const newestFire = fires.length ? new Date(Math.max(...fires.map((d) => d.getTime()))) : null;
   const host = decideHostState(newestFire, now, options.thresholdMs);
   next.set("host", host.state);
-  const hostMail = transitionToMail(prev.get("host"), host.state);
-  // When the machine comes back, (c) restarts every lane's clock from this minute:
-  // an outage is (a)'s alarm, not five separate "no run" alarms (review, PR #1982).
-  const prevHostUp = splitAt(prev.get("hostup")).at;
-  const hostUpMin = prev.get("host") === "silent" && host.state === "ok" ? nowMin : prevHostUp;
-  if (hostUpMin !== null) next.set("hostup", `up@${hostUpMin}`);
-  const hostUpAt = hostUpMin !== null ? new Date(hostUpMin * 60_000) : null;
+  // Before OPE-1889 the note had one key, the MMATF lane's own code.
+  const prevHost = prev.get("host") ?? prev.get("developer-claude-code");
+  const hostMail = transitionToMail(prevHost, host.state);
+  const hostCameBack = prevHost === "silent" && host.state === "ok";
   const machineDown = host.state === "silent";
   if (hostMail) {
     const subject =
@@ -219,8 +249,14 @@ export async function runHostSilenceWatch(
     });
   }
 
-  // ── (b) + (c) per lane ───────────────────────────────────────────────────────
+  // ── (b) per lane, and what (c) needs to know about each lane ──────────────────
   const lanes: LaneVerdict[] = [];
+  /** Named in the open (c) alert and no run since. */
+  const stillStopped: StoppedLane[] = [];
+  /** Over 7h without a run and not yet named. */
+  const newlyStopped: StoppedLane[] = [];
+  /** Every lane the open alert has named, recovered or not. */
+  const named: string[] = [];
   for (const lane of HOST_WATCHED_LANES) {
     const fireAt = byCode.get(hostCode(lane))?.lastSeenAt ?? null;
     const runAt = byCode.get(hostRunCode(lane))?.lastSeenAt ?? null;
@@ -241,7 +277,6 @@ export async function runHostSilenceWatch(
     const prevRefused = splitAt(prev.get(refusedKey));
     const stuck =
       refusedAt !== null && latestRefused && now.getTime() - refusedAt.getTime() > REFUSED_STUCK_MS;
-    let refusedMailed = false;
     if (machineDown) {
       // (a) speaks for every lane while the machine is down; hold (b) as it was.
       next.set(refusedKey, prev.get(refusedKey) ?? "ok");
@@ -267,7 +302,6 @@ export async function runHostSilenceWatch(
           ],
           onSent: [[refusedKey, `stuck@${nowMin}`]],
         });
-        refusedMailed = true;
       }
     } else if (prevRefused.state === "stuck" && refusedAt === null) {
       // Was stuck; the refusal streak is gone (a run, or a fire that was not
@@ -290,65 +324,37 @@ export async function runHostSilenceWatch(
       next.set(refusedKey, prevRefused.state === "stuck" ? prev.get(refusedKey)! : "ok");
     }
 
-    // (c) no real run for 7h — a plain state machine over ok | stale | dormant[@since].
-    const noRunKey = `norun:${lane}`;
-    const prevNoRun = splitAt(prev.get(noRunKey));
-    let noRun: LaneVerdict["noRun"];
-    let cur: string; // the state this hour, before any mail decision
-    let anchor: Date | null = runAt;
-    if (runAt) {
-      if (hostUpAt && hostUpAt > runAt) anchor = hostUpAt;
-      noRun = now.getTime() - anchor!.getTime() > NO_RUN_THRESHOLD_MS ? "stale" : "ok";
-      cur = noRun;
-    } else if (!fireAt) {
-      noRun = "dormant"; // nothing posted at all yet: deploy day must not page
-      cur = "dormant";
+    // (c) The 7h clock starts at the last run, or at `clock:<lane>` if that is later:
+    // when the machine came back, when a (b) alarm cleared, or, for a lane that has
+    // never posted a run, the first hour the watch saw it fire. Those give the lane
+    // time to finish a run before (c) speaks. They never count as a recovery.
+    const clockKey = `clock:${lane}`;
+    const refusalOpen = stuck || prevRefused.state === "stuck";
+    const refusalCleared = refusalOpen && !stuck && refusedAt === null;
+    let clockMin = splitAt(prev.get(clockKey)).at;
+    if (!machineDown && (hostCameBack || refusalCleared)) clockMin = nowMin;
+    if (!runAt && fireAt && clockMin === null) clockMin = nowMin;
+    if (clockMin !== null && (!runAt || clockMin > toMin(runAt))) {
+      next.set(clockKey, `from@${clockMin}`);
     } else {
-      // Fires but no run ever recorded: start the 7h clock the first hour we see
-      // that, so a lane that never completes a run cannot stay dormant forever.
-      let since = prevNoRun.state === "dormant" && prevNoRun.at !== null ? prevNoRun.at : nowMin;
-      if (hostUpMin !== null && hostUpMin > since) since = hostUpMin;
-      anchor = new Date(since * 60_000);
-      noRun = now.getTime() - anchor.getTime() > NO_RUN_THRESHOLD_MS ? "stale" : "dormant";
-      cur = noRun === "stale" ? "stale" : `dormant@${since}`;
+      clockMin = null;
     }
-    const refusedClearing = mails.some((m) => m.lane === lane && m.kind === "refused-cleared");
-    if (machineDown) {
-      // (a) speaks for every lane; never "stale" on the way in, so no cleared mail later.
-      next.set(noRunKey, prev.get(noRunKey) ?? (cur === "stale" ? "ok" : cur));
-    } else if (cur === "stale" && prevNoRun.state !== "stale") {
-      if (stuck) {
-        next.set(noRunKey, "stale"); // (b) already speaks for this lane
-      } else {
-        next.set(noRunKey, prev.get(noRunKey) ?? "ok"); // until the mail is enqueued
-        const hours = anchor ? Math.round((now.getTime() - anchor.getTime()) / 3_600_000) : null;
-        mails.push({
-          lane,
-          kind: "norun",
-          subject: `🚨 ${lane}: no completed queue run for ${hours ?? "7+"} h`,
-          body: [
-            `${lane} has not finished a queue run since ${runAt?.toISOString() ?? "this watch began tracking it"}. Cron is firing (last fire ${fireAt?.toISOString() ?? "none"}) and no refusal was reported, so runs are starting and not finishing, or exiting with an error.`,
-            "The pre-check forces a real run at least every 6 hours, so a healthy lane never reaches 7. Check ~/logs/queue-<agent>.log on Battleship. You'll get one mail when a run completes. (OPE-1889)",
-          ],
-          onSent: [[noRunKey, "stale"]],
-        });
-      }
-    } else if (cur === "ok" && prevNoRun.state === "stale") {
-      if (refusedClearing || refusedMailed) {
-        next.set(noRunKey, "ok"); // one "cleared" mail per recovery is enough
-      } else {
-        next.set(noRunKey, "stale"); // until the mail is enqueued
-        mails.push({
-          lane,
-          kind: "norun-cleared",
-          subject: `✅ ${lane} completed a queue run again`,
-          body: [`${lane} finished a queue run at ${runAt?.toISOString()}. (OPE-1889)`],
-          onSent: [[noRunKey, "ok"]],
-        });
-      }
-    } else {
-      next.set(noRunKey, cur);
+    const clockStart = clockMin !== null ? clockMin * 60_000 : (runAt?.getTime() ?? null);
+    const overdue = clockStart !== null && now.getTime() - clockStart > NO_RUN_THRESHOLD_MS;
+
+    // Named in the open alert: only a run recorded since then takes the lane out of it.
+    const namedKey = `norun:${lane}`;
+    const namedAt = splitAt(prev.get(namedKey)).at;
+    const stopped = namedAt !== null && !(runAt && toMin(runAt) >= namedAt);
+    if (namedAt !== null) {
+      next.set(namedKey, prev.get(namedKey)!);
+      named.push(lane);
     }
+    const info: StoppedLane = { lane, runAt, fireAt, clockStart };
+    if (stopped) stillStopped.push(info);
+    else if (overdue && !refusalOpen) newlyStopped.push(info);
+    const noRun: LaneVerdict["noRun"] =
+      stopped || overdue ? "stale" : clockStart === null ? "dormant" : "ok";
 
     lanes.push({
       lane,
@@ -361,6 +367,49 @@ export async function runHostSilenceWatch(
     });
   }
 
+  // ── (c) one alert for every lane ─────────────────────────────────────────────
+  // While the machine is down (a) speaks for every lane, so the alert is held as it was.
+  const prevAlert = prev.get(NO_RUN_ALERT_KEY);
+  const lastAlertMin = splitAt(prevAlert).at;
+  if (prevAlert) next.set(NO_RUN_ALERT_KEY, prevAlert);
+  if (!machineDown) {
+    if (newlyStopped.length > 0) {
+      const update = lastAlertMin !== null;
+      // One minute of slack: both times are floored to the minute.
+      if (!update || (nowMin - lastAlertMin) * 60_000 >= NO_RUN_UPDATE_MS - 60_000) {
+        const all = [...stillStopped, ...newlyStopped];
+        mails.push({
+          lane: "lanes",
+          kind: update ? "norun-update" : "norun",
+          subject: noRunSubject(all, now, update),
+          body: [
+            ...all.map((l) => noRunLine(l)),
+            all.length > 1
+              ? "Cron is firing, but these lanes' runs are not finishing. More than one lane usually means a shared cause, such as the weekly usage limit."
+              : "Cron is firing, but this lane's runs are not finishing, or are exiting with an error.",
+            "The pre-check forces a real run at least every 6 hours, so a healthy lane never reaches 7. Check ~/logs/queue-<agent>.log on Battleship. You'll get an update at most every 4 hours if another lane stops, and one mail when every lane named has completed a run. (OPE-1889)",
+          ],
+          onSent: [
+            [NO_RUN_ALERT_KEY, `open@${nowMin}`],
+            ...newlyStopped.map((l): [string, string] => [`norun:${l.lane}`, `alert@${nowMin}`]),
+          ],
+        });
+      }
+    } else if (prevAlert && stillStopped.length === 0) {
+      mails.push({
+        lane: "lanes",
+        kind: "norun-cleared",
+        subject:
+          named.length === 1
+            ? `✅ ${named[0]} completed a queue run again`
+            : `✅ All ${named.length} stopped lanes have completed a queue run again`,
+        body: [`Completed a run since the alert: ${named.join(", ")}. (OPE-1889)`],
+        onSent: [],
+        onSentDelete: [NO_RUN_ALERT_KEY, ...named.map((l) => `norun:${l}`)],
+      });
+    }
+  }
+
   // ── send; a mail that fails to enqueue leaves its state unchanged (retry) ────
   const mailed: HostWatchResult["mailed"] = [];
   for (const m of mails) {
@@ -370,7 +419,7 @@ export async function runHostSilenceWatch(
         source: "mcp:schedule:host-silence-watch",
         message: `[host-silence] would mail (${m.subject}) but ALERT_EMAIL_TECHNICAL/EMAIL_JOBS not configured`,
       });
-      if (m.lane === "host") next.set("host", prev.get("host") ?? "dormant");
+      if (m.lane === "host") next.set("host", prevHost ?? "dormant");
       continue;
     }
     try {
@@ -382,6 +431,7 @@ export async function runHostSilenceWatch(
         source: "host-silence-watch",
       });
       for (const [k, v] of m.onSent) next.set(k, v);
+      for (const k of m.onSentDelete ?? []) next.delete(k);
       mailed.push({ lane: m.lane, kind: m.kind, subject: m.subject });
     } catch (error) {
       await logError(env.DB, {
@@ -389,7 +439,7 @@ export async function runHostSilenceWatch(
         message: "[host-silence] alert enqueue failed",
         error,
       });
-      if (m.lane === "host") next.set("host", prev.get("host") ?? "dormant"); // retry next hour
+      if (m.lane === "host") next.set("host", prevHost ?? "dormant"); // retry next hour
     }
   }
 

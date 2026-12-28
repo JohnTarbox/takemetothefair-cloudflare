@@ -256,7 +256,7 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     expect(sent).toHaveLength(0);
     await watch(hrs(7) + 30);
     expect(sent).toHaveLength(1);
-    expect(sent[0].subject).toContain("developer-w1fca: no completed queue run for 8 h");
+    expect(sent[0].subject).toContain("developer-w1fca: no completed queue run for 7 h");
     await watch(hrs(8));
     expect(sent).toHaveLength(1);
     await post("developer-w1fca", "run", hrs(8) + 5);
@@ -274,6 +274,140 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     const aprs = sent.filter((m) => m.subject.includes("developer-aprs"));
     expect(aprs).toHaveLength(1);
     expect(aprs[0].subject).toContain("no completed queue run");
+  });
+
+  const others = (...out: string[]) => HOST_WATCHED_LANES.filter((l) => !out.includes(l));
+  const noRunMails = () => sent.filter((m) => /completed (a )?queue run/.test(m.subject));
+
+  it("(c) a shared cause that stops all five lanes at different hours sends one mail, one update, one clear", async () => {
+    // Last runs are spread over 5h, then every run fails (rc=1) while cron keeps firing.
+    for (const [i, l] of HOST_WATCHED_LANES.entries()) await post(l, "run", hrs(i));
+    for (let h = 5; h <= 20; h++) {
+      for (const l of HOST_WATCHED_LANES) await post(l, "fire", hrs(h) - 5, "cron fire");
+      await watch(hrs(h) + 1);
+    }
+    expect(noRunMails()).toHaveLength(2);
+    expect(sent[0].subject).toContain("developer-claude-code: no completed queue run for 7 h");
+    // 4h later: the four lanes that joined since, in one mail that names all five.
+    expect(sent[1].subject).toContain("Now 5 lanes with no completed queue run");
+    for (const l of HOST_WATCHED_LANES) expect(sent[1].text).toContain(l);
+    expect(sent[1].text).toContain("usage limit");
+
+    // The limit resets. Four lanes finish a run: still one stopped, so no "cleared" yet.
+    for (const l of others("developer-aprs")) await post(l, "run", hrs(20) + 30);
+    await watch(hrs(21));
+    expect(sent).toHaveLength(2);
+    await post("developer-aprs", "run", hrs(21) + 30);
+    await watch(hrs(22));
+    expect(sent).toHaveLength(3);
+    expect(sent[2].subject).toBe("✅ All 5 stopped lanes have completed a queue run again");
+    // Closed: the next stop is a new alert, not an update.
+    expect(await stampNote()).not.toMatch(/norun/);
+  });
+
+  it("(c) an outage while a lane is already stopped never reads as that lane recovering", async () => {
+    await allHealthy(0);
+    const stopped = "developer-w1fca";
+    const tick = async (h: number) => {
+      for (const l of others(stopped)) await post(l, "run", hrs(h) - 5);
+      await post(stopped, "fire", hrs(h) - 5, "cron fire");
+      await watch(hrs(h));
+    };
+    for (let h = 1; h <= 8; h++) await tick(h);
+    expect(sent).toHaveLength(1); // w1fca stopped
+    for (let h = 9; h <= 12; h++) await watch(hrs(h)); // Battleship down
+    for (let h = 13; h <= 15; h++) await tick(h); // back; w1fca still fires without finishing
+    expect(sent.map((m) => m.subject).slice(1)).toEqual([
+      expect.stringContaining("Battleship silent"),
+      expect.stringContaining("Battleship is back"),
+    ]);
+    await post(stopped, "run", hrs(15) + 10);
+    await watch(hrs(16));
+    expect(sent).toHaveLength(4);
+    expect(sent[3].subject).toBe("✅ developer-w1fca completed a queue run again");
+  });
+
+  it("(b)+(c) a refusal streak over 7h that ends in a run sends one cleared mail, not two", async () => {
+    await allHealthy(0);
+    const lane = "developer-organize";
+    for (let h = 1; h <= 10; h++) {
+      for (const l of others(lane)) await post(l, "run", hrs(h) - 5);
+      await post(lane, "fire", hrs(h) - 5, "cron fire");
+      await post(lane, "refused", hrs(h) - 5, "uncommitted changes: a.ts");
+      await watch(hrs(h));
+    }
+    const before = sent.length;
+    expect(sent.every((m) => /refused/.test(m.subject))).toBe(true);
+    // Unblocked: the run starts, one more fire finds the lock held, then the run ends.
+    await post(lane, "fire", hrs(10) + 25, "cron fire");
+    await post(lane, "fire", hrs(10) + 55, "cron fire");
+    for (const l of others(lane)) await post(l, "run", hrs(11) - 5);
+    await watch(hrs(11));
+    await post(lane, "run", hrs(11) + 10);
+    for (const l of others(lane)) await post(l, "run", hrs(12) - 5);
+    await watch(hrs(12));
+    expect(sent.slice(before).map((m) => m.subject)).toEqual([
+      "✅ developer-organize is no longer being refused",
+    ]);
+  });
+
+  it("(b)+(c) a lane that stops being refused but never finishes a run still gets its no-run alarm", async () => {
+    await allHealthy(0);
+    const lane = "developer-organize";
+    for (let h = 1; h <= 20; h++) {
+      for (const l of others(lane)) await post(l, "run", hrs(h) - 5);
+      await post(lane, "fire", hrs(h) - 5, "cron fire");
+      if (h <= 10) await post(lane, "refused", hrs(h) - 5, "uncommitted changes: a.ts");
+      await watch(hrs(h));
+      // The refusal clears at 12h, and the lane then has a fresh 7h to finish a run.
+      if (h === 18) expect(noRunMails()).toHaveLength(0);
+    }
+    expect(noRunMails()).toHaveLength(1);
+    expect(noRunMails()[0].subject).toContain("developer-organize: no completed queue run");
+  });
+
+  it("(c) a failed send neither opens nor closes the alert", async () => {
+    await allHealthy(0);
+    const fires = async (h: number, kind: string) => {
+      for (const l of HOST_WATCHED_LANES)
+        await post(l, l === "developer-aprs" ? kind : "run", hrs(h) - 5);
+    };
+    const good = env.EMAIL_JOBS.send;
+    const bad = async () => {
+      throw new Error("queue down");
+    };
+    for (let h = 1; h <= 7; h++) {
+      await fires(h, "fire");
+      await watch(hrs(h));
+    }
+    env.EMAIL_JOBS.send = bad;
+    await fires(8, "fire");
+    await watch(hrs(8));
+    expect(await stampNote()).not.toContain("norun-alert");
+    env.EMAIL_JOBS.send = good;
+    await fires(9, "fire");
+    await watch(hrs(9));
+    expect(sent).toHaveLength(1);
+    env.EMAIL_JOBS.send = bad;
+    await fires(10, "run");
+    await watch(hrs(10));
+    expect(await stampNote()).toContain("norun-alert");
+    env.EMAIL_JOBS.send = good;
+    await fires(11, "run");
+    await watch(hrs(11));
+    expect(sent).toHaveLength(2);
+    expect(sent[1].subject).toContain("developer-aprs completed a queue run again");
+  });
+
+  it("(a) reads the note the previous version wrote, so a deploy mid-outage still mails the recovery", async () => {
+    await allHealthy(0);
+    await watch(10);
+    await db
+      .update(agentHeartbeats)
+      .set({ note: "developer-claude-code=silent" })
+      .where(eq(agentHeartbeats.agentCode, HOST_WATCH_CODE));
+    await watch(20);
+    expect(sent.map((m) => m.subject)).toEqual([expect.stringContaining("Battleship is back")]);
   });
 
   it("retries a mail whose send failed instead of recording it as sent", async () => {
