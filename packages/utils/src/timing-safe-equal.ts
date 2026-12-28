@@ -2,8 +2,7 @@
  * Constant-time string equality for secret comparison.
  *
  * Used wherever the server verifies an incoming credential against an
- * expected secret — `INTERNAL_API_KEY` (cross-Worker contract) and the
- * `CLAUDE_READONLY_TOKEN` Bearer. A naive `a === b` short-circuits on the
+ * expected secret — e.g. `INTERNAL_API_KEY` (cross-Worker contract). A naive `a === b` short-circuits on the
  * first differing byte, so its runtime leaks how many leading bytes matched;
  * an attacker who can measure response timing could in principle recover a
  * secret byte-by-byte. These secrets are high-entropy env values so the

@@ -103,7 +103,6 @@ interface CloudflareEnv {
   CANARY_STAMP_KEY?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
-  CLAUDE_READONLY_TOKEN?: string;
   INDEXNOW_KEY?: string;
   CLOUDFLARE_BROWSER_RENDERING_TOKEN?: string;
   GA4_PROPERTY_ID?: string;

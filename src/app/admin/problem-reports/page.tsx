@@ -30,7 +30,7 @@ export default async function AdminProblemReportsPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
-  await requireAdmin({ allowReadonlyBearer: false });
+  await requireAdmin();
 
   const resolved = await searchParams;
   const resolvedFilter = resolved.resolved ?? "false";
