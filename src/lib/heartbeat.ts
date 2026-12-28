@@ -132,6 +132,13 @@ export function demandConditionalEvidence(
   return demand;
 }
 
+/** OPE-1926 — how far back the citation-source-snapshot probe looks for an owed snapshot. */
+export const CITATION_SNAPSHOT_LOOKBACK_DAYS = 30;
+/** OPE-1926 — extraction methods that read a fetched page, so the citation writer owes a snapshot. */
+export const SNAPSHOT_EXTRACTION_METHODS = ["ai", "json-ld"] as const;
+/** OPE-1926 — an event created this soon after an email arrived was created BY that email's pipeline. */
+export const SNAPSHOT_CREATED_WITHIN_SECONDS = 6 * 3600;
+
 /** OPE-1626 — the feed-reader probe's own window: a deadline offset, not a cadence. */
 export const FEED_READER_WINDOW_HOURS = 1;
 
@@ -857,18 +864,45 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     // falls back to `enabled_at`, which makes this a genuine FIRST-evidence
     // probe: if no url-sourced submission produces a hashed citation within 21
     // days of shipping, that is the finding.
+    //
+    // OPE-1926 — re-armed as OWED WORK. The 504h "newest hashed row" window
+    // went red 2026-12-01 → 12-28 while the writer was fine: since the first
+    // hashed row (2026-09-19), every email-created event extracted from a
+    // fetched page had one (`ai` 15/15, `json-ld` 1/1). None was created after
+    // 12-01. The 12-23 creation was `free-text`, which fetches no page and so
+    // owes no snapshot (the writer snapshots url-sources only).
+    //
+    // Owed = an email whose resulting event was created within 6h after the
+    // email arrived (so its pipeline created it, not a later held-photo or
+    // correction repoint), extracted by a fetched-page method, with no hashed citation on
+    // that event. The snapshot lands with the creation, so 6h is pure grace.
+    // `thin` (deterministic salvage) is left out until a real one shows it
+    // writes a snapshot; none has been created yet. Bounded to 30 days, the
+    // same as inbound-email-event-links.
     name: "citation-source-snapshot",
     ownerOpe: "OPE-838",
     label: "Citation source snapshot (title/excerpt/hash from the fetch)",
     priority: "P1",
-    expectedWindowHours: 504,
-    lastEvidenceAt: (db) =>
-      maxTs(
-        db,
-        eventDataCitations,
-        eventDataCitations.createdAt,
-        isNotNull(eventDataCitations.sourceContentHash)
-      ),
+    expectedWindowHours: 6,
+    lastEvidenceAt: async (db) => {
+      const since = new Date(Date.now() - CITATION_SNAPSHOT_LOOKBACK_DAYS * 24 * MS_PER_HOUR);
+      const [owed] = await db
+        .select({ t: events.createdAt })
+        .from(inboundEmails)
+        .innerJoin(events, eq(events.id, inboundEmails.resultingEventId))
+        .where(
+          and(
+            sql`${events.createdAt} >= ${inboundEmails.receivedAt}`,
+            sql`${events.createdAt} <= ${inboundEmails.receivedAt} + ${SNAPSHOT_CREATED_WITHIN_SECONDS}`,
+            gte(events.createdAt, since),
+            inArray(inboundEmails.extractionMethod, [...SNAPSHOT_EXTRACTION_METHODS]),
+            sql`NOT EXISTS (SELECT 1 FROM ${eventDataCitations} WHERE ${eventDataCitations.eventId} = ${events.id} AND ${eventDataCitations.sourceContentHash} IS NOT NULL)`
+          )
+        )
+        .orderBy(events.createdAt)
+        .limit(1);
+      return owed ? owed.t : new Date();
+    },
   },
   {
     // OPE-547 — proof the daily OCCURRED sweep is executing.

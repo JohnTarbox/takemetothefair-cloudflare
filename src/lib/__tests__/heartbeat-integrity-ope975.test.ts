@@ -188,7 +188,7 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "spam-event-triple-detector": 504,
       "entity-write-log-writer": 336,
       "event-data-citations-writer": 72,
-      "citation-source-snapshot": 504,
+      "citation-source-snapshot": 6, // OPE-1926: owed-work probe
       "occurred-transition-sweep": 48,
       "tentative-autopromote": 48,
       "elapsed-pending-expiry": 48,
