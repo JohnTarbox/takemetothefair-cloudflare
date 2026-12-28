@@ -169,10 +169,81 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     await post("developer-organize", "run", hrs(9) + 10);
     await watch(hrs(10));
     expect(sent).toHaveLength(3);
-    expect(sent[2].subject).toBe("✅ developer-organize is running again");
+    expect(sent[2].subject).toBe("✅ developer-organize is no longer being refused");
     for (const l of HOST_WATCHED_LANES) await post(l, "run", hrs(10) + 30); // cron still alive
     await watch(hrs(11));
     expect(sent).toHaveLength(3); // exactly one "cleared"
+  });
+
+  it("(b) review fix: ONE refusal followed by fires that pass the sync and skip never reads as stuck", async () => {
+    // Real cron order per invocation: a `fire` post, then `refused` only if sync_worktree refused.
+    await allHealthy(0);
+    await post("developer-organize", "fire", 30, "cron fire");
+    await post("developer-organize", "refused", 30, "uncommitted changes: src/a.ts");
+    // Every later fire passes the sync and the pre-check skips (rc=4): no run is posted.
+    for (let m = 60; m <= hrs(6); m += 30) {
+      await post("developer-organize", "fire", m, "cron fire");
+      for (const l of HOST_WATCHED_LANES) if (l !== "developer-organize") await post(l, "run", m);
+    }
+    for (let h = 1; h <= 6; h++) await watch(hrs(h) + 1);
+    expect(sent.filter((m) => /refused/.test(m.subject))).toHaveLength(0);
+    // The streak ended at the first non-refused invocation: the row is gone.
+    const rows = await db
+      .select()
+      .from(agentHeartbeats)
+      .where(eq(agentHeartbeats.agentCode, hostRefusedCode("developer-organize")));
+    expect(rows).toHaveLength(0);
+  });
+
+  it("(b) review fix: a refusal streak in real cron order (fire, then refused) still alarms after 2h", async () => {
+    await allHealthy(0);
+    for (let m = 30; m <= hrs(3); m += 30) {
+      await post("developer-organize", "fire", m, "cron fire");
+      await post("developer-organize", "refused", m, "uncommitted changes: <src/a&b.ts>");
+      for (const l of HOST_WATCHED_LANES) if (l !== "developer-organize") await post(l, "run", m);
+    }
+    await watch(hrs(3) + 1);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toContain("developer-organize refused for 2.5 h");
+    // The reason is HTML-escaped in the html part.
+    expect(sent[0].html).toContain("&lt;src/a&amp;b.ts&gt;");
+    expect(sent[0].html).not.toContain("<src/a&b.ts>");
+  });
+
+  it("(b) review fix: a fire that passed the sync after a long streak is not mailed as stuck, even before the next fire ends the streak", async () => {
+    await allHealthy(0);
+    for (let m = 30; m <= hrs(3); m += 30) {
+      await post("developer-organize", "fire", m, "cron fire");
+      await post("developer-organize", "refused", m, "uncommitted changes: src/a.ts");
+      for (const l of HOST_WATCHED_LANES) if (l !== "developer-organize") await post(l, "run", m);
+    }
+    // Fixed just before the 3h30 fire: that fire passes the sync and skips (no run, no refusal).
+    await post("developer-organize", "fire", hrs(3) + 30, "cron fire");
+    for (const l of HOST_WATCHED_LANES)
+      if (l !== "developer-organize") await post(l, "run", hrs(3) + 30);
+    // The refusal row still exists (only the NEXT fire ends the streak), but the latest post wasn't a refusal.
+    await watch(hrs(3) + 40);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("(c) review fix: a 12h machine outage mails only the Battleship pair, not five no-run alarms", async () => {
+    await allHealthy(0);
+    for (let h = 1; h <= 12; h++) await watch(hrs(h));
+    expect(sent.map((m) => m.subject).filter((s) => /no completed queue run/.test(s))).toHaveLength(
+      0
+    );
+    expect(sent).toHaveLength(1); // Battleship silent
+    // Back at 12h: every lane fires; their forced runs take a while to finish.
+    for (const l of HOST_WATCHED_LANES) await post(l, "fire", hrs(12) + 5);
+    await watch(hrs(13));
+    expect(sent).toHaveLength(2);
+    expect(sent[1].subject).toContain("Battleship is back");
+    for (const l of HOST_WATCHED_LANES) await post(l, "run", hrs(13) + 30);
+    for (let h = 14; h <= 18; h++) {
+      for (const l of HOST_WATCHED_LANES) await post(l, "fire", hrs(h) - 30, "cron fire");
+      await watch(hrs(h));
+    }
+    expect(sent).toHaveLength(2); // no no-run mails, no "completed a run again" mails
   });
 
   it("(c) a lane with no completed run for 7h mails once, and once more when a run lands", async () => {
