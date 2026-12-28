@@ -21,8 +21,9 @@
  *                     answering HTML; (b) more unmappable items than the
  *                     feed's own baseline maximum; (c) a key field's fill
  *                     share (title, start date, venue) more than 30 points
- *                     below its baseline mean, on a read of at least
- *                     FILL_MIN_ITEMS items (OPE-1928).
+ *                     below its baseline mean, AND more filled items gone
+ *                     than items that left the feed (OPE-1928 — see
+ *                     `fillDropExplainedByShrink`).
  *   inclusion_swing — the share dropped by rules rises more than 30 points
  *                     above the baseline mean.
  *
@@ -50,17 +51,32 @@ export const VOLUME_DROP_RATIO = 0.5;
 export const VOLUME_ZERO_LOOKBACK = 4;
 /** 30 percentage points, as a share. */
 export const SHARE_SWING = 0.3;
+
 /**
- * OPE-1928 — the fewest items a read must carry before its fill shares are
- * compared with the baseline. All four format_drift flags in the detector's
- * first month (Dec 2026) were small Events Calendar feeds shrinking as the
- * season ended: 4 → 3 → 1 item, the last one without a venue, so "venue filled"
- * went from ~33% to 0% on ONE item while the feed's format never changed. Below
- * this size a single item leaving swings a share past SHARE_SWING by itself.
- * A parse failure (part a) and unmappable items (part b) are still checked on
- * every read, whatever its size.
+ * OPE-1928 — can this read's fill count be explained by items simply LEAVING
+ * the feed, measured against every baseline read?
+ *
+ * All four format_drift flags in the detector's first month (Dec 2026) were
+ * small Events Calendar feeds shrinking as the season ended — 4 → 3 → 1 item,
+ * the venued ones going first — so "venue filled" fell from ~33% to 0% while
+ * no item that stayed lost its venue and the format never changed. A share
+ * cannot tell "items left" from "fields lost"; counts can.
+ *
+ * For a baseline read with `items` items, `filled` of them filled, the fewest
+ * filled items that can remain once it shrinks to `n` is
+ * `filled − max(0, items − n)` (every item that left was a filled one). If the
+ * current count reaches that floor for EVERY baseline read, the drop is
+ * explained by shrinkage. One baseline read it cannot reach means fields went
+ * missing on items that stayed: drift, whatever the feed's size.
  */
-export const FILL_MIN_ITEMS = 5;
+export function fillDropExplainedByShrink(
+  current: { itemsRead: number; filled: number },
+  baseline: Array<{ itemsRead: number; filled: number }>
+): boolean {
+  return baseline.every(
+    (b) => current.filled >= b.filled - Math.max(0, b.itemsRead - current.itemsRead)
+  );
+}
 export const FRESHNESS_POLL_MULTIPLE = 2;
 /** The hourly poll's evidence row for the `feed-health-eval` heartbeat probe. */
 export const FEED_HEALTH_SOURCE = "feeds:health-eval";
@@ -176,7 +192,7 @@ export function evaluateReadHealth(current: ReadSample, baseline: ReadSample[]):
     ["venue", "venueFilled"],
   ] as const;
   let fillEvaluated = false;
-  if (n >= FILL_MIN_ITEMS) {
+  if (n > 0) {
     for (const [label, key] of fields) {
       const cur = current[key];
       if (cur == null) continue;
@@ -187,7 +203,13 @@ export function evaluateReadHealth(current: ReadSample, baseline: ReadSample[]):
       if (base == null) continue;
       fillEvaluated = true;
       const share = cur / n;
-      if (overSwing(base - share)) {
+      const explained = fillDropExplainedByShrink(
+        { itemsRead: n, filled: cur },
+        prior
+          .filter((r) => r[key] != null)
+          .map((r) => ({ itemsRead: r.itemsRead, filled: r[key] as number }))
+      );
+      if (overSwing(base - share) && !explained) {
         drift.push(
           `${label} filled on ${Math.round(share * 100)}% (baseline ${Math.round(base * 100)}%)`
         );

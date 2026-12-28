@@ -14,7 +14,7 @@ import {
   evaluateFreshness,
   evaluateReadHealth,
   fillCounts,
-  FILL_MIN_ITEMS,
+  fillDropExplainedByShrink,
   isTransportFailure,
   type ReadSample,
 } from "../src/feeds/health.js";
@@ -42,6 +42,11 @@ const ok = (o: Partial<ReadSample> = {}): ReadSample => ({
 });
 const byCheck = (rs: ReturnType<typeof evaluateReadHealth>, c: string) =>
   rs.find((r) => r.check === c);
+
+const tec = (n: number, venue: number) =>
+  ok({ itemsRead: n, included: n, titleFilled: n, startFilled: n, venueFilled: venue });
+const drifted = (cur: ReadSample, base: ReadSample[]) =>
+  byCheck(evaluateReadHealth(cur, base), "format_drift")!.tripped;
 
 // ── Pure checks ──────────────────────────────────────────────────────────────
 
@@ -147,24 +152,38 @@ describe("format_drift", () => {
     );
   });
 
-  it("(c) OPE-1928: a shrinking small feed is not drift (Saco Main St, Dec 2026)", () => {
-    // 4 items with 3 venues, then the season ends: 1 item, no venue. Same format.
-    const base = Array.from({ length: 8 }, () =>
-      ok({ itemsRead: 4, included: 4, titleFilled: 4, startFilled: 4, venueFilled: 3 })
-    );
-    const one = ok({ itemsRead: 1, included: 1, titleFilled: 1, startFilled: 1, venueFilled: 0 });
-    expect(byCheck(evaluateReadHealth(one, base), "format_drift")!.tripped).toBe(false);
-    // At FILL_MIN_ITEMS the share is compared again, and a real drop still trips.
-    const five = ok({
-      itemsRead: FILL_MIN_ITEMS,
-      included: FILL_MIN_ITEMS,
-      titleFilled: FILL_MIN_ITEMS,
-      startFilled: FILL_MIN_ITEMS,
-      venueFilled: 0,
-    });
-    const r = byCheck(evaluateReadHealth(five, base), "format_drift")!;
-    expect(r.tripped).toBe(true);
-    expect(r.detail).toContain("venue filled on 0%");
+  it("(c) OPE-1928: a feed shrinking at season's end is not drift (the 4 Dec 2026 flags)", () => {
+    // Saco Main St: 4/3 → 3/2 → 1/0 (items/venue). The venued items left.
+    expect(drifted(tec(1, 0), [tec(3, 2), tec(3, 2), tec(4, 3), tec(4, 3)])).toBe(false);
+    // Railway Village: 5/2 → 4/2 → 3/1 → 2/0.
+    expect(drifted(tec(2, 0), [tec(3, 1), tec(4, 2), tec(5, 2)])).toBe(false);
+    // Downtown New London: 2/1 → 1/0, and the reads after it.
+    expect(drifted(tec(1, 0), [tec(1, 0), tec(2, 1), tec(2, 1)])).toBe(false);
+  });
+
+  it("(c) OPE-1928: fields lost on items that STAYED trip, at any feed size", () => {
+    // A 3-item feed whose template stops emitting the venue.
+    expect(drifted(tec(3, 0), [tec(3, 3), tec(3, 3), tec(3, 3)])).toBe(true);
+    // Shrinking AND losing fields: 10/10 → 8/0 cannot be explained by 2 leaving.
+    expect(drifted(tec(8, 0), [tec(10, 10), tec(10, 10)])).toBe(true);
+    // It stays tripped while any baseline read still shows the venues.
+    expect(drifted(tec(3, 0), [tec(3, 0), tec(3, 3), tec(3, 3)])).toBe(true);
+  });
+
+  it("(c) OPE-1928: a feed growing back from a tiny off-season baseline is not drift", () => {
+    expect(drifted(tec(6, 3), [tec(1, 1), tec(1, 1), tec(1, 1)])).toBe(false);
+  });
+
+  it("fillDropExplainedByShrink: the floor is filled − items that left, per baseline read", () => {
+    expect(
+      fillDropExplainedByShrink({ itemsRead: 1, filled: 0 }, [{ itemsRead: 4, filled: 3 }])
+    ).toBe(true);
+    expect(
+      fillDropExplainedByShrink({ itemsRead: 2, filled: 0 }, [{ itemsRead: 4, filled: 3 }])
+    ).toBe(false);
+    expect(
+      fillDropExplainedByShrink({ itemsRead: 2, filled: 1 }, [{ itemsRead: 4, filled: 3 }])
+    ).toBe(true);
   });
 
   it("(b) more unmappable items than the feed's own baseline max trips; its usual skip does not", () => {
