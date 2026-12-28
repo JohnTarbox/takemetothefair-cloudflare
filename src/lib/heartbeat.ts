@@ -132,6 +132,9 @@ export function demandConditionalEvidence(
   return demand;
 }
 
+/** OPE-1927 — how far back the inbound-email-event-links probe looks for an owed link. */
+export const INBOUND_EVENT_LINK_LOOKBACK_DAYS = 30;
+
 /** OPE-1626 — the feed-reader probe's own window: a deadline offset, not a cadence. */
 export const FEED_READER_WINDOW_HOURS = 1;
 
@@ -1618,15 +1621,41 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     // one row per created event. This probe is the thing that would have
     // caught the original gap.
     //
-    // 21 days = the `inbound-submit` probe's window, the same lane and inflow
-    // (~4 event-creating emails a week), so the two go quiet together only if
-    // submissions genuinely stopped.
+    // OPE-1927 — armed as OWED WORK, not "newest link row". The old evidence
+    // (max link created_at, 21d window) read a quiet stretch as a dead writer:
+    // it went red 2026-12-01 → 12-23 while the writer was fine. No email
+    // created an event in those 22 days. The 12 Ethereal Markets events the
+    // audit credited to a 12-15 email were feed imports from 12-14.
+    //
+    // Owed = an email whose resulting event was created AT OR AFTER the email
+    // arrived (so the email created it; a match to an older event links nothing)
+    // and which has no link row for that event. submitEvent writes the link a
+    // second after the event, so 6h is pure grace. Anchors on the OLDEST owed
+    // creation, so one missed link cannot hide behind a later good one.
+    // Bounded to 30 days: rows from before the writer existed (#1187) are
+    // unlinked on purpose and must not hold the probe red forever.
     name: "inbound-email-event-links",
     ownerOpe: "OPE-463",
     label: "Inbound email → created-event link (inbound_email_events writer)",
     priority: "P1",
-    expectedWindowHours: 21 * 24,
-    lastEvidenceAt: (db) => maxTs(db, inboundEmailEvents, inboundEmailEvents.createdAt),
+    expectedWindowHours: 6,
+    lastEvidenceAt: async (db) => {
+      const since = new Date(Date.now() - INBOUND_EVENT_LINK_LOOKBACK_DAYS * 24 * MS_PER_HOUR);
+      const [owed] = await db
+        .select({ t: events.createdAt })
+        .from(inboundEmails)
+        .innerJoin(events, eq(events.id, inboundEmails.resultingEventId))
+        .where(
+          and(
+            sql`${events.createdAt} >= ${inboundEmails.receivedAt}`,
+            gte(events.createdAt, since),
+            sql`NOT EXISTS (SELECT 1 FROM ${inboundEmailEvents} WHERE ${inboundEmailEvents.inboundEmailId} = ${inboundEmails.id} AND ${inboundEmailEvents.eventId} = ${events.id})`
+          )
+        )
+        .orderBy(events.createdAt)
+        .limit(1);
+      return owed ? owed.t : new Date();
+    },
   },
   {
     // OPE-325 — proof that a poster which resolved to an event left EVIDENCE:
