@@ -300,8 +300,15 @@ export async function runHostSilenceWatch(
     // (b) refused and stuck
     const refusedKey = `refused:${lane}`;
     const prevRefused = splitAt(prev.get(refusedKey));
+    // While a fire is settling, all we know is that every invocation BEFORE it was
+    // refused, so the streak is measured to that fire, not to now. Otherwise a lane
+    // fixed just before the fire 2 h into its streak is mailed as stuck while its good
+    // run is starting (2026-11-24: refused 18:00-19:30 UTC, the 20:00 fire ran; OPE-1935).
+    const knownRefusedUntil = fireSettling && fireAt && fireAt < now ? fireAt : now;
     const stuck =
-      refusedAt !== null && latestRefused && now.getTime() - refusedAt.getTime() > REFUSED_STUCK_MS;
+      refusedAt !== null &&
+      latestRefused &&
+      knownRefusedUntil.getTime() - refusedAt.getTime() > REFUSED_STUCK_MS;
     // A run since the last (b) mail ends that alarm, even if a new streak has begun.
     const ranSinceMail =
       prevRefused.state === "stuck" &&

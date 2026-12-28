@@ -396,6 +396,65 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     expect(sent[0].text).toContain("uncommitted changes: a.ts");
   });
 
+  it("(b) OPE-1935: a lane fixed just before the fire 2h into its streak is not mailed while its good run starts", async () => {
+    // The 2026-11-24 lane log: developer-claude-code refused 18:00-19:30 UTC, then the
+    // 20:00 fire passed the sync and its run ended rc=0. The watch reads at :22 past.
+    const lane = "developer-claude-code";
+    const t = (hhmmss: string) => at(`2026-11-24T${hhmmss}Z`);
+    const healthyOthers = async (d: Date) => {
+      for (const l of others(lane)) await recordHostHeartbeat({} as any, l as any, null, d, "run");
+    };
+    await healthyOthers(t("17:30:00"));
+    await recordHostHeartbeat({} as any, lane, null, t("17:30:00"), "run");
+    for (const hm of ["18:00", "18:30", "19:00", "19:30"]) {
+      await healthyOthers(t(`${hm}:00`));
+      await recordHostHeartbeat({} as any, lane, "cron fire", t(`${hm}:00`), "fire");
+      // Worst case for the alarm: the refusal posts in the same second as its fire.
+      await recordHostHeartbeat({} as any, lane, "dirty worktree", t(`${hm}:00`), "refused");
+    }
+    await runHostSilenceWatch(env, { now: t("19:00:22") }); // 1h in: nothing either way
+    await healthyOthers(t("20:00:00"));
+    await recordHostHeartbeat({} as any, lane, "cron fire", t("20:00:00"), "fire");
+    // The refusal row still exists, and only 22s have passed since the 20:00 fire.
+    expect(
+      await db
+        .select()
+        .from(agentHeartbeats)
+        .where(eq(agentHeartbeats.agentCode, hostRefusedCode(lane)))
+    ).toHaveLength(1);
+    const res = await runHostSilenceWatch(env, { now: t("20:00:22") });
+    expect(res.lanes.find((l) => l.lane === lane)?.refused).toBe("ok");
+    // The 20:00 run ends rc=0; the next hour's watch has nothing to clear.
+    await recordHostHeartbeat({} as any, lane, "run ok", t("20:24:00"), "run");
+    await healthyOthers(t("20:30:00"));
+    await recordHostHeartbeat({} as any, lane, "cron fire", t("20:30:00"), "fire");
+    await healthyOthers(t("21:00:00"));
+    await recordHostHeartbeat({} as any, lane, "cron fire", t("21:00:00"), "fire");
+    await runHostSilenceWatch(env, { now: t("21:00:22") });
+    expect(sent).toHaveLength(0);
+  });
+
+  it("(b) OPE-1935: the same streak NOT fixed still alarms at the next hour's settling fire", async () => {
+    const lane = "developer-claude-code";
+    const t = (hhmmss: string) => at(`2026-11-24T${hhmmss}Z`);
+    const healthyOthers = async (d: Date) => {
+      for (const l of others(lane)) await recordHostHeartbeat({} as any, l as any, null, d, "run");
+    };
+    await healthyOthers(t("17:30:00"));
+    await recordHostHeartbeat({} as any, lane, null, t("17:30:00"), "run");
+    for (const hm of ["18:00", "18:30", "19:00", "19:30", "20:00", "20:30", "21:00"]) {
+      await healthyOthers(t(`${hm}:00`));
+      await recordHostHeartbeat({} as any, lane, "cron fire", t(`${hm}:00`), "fire");
+      if (hm.endsWith(":00") && hm !== "18:00")
+        await runHostSilenceWatch(env, { now: t(`${hm}:22`) });
+      await recordHostHeartbeat({} as any, lane, "dirty worktree", t(`${hm}:21`), "refused");
+    }
+    // 20:00:22 knows the streak only to the 20:00 fire (2h, not over): quiet.
+    // 21:00:22 knows it to the 21:00 fire (3h): one mail, read between fire and refusal.
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toContain("developer-claude-code refused for 3 h");
+  });
+
   it("(c) a lane crossing the limit just after cron stops leaves it to the Battleship alarm", async () => {
     const lane = "developer-organize";
     await allHealthy(0);
