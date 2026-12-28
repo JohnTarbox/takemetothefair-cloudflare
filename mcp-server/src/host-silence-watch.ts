@@ -304,11 +304,21 @@ export async function runHostSilenceWatch(
     // refused, so the streak is measured to that fire, not to now. Otherwise a lane
     // fixed just before the fire 2 h into its streak is mailed as stuck while its good
     // run is starting (2026-11-24: refused 18:00-19:30 UTC, the 20:00 fire ran; OPE-1935).
-    const knownRefusedUntil = fireSettling && fireAt && fireAt < now ? fireAt : now;
+    // Less FIRE_SETTLE_MS: stamps are whole seconds and a refusal posts 1-3 s after its
+    // fire, so the fire 2 h on can land a second "later" than the first refusal.
+    const knownRefusedUntil =
+      fireSettling && fireAt && fireAt < now ? new Date(fireAt.getTime() - FIRE_SETTLE_MS) : now;
+    // Inline (not a helper) so TypeScript keeps `refusedAt` narrowed where `stuck` is true.
     const stuck =
       refusedAt !== null &&
       latestRefused &&
       knownRefusedUntil.getTime() - refusedAt.getTime() > REFUSED_STUCK_MS;
+    // Over 2h by the clock but not yet known stuck: (b) may mail next hour, so (c) holds.
+    const stuckPending =
+      !stuck &&
+      refusedAt !== null &&
+      latestRefused &&
+      now.getTime() - refusedAt.getTime() > REFUSED_STUCK_MS;
     // A run since the last (b) mail ends that alarm, even if a new streak has begun.
     const ranSinceMail =
       prevRefused.state === "stuck" &&
@@ -373,7 +383,7 @@ export async function runHostSilenceWatch(
     const clockKey = `clock:${lane}`;
     const refusalCleared = prevRefused.state === "stuck" && refusedAt === null;
     // (b) goes quiet about a lane whose own cron has died, so (c) must not wait for it.
-    const refusalOpen = stuck || (prevRefused.state === "stuck" && laneFresh);
+    const refusalOpen = stuck || stuckPending || (prevRefused.state === "stuck" && laneFresh);
     let clockMin = splitAt(prev.get(clockKey)).at;
     if (!machineDown && (hostCameBack || refusalCleared)) clockMin = nowMin;
     if (!runAt && fireAt && clockMin === null) clockMin = nowMin;

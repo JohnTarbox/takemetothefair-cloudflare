@@ -409,13 +409,15 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     for (const hm of ["18:00", "18:30", "19:00", "19:30"]) {
       await healthyOthers(t(`${hm}:00`));
       await recordHostHeartbeat({} as any, lane, "cron fire", t(`${hm}:00`), "fire");
-      // Worst case for the alarm: the refusal posts in the same second as its fire.
-      await recordHostHeartbeat({} as any, lane, "dirty worktree", t(`${hm}:00`), "refused");
+      // Stamps are whole seconds and a refusal posts 1-3 s after its fire (lane logs).
+      await recordHostHeartbeat({} as any, lane, "dirty worktree", t(`${hm}:01`), "refused");
     }
     await runHostSilenceWatch(env, { now: t("19:00:22") }); // 1h in: nothing either way
     await healthyOthers(t("20:00:00"));
-    await recordHostHeartbeat({} as any, lane, "cron fire", t("20:00:00"), "fire");
-    // The refusal row still exists, and only 22s have passed since the 20:00 fire.
+    // Worst case (independent review of #2041): the good fire lands a second LATER in
+    // its minute than the first refusal, so fire - first refusal is 2h01s.
+    await recordHostHeartbeat({} as any, lane, "cron fire", t("20:00:02"), "fire");
+    // The refusal row still exists, and only 20s have passed since the 20:00 fire.
     expect(
       await db
         .select()
@@ -440,8 +442,9 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     const healthyOthers = async (d: Date) => {
       for (const l of others(lane)) await recordHostHeartbeat({} as any, l as any, null, d, "run");
     };
-    await healthyOthers(t("17:30:00"));
-    await recordHostHeartbeat({} as any, lane, null, t("17:30:00"), "run");
+    // Last real run 09:30, so (c)'s 10h passes at 19:30, before (b) is known stuck.
+    await healthyOthers(t("09:30:00"));
+    await recordHostHeartbeat({} as any, lane, null, t("09:30:00"), "run");
     for (const hm of ["18:00", "18:30", "19:00", "19:30", "20:00", "20:30", "21:00"]) {
       await healthyOthers(t(`${hm}:00`));
       await recordHostHeartbeat({} as any, lane, "cron fire", t(`${hm}:00`), "fire");
@@ -451,7 +454,8 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     }
     // 20:00:22 knows the streak only to the 20:00 fire (2h, not over): quiet.
     // 21:00:22 knows it to the 21:00 fire (3h): one mail, read between fire and refusal.
-    expect(sent).toHaveLength(1);
+    // (c) holds while the refusal is over 2h by the clock, so no "no completed run" mail.
+    expect(sent.map((m) => m.subject)).toHaveLength(1);
     expect(sent[0].subject).toContain("developer-claude-code refused for 3 h");
   });
 
