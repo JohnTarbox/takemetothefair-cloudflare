@@ -314,7 +314,9 @@ export default async function VendorShowsPage({
       )}
       {requestedSort === "distance" && !origin && (
         <p className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
-          Sorting by distance needs your town, so these are sorted by show date.
+          {town
+            ? "We couldn't place that town, so these are sorted by show date."
+            : "Sorting by distance needs your town, so these are sorted by show date."}
         </p>
       )}
       {requestedPage > page && result.rows.length > 0 && (

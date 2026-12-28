@@ -25,6 +25,7 @@ export async function loadVendorApplicationRoutes(
       url: eventApplications.url,
       contactEmail: eventApplications.contactEmail,
       closesAt: eventApplications.closesAt,
+      capacityStatus: eventApplications.capacityStatus,
     })
     .from(eventApplications)
     .where(
@@ -33,7 +34,12 @@ export async function loadVendorApplicationRoutes(
   const out = new Map<string, VendorApplicationRoute>();
   for (const r of rows) {
     if (!out.has(r.eventId)) {
-      out.set(r.eventId, { url: r.url, contactEmail: r.contactEmail, closesAt: r.closesAt });
+      out.set(r.eventId, {
+        url: r.url,
+        contactEmail: r.contactEmail,
+        closesAt: r.closesAt,
+        capacityStatus: r.capacityStatus,
+      });
     }
   }
   return out;

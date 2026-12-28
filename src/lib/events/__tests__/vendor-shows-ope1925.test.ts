@@ -81,6 +81,20 @@ describe("OPE-1925 item 1: stored application routes", () => {
     expect(applicationHref(null, route({ url: "javascript:alert(1)" }))).toBeNull();
   });
 
+  it("a route marked FULL or CLOSED never supplies a link; WAITLIST still does", () => {
+    const url = "https://fair.org/vendors";
+    expect(applicationHref(null, route({ url, capacityStatus: "CLOSED" }))).toBeNull();
+    expect(
+      applicationHref(null, route({ contactEmail: "v@fair.org", capacityStatus: "FULL" }))
+    ).toBeNull();
+    expect(applicationHref(null, route({ url, capacityStatus: "WAITLIST" }))).toBe(url);
+    expect(applicationHref(null, route({ url, capacityStatus: "UNKNOWN" }))).toBe(url);
+    // The event's own link is the organizer's current word and is not hidden.
+    expect(applicationHref("https://own.org/a", route({ capacityStatus: "CLOSED" }))).toBe(
+      "https://own.org/a"
+    );
+  });
+
   it("uses the route's closes_at as the deadline, so a passed one reads closed", () => {
     const r = selectVendorShows(
       [ev({ id: "a", applicationUrl: "https://x.org/apply" })],

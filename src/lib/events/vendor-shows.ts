@@ -70,6 +70,8 @@ export interface VendorApplicationRoute {
   url: string | null;
   contactEmail: string | null;
   closesAt: Date | string | null;
+  /** VENDOR_CAPACITY_STATUSES. FULL / CLOSED routes never supply a link. */
+  capacityStatus?: string | null;
 }
 
 export interface VendorShowFilters {
@@ -167,6 +169,10 @@ export function applicationHref(
 ): string | null {
   const own = eventUrl ? safeHref(eventUrl) : undefined;
   if (own) return own;
+  // A lane the organizer marked FULL or CLOSED is not taking applications, so
+  // its stored link must not put an Apply button on "Shows taking vendors".
+  // (WAITLIST is still taking names.) The event's own link above is unchanged.
+  if (route?.capacityStatus === "FULL" || route?.capacityStatus === "CLOSED") return null;
   const routeUrl = route?.url ? safeHref(route.url) : undefined;
   if (routeUrl) return routeUrl;
   const email = route?.contactEmail?.trim();
