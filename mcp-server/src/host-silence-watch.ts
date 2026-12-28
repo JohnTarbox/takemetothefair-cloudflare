@@ -348,7 +348,9 @@ export async function runHostSilenceWatch(
           body: [
             `Every run of ${lane} since ${refusedAt.toISOString()} was refused before it started, and no run has succeeded since. Reason from the latest refusal: ${reason ?? "(none given)"}.`,
             `Last real run: ${runAt?.toISOString() ?? "none recorded"}.`,
-            "Cron is still firing, so the Battleship alarm stays quiet; this one fires instead. Fix the worktree (or whatever the reason says) and the next run clears it. You'll get a reminder every 4 hours while it stays stuck, and one mail when it clears. (OPE-1876, OPE-1889)",
+            // A lane whose fire lands on the watch minute is always settling when read,
+            // so its reminder is held an hour every cycle (OPE-1936): say 5, not 4.
+            `Cron is still firing, so the Battleship alarm stays quiet; this one fires instead. Fix the worktree (or whatever the reason says) and the next run clears it. You'll get a reminder every ${knownRefusedUntil !== now ? 5 : 4} hours while it stays stuck, and one mail when it clears. (OPE-1876, OPE-1889)`,
           ],
           onSent: [[refusedKey, `stuck@${nowMin}`]],
         });

@@ -157,6 +157,7 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].subject).toContain("developer-organize refused for 2.5 h");
     expect(sent[0].text).toContain("uncommitted changes: src/a.ts");
+    expect(sent[0].text).toContain("a reminder every 4 hours"); // organize never settles at :00
     await watch(hrs(4));
     await watch(hrs(6));
     expect(sent).toHaveLength(1); // no repeat inside 4h
@@ -520,6 +521,8 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
       }
       expect(sent).toHaveLength(2);
       expect(sent[1].subject).toContain("developer-claude-code still refused for 8 h");
+      // 21:00 -> 02:00: held an hour every cycle, and the mail says so.
+      expect(sent[0].text).toContain("a reminder every 5 hours");
     });
   });
 
