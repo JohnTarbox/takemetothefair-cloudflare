@@ -28,6 +28,12 @@ export function normalizePlace(s: string): string {
   return (s || "").toLowerCase().replace(/['’.]/g, "").replace(/\s+/g, " ").trim();
 }
 
+/** Same name once normalized, treating a leading "St " as "Saint ". */
+function samePlaceName(a: string, b: string): boolean {
+  const key = (x: string) => normalizePlace(x).replace(/^st /, "saint ");
+  return key(a) === key(b);
+}
+
 /** "Augusta, ME" / "augusta me" → { name, state }; null if no state given. */
 export function parseTownInput(input: string): { name: string; state: string } | null {
   const m = input.trim().match(/^(.+?)[,\s]+([A-Za-z]{2})$/);
@@ -39,7 +45,19 @@ export function parseTownInput(input: string): { name: string; state: string } |
 }
 
 export type TownLookup =
-  | { status: "found"; name: string; state: string; lat: number; lng: number }
+  | {
+      status: "found";
+      name: string;
+      state: string;
+      lat: number;
+      lng: number;
+      /**
+       * OPE-1925: set when the typed name is a VILLAGE alias of `name` (e.g.
+       * Oquossoc → Rangeley). There is no village point in `locations`, so the
+       * distance is from the parent town's centre and the page says so.
+       */
+      village: string | null;
+    }
   | { status: "not_found" }
   | { status: "unavailable" }
   | { status: "invalid" };
@@ -53,6 +71,7 @@ export async function lookupTown(db: Db, input: string): Promise<TownLookup> {
       state: locations.state,
       lat: locations.latitude,
       lng: locations.longitude,
+      aliasType: locationAliases.aliasType,
     })
     .from(locationAliases)
     .innerJoin(locations, eq(locations.id, locationAliases.locationId))
@@ -67,7 +86,18 @@ export async function lookupTown(db: Db, input: string): Promise<TownLookup> {
     .limit(1);
   const hit = rows[0];
   if (hit && hit.lat != null && hit.lng != null) {
-    return { status: "found", name: hit.name, state: hit.state, lat: hit.lat, lng: hit.lng };
+    return {
+      status: "found",
+      name: hit.name,
+      state: hit.state,
+      lat: hit.lat,
+      lng: hit.lng,
+      // A Census village (CDP) is its OWN `locations` row with its own point,
+      // and its own name is stored as a "village" alias too — that is not a
+      // borrowed centre. Only a village alias naming a DIFFERENT place is.
+      village:
+        hit.aliasType === "village" && !samePlaceName(parsed.name, hit.name) ? parsed.name : null,
+    };
   }
   const any = await db
     .select({ one: sql<number>`1` })
