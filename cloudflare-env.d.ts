@@ -23,6 +23,8 @@ interface __BaseEnv_CloudflareEnv {
   SUBMISSION_ACK_ENABLED: string;
   NEWSLETTER_SEND_ENABLED: string;
   MAILING_ADDRESS: string;
+  GOOGLE_CLIENT_ID: string;
+  GA4_MEASUREMENT_ID: string;
   BURST_COUNTER: DurableObjectNamespace /* BurstCounter from meetmeatthefair-mcp */;
   NEXT_CACHE_DO_QUEUE: DurableObjectNamespace<import("./.open-next/worker").DOQueueHandler>;
   WORKER_SELF_REFERENCE: Service<typeof import("./.open-next/worker").default>;

@@ -199,6 +199,18 @@ NEWSLETTER_SEND_ENABLED = "true"
 # question is settled; do not re-open it on the strength of the OPE-232 text.
 MAILING_ADDRESS = "18 Main ST, Phillips, ME 04966"
 
+# OPE-1924 — two PUBLIC identifiers that had been stored as Worker secrets.
+# Neither is a secret: the Google OAuth client id appears in every sign-in
+# redirect, and the GA4 measurement id is in every page's gtag tag. As [vars]
+# they are visible and reviewable here, and every deploy sets them from this file.
+# GOOGLE_CLIENT_ID read 2026-12-27 from the live sign-in redirect; it matches
+# John's Google console. GA4_MEASUREMENT_ID matches the live home page's tag.
+# A secret of the same name must be DELETED before the deploy that adds these:
+# Cloudflare refuses a var and a secret sharing a name.
+# GOOGLE_CLIENT_SECRET, GA4_MP_API_SECRET and GA4_SA_CLIENT_EMAIL stay secrets.
+GOOGLE_CLIENT_ID = "731133542198-cpv2a0591koreqd6mm42gqgt58pv0gcq.apps.googleusercontent.com"
+GA4_MEASUREMENT_ID = "G-L2ENJECH49"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "takemetothefair-db"
