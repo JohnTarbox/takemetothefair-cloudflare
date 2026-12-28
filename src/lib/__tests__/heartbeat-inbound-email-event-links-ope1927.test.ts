@@ -113,7 +113,21 @@ describe("OPE-1927 inbound-email-event-links probe, armed as owed work", () => {
     expect(red!.firstDetectedAt).toBe("2026-12-20T00:00:20.000Z");
   });
 
-  it("a link to a DIFFERENT event of the same email does not settle the owed one", async () => {
+  it("a re-send matched to the event its twin created and linked owes nothing (prod 2026-10-04)", async () => {
+    email("e-first", "2026-10-04T00:42:01Z", "ev-1");
+    event("ev-1", "2026-10-04T00:42:45Z");
+    link("e-first", "ev-1", "2026-10-04T00:42:46Z");
+    email("e-resend", "2026-10-04T00:42:25Z", "ev-1");
+    expect(await verdict(new Date("2026-10-05T00:00:00Z"))).toBeNull();
+  });
+
+  it("an email later pointed at a NEWER event (held photo, correction) is not a creation", async () => {
+    email("e-photo", "2026-12-01T00:00:00Z", "ev-later");
+    event("ev-later", "2026-12-20T00:00:00Z");
+    expect(await verdict(new Date("2026-12-21T00:00:00Z"))).toBeNull();
+  });
+
+  it("a link to a DIFFERENT event does not settle the owed one", async () => {
     email("e1", "2026-12-27T00:00:00Z", "ev-1");
     event("ev-1", "2026-12-27T00:00:20Z");
     link("e1", "ev-other", "2026-12-27T00:00:21Z");
