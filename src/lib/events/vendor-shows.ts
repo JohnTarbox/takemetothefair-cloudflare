@@ -11,7 +11,15 @@
  *  - apply    — `application_url`, only through `safeHref` (no javascript:).
  *  - commercial vendors — `commercial_vendors_allowed`; null reads "unknown".
  *  - eligibility — INVITATION_ONLY is excluded by default (no open
- *               application); MEMBERS_ONLY and JURIED are labelled.
+ *               application) and shown, labelled, when the visitor asks;
+ *               MEMBERS_ONLY and JURIED are labelled.
+ *  - stored application route (OPE-1925) — the event's `commercial_vendor`
+ *               row in `event_applications` (department NULL), read the same
+ *               way the promoter vendor-call form reads it
+ *               (`src/lib/promoter/vendor-call.ts`): its `closes_at` is the
+ *               deadline when set, else the event's `application_deadline`;
+ *               the event's own `application_url` wins, the route's url or
+ *               contact email fills a blank one.
  *
  * Distance uses the one shared helper (`src/lib/geo.ts`) that `/events` also
  * uses, so OPE-1915 can build its server-side filter on the same function.
@@ -55,7 +63,16 @@ export interface VendorShowSource {
 
 export type VendorShowSort = "date" | "deadline" | "distance";
 export type DeadlineStatus = "open" | "closed" | "unpublished";
-export type EligibilityLabel = "Members only" | "Juried" | null;
+export type EligibilityLabel = "Members only" | "Juried" | "Invitation only" | null;
+
+/** The whole-lane `commercial_vendor` route of one event (OPE-1925). */
+export interface VendorApplicationRoute {
+  url: string | null;
+  contactEmail: string | null;
+  closesAt: Date | string | null;
+  /** VENDOR_CAPACITY_STATUSES. FULL / CLOSED routes never supply a link. */
+  capacityStatus?: string | null;
+}
 
 export interface VendorShowFilters {
   /** Only shows with an application link. */
@@ -138,14 +155,105 @@ function triState(v: boolean | null | undefined): "yes" | "no" | "unknown" {
 function eligibilityLabel(v: string | null): EligibilityLabel {
   if (v === "MEMBERS_ONLY") return "Members only";
   if (v === "JURIED") return "Juried";
+  if (v === "INVITATION_ONLY") return "Invitation only";
   return null;
+}
+
+/**
+ * The event's own link first; a stored route fills a blank one. A route that
+ * is only an email address becomes a mailto: link — still through safeHref.
+ */
+export function applicationHref(
+  eventUrl: string | null,
+  route: VendorApplicationRoute | undefined
+): string | null {
+  const own = eventUrl ? safeHref(eventUrl) : undefined;
+  if (own) return own;
+  // A lane the organizer marked FULL or CLOSED is not taking applications, so
+  // its stored link must not put an Apply button on "Shows taking vendors".
+  // (WAITLIST is still taking names.) The event's own link above is unchanged.
+  if (route?.capacityStatus === "FULL" || route?.capacityStatus === "CLOSED") return null;
+  const routeUrl = route?.url ? safeHref(route.url) : undefined;
+  if (routeUrl) return routeUrl;
+  const email = route?.contactEmail?.trim();
+  if (email && /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(email)) {
+    return safeHref(`mailto:${email}`, { allowMailto: true }) ?? null;
+  }
+  return null;
+}
+
+export const VENDOR_SHOW_RADII = [10, 25, 50, 100] as const;
+
+export interface VendorShowsQuery {
+  town: string;
+  radiusMiles: number | undefined;
+  state: string;
+  category: string;
+  /** Whole cents, at least 1; anything that rounds below a cent is ignored. */
+  maxFeeCents: number | undefined;
+  hasApplication: boolean;
+  deadlineOpen: boolean;
+  includeInvitationOnly: boolean;
+  sort: VendorShowSort;
+  /** As requested (>= 1). Clamp against the result with `clampPage`. */
+  page: number;
+}
+
+type QueryValue = string | string[] | undefined;
+function one(v: QueryValue): string {
+  return (Array.isArray(v) ? v[0] : v)?.trim() ?? "";
+}
+
+/** Parse the page's GET form. Never throws; junk falls back to the default. */
+export function parseVendorShowsQuery(sp: Record<string, QueryValue>): VendorShowsQuery {
+  const radiusRaw = Number(one(sp.radius));
+  const maxFeeDollars = Number(one(sp.maxFee));
+  const cents = Number.isFinite(maxFeeDollars) ? Math.round(maxFeeDollars * 100) : NaN;
+  const sortRaw = one(sp.sort);
+  const pageRaw = Math.floor(Number(one(sp.page)));
+  return {
+    town: one(sp.town),
+    radiusMiles: (VENDOR_SHOW_RADII as readonly number[]).includes(radiusRaw)
+      ? radiusRaw
+      : undefined,
+    state: one(sp.state).toUpperCase(),
+    category: one(sp.category),
+    // `maxFee=0.004` rounds to 0 cents; a 0-cent cap would hide every show
+    // with a published fee, so it is treated as no cap at all.
+    maxFeeCents: Number.isFinite(cents) && cents >= 1 ? cents : undefined,
+    hasApplication: one(sp.apply) === "1",
+    // Hide closed deadlines unless the visitor asks to see them.
+    deadlineOpen: one(sp.closed) !== "1",
+    includeInvitationOnly: one(sp.invite) === "1",
+    sort: sortRaw === "deadline" || sortRaw === "distance" ? sortRaw : "date",
+    page: Number.isFinite(pageRaw) && pageRaw >= 1 ? pageRaw : 1,
+  };
+}
+
+/** Distance sort needs a point to measure from; without one it is date. */
+export function effectiveSort(sort: VendorShowSort, hasOrigin: boolean): VendorShowSort {
+  return sort === "distance" && !hasOrigin ? "date" : sort;
+}
+
+/** A page past the end shows the last page rather than an empty list. */
+export function clampPage(
+  page: number,
+  totalRows: number,
+  pageSize: number
+): {
+  page: number;
+  totalPages: number;
+} {
+  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  return { page: Math.min(Math.max(1, page), totalPages), totalPages };
 }
 
 export function selectVendorShows(
   events: readonly VendorShowSource[],
   filters: VendorShowFilters,
   now: Date,
-  origin: { lat: number; lng: number } | null = null
+  origin: { lat: number; lng: number } | null = null,
+  routes: ReadonlyMap<string, VendorApplicationRoute> = new Map()
 ): VendorShowResult {
   const excluded: VendorShowResult["excluded"] = {
     invitationOnly: 0,
@@ -181,12 +289,14 @@ export function selectVendorShows(
       excluded.category++;
       continue;
     }
-    const applyHref = e.applicationUrl ? (safeHref(e.applicationUrl) ?? null) : null;
+    const route = routes.get(e.id);
+    const applyHref = applicationHref(e.applicationUrl, route);
     if (filters.hasApplication && !applyHref) {
       excluded.noApplication++;
       continue;
     }
-    const dStatus = deadlineStatus(e.applicationDeadline, now);
+    const deadlineSource = route?.closesAt ?? e.applicationDeadline;
+    const dStatus = deadlineStatus(deadlineSource, now);
     if (filters.deadlineOpen && dStatus === "closed") {
       excluded.deadlinePassed++;
       continue;
@@ -228,7 +338,7 @@ export function selectVendorShows(
       state,
       venueName: e.venue?.name || null,
       fee: formatBoothFee(e.vendorFeeMinCents, e.vendorFeeMaxCents),
-      deadline: toIso(e.applicationDeadline),
+      deadline: toIso(deadlineSource),
       deadlineStatus: dStatus,
       // A closed deadline keeps its link off: the row must not read as open.
       applyHref: dStatus === "closed" ? null : applyHref,

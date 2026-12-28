@@ -24,7 +24,15 @@ import { vendors } from "@/lib/db/schema";
 import { auth } from "@/lib/auth";
 import { logError } from "@/lib/logger";
 import { getCachedEventsUpcomingSet, getCachedEventCategories } from "@/lib/events/events-listing";
-import { selectVendorShows, type VendorShowSort } from "@/lib/events/vendor-shows";
+import {
+  clampPage,
+  effectiveSort,
+  parseVendorShowsQuery,
+  selectVendorShows,
+  VENDOR_SHOW_RADII,
+  type VendorApplicationRoute,
+} from "@/lib/events/vendor-shows";
+import { loadVendorApplicationRoutes } from "@/lib/events/vendor-application-routes";
 import { lookupTown, NEW_ENGLAND_STATES, type TownLookup } from "@/lib/locations/lookup-town";
 import { formatDistance } from "@/lib/geo";
 
@@ -39,16 +47,11 @@ export const metadata: Metadata = {
 };
 
 const PAGE_SIZE = 50;
-const RADII = [10, 25, 50, 100] as const;
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
 function one(v: string | string[] | undefined): string {
   return (Array.isArray(v) ? v[0] : v)?.trim() ?? "";
-}
-
-function parseSort(v: string): VendorShowSort {
-  return v === "deadline" || v === "distance" ? v : "date";
 }
 
 function dateRange(start: string | null, end: string | null): string {
@@ -76,21 +79,18 @@ export default async function VendorShowsPage({
   searchParams: Promise<SearchParams>;
 }) {
   const sp = await searchParams;
-  const town = one(sp.town);
-  const radiusRaw = Number(one(sp.radius));
-  const radiusMiles = (RADII as readonly number[]).includes(radiusRaw) ? radiusRaw : undefined;
-  const state = one(sp.state).toUpperCase();
-  const category = one(sp.category);
-  const maxFeeDollars = Number(one(sp.maxFee));
-  const maxFeeCents =
-    Number.isFinite(maxFeeDollars) && maxFeeDollars > 0
-      ? Math.round(maxFeeDollars * 100)
-      : undefined;
-  const hasApplication = one(sp.apply) === "1";
-  // Hide closed deadlines unless the visitor asks to see them.
-  const deadlineOpen = one(sp.closed) !== "1";
-  const sort = parseSort(one(sp.sort));
-  const page = Math.max(1, Math.floor(Number(one(sp.page)) || 1));
+  const {
+    town,
+    radiusMiles,
+    state,
+    category,
+    maxFeeCents,
+    hasApplication,
+    deadlineOpen,
+    includeInvitationOnly,
+    sort: requestedSort,
+    page: requestedPage,
+  } = parseVendorShowsQuery(sp);
 
   const db = getCloudflareDb();
   const kv = getCloudflareRateLimitKv();
@@ -101,6 +101,8 @@ export default async function VendorShowsPage({
   let originLabel: string | null = null;
   let events: Awaited<ReturnType<typeof getCachedEventsUpcomingSet>> = [];
   let categories: string[] = [];
+  let routes = new Map<string, VendorApplicationRoute>();
+  let villageNote: string | null = null;
   let failed = false;
   try {
     [events, categories] = await Promise.all([
@@ -112,6 +114,9 @@ export default async function VendorShowsPage({
       if (townResult.status === "found") {
         origin = { lat: townResult.lat, lng: townResult.lng };
         originLabel = `${townResult.name}, ${townResult.state}`;
+        if (townResult.village) {
+          villageNote = `${townResult.village} is part of ${originLabel}, so distances are measured from the centre of ${townResult.name}.`;
+        }
       }
     } else {
       origin = await vendorHomeBase();
@@ -125,6 +130,20 @@ export default async function VendorShowsPage({
       source: "app/for-vendors/shows/page.tsx:VendorShowsPage",
     }).catch(() => {});
   }
+  if (!failed) {
+    // OPE-1925: stored routes only fill blanks, so a failure here is logged
+    // and the page carries on with the events' own fields.
+    try {
+      routes = await loadVendorApplicationRoutes(db);
+    } catch (error) {
+      await logError(db, {
+        message: "OPE-1925: vendor shows could not read event_applications",
+        error,
+        source: "app/for-vendors/shows/page.tsx:VendorShowsPage",
+      }).catch(() => {});
+    }
+  }
+  const sort = effectiveSort(requestedSort, origin != null);
 
   const result = selectVendorShows(
     events,
@@ -135,12 +154,14 @@ export default async function VendorShowsPage({
       category,
       maxFeeCents,
       radiusMiles,
+      includeInvitationOnly,
       sort,
     },
     now,
-    origin
+    origin,
+    routes
   );
-  const totalPages = Math.max(1, Math.ceil(result.rows.length / PAGE_SIZE));
+  const { page, totalPages } = clampPage(requestedPage, result.rows.length, PAGE_SIZE);
   const pageRows = result.rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   const pageHref = (p: number) => {
@@ -197,7 +218,7 @@ export default async function VendorShowsPage({
             className="mt-1 rounded border border-stone-300 px-2 py-2"
           >
             <option value="">Any distance</option>
-            {RADII.map((r) => (
+            {VENDOR_SHOW_RADII.map((r) => (
               <option key={r} value={r}>
                 {r} miles
               </option>
@@ -240,6 +261,7 @@ export default async function VendorShowsPage({
             name="maxFee"
             type="number"
             min={1}
+            step={1}
             inputMode="numeric"
             defaultValue={maxFeeCents ? String(maxFeeCents / 100) : ""}
             className="mt-1 rounded border border-stone-300 px-2 py-2"
@@ -266,6 +288,10 @@ export default async function VendorShowsPage({
             <input type="checkbox" name="closed" value="1" defaultChecked={!deadlineOpen} />
             Include passed deadlines
           </label>
+          <label className="flex items-center gap-2">
+            <input type="checkbox" name="invite" value="1" defaultChecked={includeInvitationOnly} />
+            Include invitation-only shows
+          </label>
         </div>
         <div className="flex items-end">
           <button
@@ -286,6 +312,19 @@ export default async function VendorShowsPage({
               : `We couldn't find “${town}”. Try a nearby town, written like “Augusta, ME”.`}
         </p>
       )}
+      {requestedSort === "distance" && !origin && (
+        <p className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          {town
+            ? "We couldn't place that town, so these are sorted by show date."
+            : "Sorting by distance needs your town, so these are sorted by show date."}
+        </p>
+      )}
+      {requestedPage > page && result.rows.length > 0 && (
+        <p className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          There are only {totalPages} {totalPages === 1 ? "page" : "pages"} of results, so this is
+          the last one.
+        </p>
+      )}
       {radiusMiles && !origin && !town && (
         <p className="mt-4 rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           Type your town to filter by distance.
@@ -299,7 +338,8 @@ export default async function VendorShowsPage({
 
       <p className="mt-6 text-sm text-stone-600">
         {result.rows.length} {result.rows.length === 1 ? "show" : "shows"}
-        {originLabel ? `, distances from ${originLabel}` : ""}.
+        {originLabel ? `, straight-line distances from ${originLabel}` : ""}.
+        {villageNote && ` ${villageNote}`}
         {hiddenNotes.length > 0 && ` Not shown: ${hiddenNotes.join(", ")}.`}
       </p>
 
