@@ -72,7 +72,7 @@ async function getAllEvents() {
 }
 
 export default async function AdminEventCalendarPage() {
-  await requireAdmin({ allowReadonlyBearer: false });
+  await requireAdmin();
 
   const eventsList = await getAllEvents();
 

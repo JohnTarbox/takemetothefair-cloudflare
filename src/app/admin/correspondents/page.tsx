@@ -109,7 +109,7 @@ export default async function AdminCorrespondentsPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
-  await requireAdmin({ allowReadonlyBearer: false });
+  await requireAdmin();
 
   const params = await searchParams;
   const windowDays = Math.min(Math.max(Number(params.days) || 7, 1), 90);

@@ -1,13 +1,13 @@
 /**
  * OPE-1365 — requireAdmin() behaviour: same rule as the admin layout
- * (read-only Bearer OR an ADMIN session), redirect for everyone else.
+ * (an ADMIN session), redirect for everyone else. OPE-1924 retired the
+ * read-only Bearer, so a Bearer header no longer admits anyone.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const state = vi.hoisted(() => ({
   authorization: null as string | null,
   session: null as null | { user: { id: string; role: string } },
-  bearerOk: false,
 }));
 
 vi.mock("next/headers", () => ({
@@ -20,17 +20,12 @@ vi.mock("next/navigation", () => ({
   },
 }));
 vi.mock("@/lib/auth", () => ({ auth: async () => state.session }));
-vi.mock("@/lib/api-auth", () => ({
-  bearerTokenMatches: async (req: Request) =>
-    state.bearerOk && req.headers.get("authorization") === "Bearer good",
-}));
 
 import { requireAdmin, ADMIN_LOGIN_REDIRECT } from "@/lib/require-admin";
 
 beforeEach(() => {
   state.authorization = null;
   state.session = null;
-  state.bearerOk = false;
 });
 
 describe("requireAdmin", () => {
@@ -48,21 +43,8 @@ describe("requireAdmin", () => {
     await expect(requireAdmin()).resolves.toEqual(state.session);
   });
 
-  it("accepts the read-only Bearer token (returns null, no session needed)", async () => {
+  it("OPE-1924: a Bearer header without an admin session is redirected", async () => {
     state.authorization = "Bearer good";
-    state.bearerOk = true;
-    await expect(requireAdmin()).resolves.toBeNull();
-  });
-
-  it("a wrong Bearer falls through to the session check", async () => {
-    state.authorization = "Bearer bad";
-    state.bearerOk = true;
     await expect(requireAdmin()).rejects.toThrow("NEXT_REDIRECT");
-  });
-
-  it("allowReadonlyBearer:false refuses a valid Bearer without an admin session", async () => {
-    state.authorization = "Bearer good";
-    state.bearerOk = true;
-    await expect(requireAdmin({ allowReadonlyBearer: false })).rejects.toThrow("NEXT_REDIRECT");
   });
 });

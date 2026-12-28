@@ -2,7 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { drizzle } from "drizzle-orm/d1";
 import { eq, and, desc, inArray } from "drizzle-orm";
-import { canonicalParentSlugFor, timingSafeEqualString } from "@takemetothefair/utils";
+import { canonicalParentSlugFor } from "@takemetothefair/utils";
 import {
   vendors,
   events,
@@ -63,13 +63,9 @@ import { generateNonce, isNonceCspPath, nonceContentSecurityPolicy } from "@/lib
  *      hops) and 301 to the canonical slug. Covers both rename (title
  *      change regenerates slug — PUT /api/blog-posts/[slug]) and
  *      consolidation (DELETE ...?successor=<slug>) cases.
- *   5. Claude read-only Bearer method gate — for any request to /admin/* or
- *      /api/admin/* with `Authorization: Bearer <CLAUDE_READONLY_TOKEN>`,
- *      enforce that the method is one of GET/HEAD/OPTIONS. Anything else
- *      gets a 403 at the edge before any route handler runs. The actual
- *      authorize-by-Bearer happens in src/lib/api-auth.ts (for /api/admin
- *      routes) and src/app/admin/layout.tsx (for /admin pages); this gate is
- *      a defense-in-depth for the read-only invariant.
+ *   5. /admin/* and /api/admin/* pass straight through to the layout / route
+ *      handler, which authorize. (The read-only Claude Bearer method gate that
+ *      lived here was removed with the token on 2026-12-27, OPE-1924.)
  *
  * IndexNow key file path scope: the IndexNow spec ties the file's path to
  * the URL scope it authorizes. A file in a subdirectory (e.g.
@@ -136,11 +132,10 @@ export const config = {
     // so middleware serves it, matching only the `.md` shape so regular
     // `/help/<slug>` HTML pages don't invoke middleware.
     "/help/:file([^/]+\\.md)",
-    // Admin pages + admin API routes — for the Claude read-only Bearer
-    // method gate. Matcher does NOT cover /admin or /api/admin themselves
-    // (only `/<seg>/*` shapes), so the gate doesn't fire for the listing
-    // pages — no big deal because the gate is method-based, not path-based,
-    // and the layout/route auth still runs.
+    // Admin pages + admin API routes. They once carried the Claude read-only
+    // Bearer method gate (removed with the token, OPE-1924); kept in the
+    // matcher so admin requests keep the same middleware path (nonce CSP,
+    // the early pass-through in handleRouting).
     "/admin/:path*",
     "/api/admin/:path*",
     // OPE-1380 — every route that gets the per-request nonce CSP
@@ -185,25 +180,6 @@ const EVENT_STATIC_SUBROUTES = new Set([
 // app/blog/feed.xml/route.ts; any future static blog routes (e.g. an
 // /blog/archive page) should be added here.
 const BLOG_STATIC_SUBROUTES = new Set(["feed.xml"]);
-
-const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
-
-function bearerHeaderPresent(request: NextRequest): boolean {
-  const h = request.headers.get("authorization");
-  return !!h && h.startsWith("Bearer ");
-}
-
-async function bearerMatchesEnv(
-  request: NextRequest,
-  env: { CLAUDE_READONLY_TOKEN?: string }
-): Promise<boolean> {
-  const h = request.headers.get("authorization");
-  if (!h || !h.startsWith("Bearer ")) return false;
-  const presented = h.slice("Bearer ".length).trim();
-  if (!presented) return false;
-  const expected = env.CLAUDE_READONLY_TOKEN;
-  return timingSafeEqualString(presented, expected);
-}
 
 async function handleRouting(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -335,26 +311,10 @@ async function handleRouting(request: NextRequest) {
   // before headers() in render too (async-storage/request-store.js:33-38). Only
   // the Worker's own fetch sees them (a custom Worker entry — not shipped). Guarded by src/__tests__/middleware-no-flight-headers-ope1397.test.ts.
 
-  // ── /admin/* + /api/admin/* — read-only Bearer method gate ─────
-  // For requests carrying a valid CLAUDE_READONLY_TOKEN Bearer header,
-  // reject any non-safe method at the edge with 403. Bypass for cookie /
-  // X-Internal-Key auth flows (those don't carry an Authorization: Bearer
-  // header). Cheap: header check + one env read; no DB.
+  // ── /admin/* + /api/admin/* ─────
+  // The layout / route handler authorizes. Don't fall through to the keyfile
+  // / vendor branches below; they don't apply.
   if (pathname.startsWith("/admin/") || pathname.startsWith("/api/admin/")) {
-    if (bearerHeaderPresent(request) && (await bearerMatchesEnv(request, env))) {
-      if (!SAFE_METHODS.has(request.method)) {
-        return NextResponse.json(
-          {
-            error: "Read-only token cannot perform mutations",
-            method: request.method,
-          },
-          { status: 403 }
-        );
-      }
-    }
-    // Either no Bearer, wrong Bearer, or Bearer + safe method — let the
-    // layout / route handler authorize. Don't fall through to the keyfile
-    // / vendor branches below; they don't apply.
     return NextResponse.next();
   }
 
@@ -995,7 +955,7 @@ export async function middleware(request: NextRequest) {
   }
   if (isNonceCspPath(pathname)) {
     // Only /admin, /vendor/<x> and /promoter/<x> have routing work to do (the
-    // read-only Bearer gate, the singular→plural typo redirect). The other
+    // admin pass-through, the singular→plural typo redirect). The other
     // nonce routes skip handleRouting so A9 request sampling stays on the
     // public pages it was scoped to. No nonce route is a conditional-GET
     // candidate (matchConditionalRoute), so applyConditionalGet is skipped.
