@@ -571,8 +571,8 @@ export * from "./vendor-public-address";
 export * from "./image-url";
 
 // Hardening (2026-06-10): constant-time secret comparison, shared by the
-// main app and the MCP Worker so both verify INTERNAL_API_KEY /
-// CLAUDE_READONLY_TOKEN against the same audited implementation.
+// main app and the MCP Worker so both verify INTERNAL_API_KEY against the
+// same audited implementation.
 export * from "./timing-safe-equal";
 // OPE-1758: INTERNAL_API_KEY accept/send rules for zero-downtime rotation.
 export * from "./internal-key";

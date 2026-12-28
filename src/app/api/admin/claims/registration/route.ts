@@ -21,7 +21,7 @@ const bodySchema = z.object({
 });
 
 export const POST = withAuthorized(
-  { source: "api/admin/claims/registration", allowReadonlyBearer: false },
+  { source: "api/admin/claims/registration" },
   async ({ request, db, userId }) => {
     let parsed: z.infer<typeof bodySchema>;
     try {

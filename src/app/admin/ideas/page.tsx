@@ -40,7 +40,7 @@ export default async function AdminIdeasPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
-  await requireAdmin({ allowReadonlyBearer: false });
+  await requireAdmin();
 
   const sp = await searchParams;
   const status = (IDEA_STATUSES as readonly string[]).includes(sp.status ?? "")

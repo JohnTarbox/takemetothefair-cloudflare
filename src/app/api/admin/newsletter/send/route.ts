@@ -232,8 +232,7 @@ export const POST = withAuthorized(async ({ request, db, userId }) => {
   }
 
   // OPE-1722 — a BROADCAST (never a test send) leaves an admin_actions row
-  // naming who sent it. A POST cannot use the read-only Bearer, so a null
-  // userId here means X-Internal-Key — the MCP send_newsletter_broadcast tool.
+  // naming who sent it. A null userId here means X-Internal-Key — the MCP send_newsletter_broadcast tool.
   const auditBroadcast = (queuedCount: number, enqueueFailed: boolean) =>
     isBroadcast
       ? recordNewsletterBroadcast(db, {
