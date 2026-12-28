@@ -36,7 +36,7 @@ custom domain stay live through the soak as the rollback target.
   `AUTH_SECRET`, `NEXTAUTH_SECRET`, `NEXTAUTH_URL` (= `https://meetmeatthefair.com`),
   `RESEND_API_KEY`, `INTERNAL_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
   `FACEBOOK_CLIENT_ID`, `FACEBOOK_CLIENT_SECRET`, `TURNSTILE_SECRET_KEY`,
-  `CLAUDE_READONLY_TOKEN`, `INDEXNOW_KEY`, `CLOUDFLARE_BROWSER_RENDERING_TOKEN`,
+  `INDEXNOW_KEY`, `CLOUDFLARE_BROWSER_RENDERING_TOKEN`,
   plus any others the Pages project has. (Values live write-only on the Pages
   project — John supplies them.)
 - **INTERNAL_API_KEY must match** the value the MCP Worker expects (cross-Worker
