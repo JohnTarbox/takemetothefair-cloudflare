@@ -18,8 +18,10 @@
  *   (a) no `fire` from ANY lane for 75 min → Battleship / WSL / cron is down;
  *   (b) a lane's first `refused` since its last `run` is over 2 h old → stuck,
  *       with the reason; repeated every 4 h while stuck; "cleared" on the next run;
- *   (c) a lane has had no `run` for 7 h (the pre-check forces a real run at
- *       least every 6 h, so a healthy lane never gets there). ONE alert covers all
+ *   (c) a lane has had no `run` for 10 h. The pre-check forces a real run 6 h
+ *       after the last one STARTED, cron adds up to 30 min, a run may take 3 h
+ *       (RUN_TIMEOUT), and `run` is posted only when it ENDS, so a healthy lane can
+ *       go 9.5 h (organize went 8.6 h on 2026-12-16). ONE alert covers all
  *       lanes (John, 2026-12-28): a usage limit stops all five together, at
  *       different hours. One mail opens it, an update goes out at most every 4 h
  *       when another lane joins, and one mail closes it once every named lane has
@@ -70,11 +72,23 @@ export const HOST_SILENCE_THRESHOLD_MS = 75 * 60 * 1000;
 export const REFUSED_STUCK_MS = 2 * 60 * 60 * 1000;
 /** (b) while stuck, mail again this often. */
 export const REFUSED_REPEAT_MS = 4 * 60 * 60 * 1000;
-/** (c) no real run for this long (pre-check HEARTBEAT = 6h, so 7h is never healthy). */
-export const NO_RUN_THRESHOLD_MS = 7 * 60 * 60 * 1000;
+/** (c) no completed run for this long. Healthy maximum is 9.5h, see above (John, 2026-12-28). */
+export const NO_RUN_THRESHOLD_MS = 10 * 60 * 60 * 1000;
 
 /** (c) while the alert is open, name newly stopped lanes at most this often. */
 export const NO_RUN_UPDATE_MS = 4 * 60 * 60 * 1000;
+
+/**
+ * (c) opens or grows only if some lane fired this recently. The lanes' fires are at
+ * most 6 min apart, so an older newest fire means cron may have just stopped, which
+ * is (a)'s alarm once 75 min have passed.
+ */
+export const CRON_FRESH_MS = 15 * 60 * 1000;
+/**
+ * (b) a `fire` this recent may still be waiting for its own `refused` post (git
+ * fetch, its 20 s retry, then the curl).
+ */
+export const FIRE_SETTLE_MS = 2 * 60 * 1000;
 
 export const NOTE_MAX = 300;
 
@@ -144,7 +158,7 @@ export interface LaneVerdict {
   refusedReason: string | null;
   /** (b) ok | stuck */
   refused: "ok" | "stuck";
-  /** (c) ok | stale (no run for 7h, or named in the open alert) | dormant (nothing posted yet) */
+  /** (c) ok | stale (no run for 10h, or named in the open alert) | dormant (nothing posted yet) */
   noRun: "ok" | "stale" | "dormant";
 }
 
@@ -173,7 +187,7 @@ interface StoppedLane {
   lane: string;
   runAt: Date | null;
   fireAt: Date | null;
-  /** Epoch ms the 7h clock started from. */
+  /** Epoch ms the 10h clock started from. */
   clockStart: number | null;
 }
 
@@ -188,8 +202,11 @@ function noRunSubject(stopped: StoppedLane[], now: Date, update: boolean): strin
   return `🚨 ${update ? "Now " : ""}${stopped.length} lanes with no completed queue run: ${names}`;
 }
 
-const noRunLine = (l: StoppedLane) =>
-  `${l.lane}: last completed run ${l.runAt?.toISOString() ?? "none recorded"}, last cron fire ${l.fireAt?.toISOString() ?? "none"}.`;
+const noRunLine = (l: StoppedLane, now: Date) => {
+  const laneCronDead =
+    l.fireAt !== null && now.getTime() - l.fireAt.getTime() > HOST_SILENCE_THRESHOLD_MS;
+  return `${l.lane}: last completed run ${l.runAt?.toISOString() ?? "none recorded"}, last cron fire ${l.fireAt?.toISOString() ?? "none"}${laneCronDead ? " (this lane's own cron has stopped firing)" : ""}.`;
+};
 
 export async function runHostSilenceWatch(
   env: HostWatchEnv,
@@ -253,7 +270,7 @@ export async function runHostSilenceWatch(
   const lanes: LaneVerdict[] = [];
   /** Named in the open (c) alert and no run since. */
   const stillStopped: StoppedLane[] = [];
-  /** Over 7h without a run and not yet named. */
+  /** Over 10h without a run and not yet named. */
   const newlyStopped: StoppedLane[] = [];
   /** Every lane the open alert has named, recovered or not. */
   const named: string[] = [];
@@ -270,7 +287,11 @@ export async function runHostSilenceWatch(
     // The latest post from this lane was a refusal. A fire that then passed the
     // worktree sync and skipped (rc=4) posts no run, so without this a single
     // refusal followed by quiet skips read as "stuck" (review finding, PR #1982).
-    const latestRefused = (byCode.get(hostCode(lane))?.note ?? "").startsWith("refused");
+    // A fire seconds old has not said yet: the MMATF lane fires at :00, as this watch
+    // reads. The row still existing then means every earlier invocation was refused.
+    const fireSettling = fireAt !== null && now.getTime() - fireAt.getTime() < FIRE_SETTLE_MS;
+    const latestRefused =
+      fireSettling || (byCode.get(hostCode(lane))?.note ?? "").startsWith("refused");
 
     // (b) refused and stuck
     const refusedKey = `refused:${lane}`;
@@ -324,7 +345,7 @@ export async function runHostSilenceWatch(
       next.set(refusedKey, prevRefused.state === "stuck" ? prev.get(refusedKey)! : "ok");
     }
 
-    // (c) The 7h clock starts at the last run, or at `clock:<lane>` if that is later:
+    // (c) The 10h clock starts at the last run, or at `clock:<lane>` if that is later:
     // when the machine came back, when a (b) alarm cleared, or, for a lane that has
     // never posted a run, the first hour the watch saw it fire. Those give the lane
     // time to finish a run before (c) speaks. They never count as a recovery.
@@ -372,22 +393,24 @@ export async function runHostSilenceWatch(
   const prevAlert = prev.get(NO_RUN_ALERT_KEY);
   const lastAlertMin = splitAt(prevAlert).at;
   if (prevAlert) next.set(NO_RUN_ALERT_KEY, prevAlert);
+  const cronFresh = newestFire !== null && now.getTime() - newestFire.getTime() <= CRON_FRESH_MS;
   if (!machineDown) {
     if (newlyStopped.length > 0) {
       const update = lastAlertMin !== null;
       // One minute of slack: both times are floored to the minute.
-      if (!update || (nowMin - lastAlertMin) * 60_000 >= NO_RUN_UPDATE_MS - 60_000) {
+      const due = !update || (nowMin - lastAlertMin) * 60_000 >= NO_RUN_UPDATE_MS - 60_000;
+      if (cronFresh && due) {
         const all = [...stillStopped, ...newlyStopped];
         mails.push({
           lane: "lanes",
           kind: update ? "norun-update" : "norun",
           subject: noRunSubject(all, now, update),
           body: [
-            ...all.map((l) => noRunLine(l)),
+            ...all.map((l) => noRunLine(l, now)),
             all.length > 1
-              ? "Cron is firing, but these lanes' runs are not finishing. More than one lane usually means a shared cause, such as the weekly usage limit."
-              : "Cron is firing, but this lane's runs are not finishing, or are exiting with an error.",
-            "The pre-check forces a real run at least every 6 hours, so a healthy lane never reaches 7. Check ~/logs/queue-<agent>.log on Battleship. You'll get an update at most every 4 hours if another lane stops, and one mail when every lane named has completed a run. (OPE-1889)",
+              ? "Battleship's cron is firing, but these lanes have not completed a run. More than one lane usually means a shared cause, such as the weekly usage limit."
+              : "Battleship's cron is firing, but this lane has not completed a run: its runs may be failing, being killed, or not starting.",
+            "A healthy lane completes a run at least every 9.5 hours. Check ~/logs/queue-<agent>.log on Battleship. You'll get an update at most every 4 hours if another lane stops, and one mail when every lane named has completed a run. (OPE-1889)",
           ],
           onSent: [
             [NO_RUN_ALERT_KEY, `open@${nowMin}`],
