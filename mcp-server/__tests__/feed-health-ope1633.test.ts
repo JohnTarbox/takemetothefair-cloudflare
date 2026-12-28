@@ -14,6 +14,7 @@ import {
   evaluateFreshness,
   evaluateReadHealth,
   fillCounts,
+  FILL_MIN_ITEMS,
   isTransportFailure,
   type ReadSample,
 } from "../src/feeds/health.js";
@@ -144,6 +145,26 @@ describe("format_drift", () => {
     expect(byCheck(evaluateReadHealth(ok({ titleFilled: 7 }), base), "format_drift")!.tripped).toBe(
       false
     );
+  });
+
+  it("(c) OPE-1928: a shrinking small feed is not drift (Saco Main St, Dec 2026)", () => {
+    // 4 items with 3 venues, then the season ends: 1 item, no venue. Same format.
+    const base = Array.from({ length: 8 }, () =>
+      ok({ itemsRead: 4, included: 4, titleFilled: 4, startFilled: 4, venueFilled: 3 })
+    );
+    const one = ok({ itemsRead: 1, included: 1, titleFilled: 1, startFilled: 1, venueFilled: 0 });
+    expect(byCheck(evaluateReadHealth(one, base), "format_drift")!.tripped).toBe(false);
+    // At FILL_MIN_ITEMS the share is compared again, and a real drop still trips.
+    const five = ok({
+      itemsRead: FILL_MIN_ITEMS,
+      included: FILL_MIN_ITEMS,
+      titleFilled: FILL_MIN_ITEMS,
+      startFilled: FILL_MIN_ITEMS,
+      venueFilled: 0,
+    });
+    const r = byCheck(evaluateReadHealth(five, base), "format_drift")!;
+    expect(r.tripped).toBe(true);
+    expect(r.detail).toContain("venue filled on 0%");
   });
 
   it("(b) more unmappable items than the feed's own baseline max trips; its usual skip does not", () => {
