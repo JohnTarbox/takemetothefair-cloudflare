@@ -421,6 +421,104 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     expect(sent[0].text).toContain("own cron has stopped firing");
   });
 
+  it("(b) one refusal before an outage never reads as a streak when the machine returns", async () => {
+    const lane = "developer-cardworks";
+    await allHealthy(0);
+    await post(lane, "fire", 36, "cron fire");
+    await post(lane, "refused", 36, "git fetch failed");
+    for (let h = 1; h <= 9; h++) await watch(hrs(h));
+    // Back at 9h50: other lanes fire before the 10h watch, this one only after it.
+    await post("developer-aprs", "fire", hrs(9) + 54, "cron fire");
+    await watch(hrs(10));
+    expect(sent.map((m) => m.subject)).toEqual([
+      expect.stringContaining("Battleship silent"),
+      expect.stringContaining("Battleship is back"),
+    ]);
+    // Refused again on its first fire back: the 2h clock starts here, not before the outage.
+    for (let m = hrs(10) + 6; m <= hrs(13); m += 30) {
+      for (const l of others(lane)) await post(l, "run", m);
+      await post(lane, "fire", m, "cron fire");
+      await post(lane, "refused", m, "git fetch failed");
+      if (m === hrs(11) + 36) await watch(hrs(12));
+    }
+    expect(sent).toHaveLength(2);
+    await watch(hrs(13));
+    expect(sent).toHaveLength(3);
+    expect(sent[2].subject).toContain("developer-cardworks refused for 2.9 h");
+  });
+
+  it("(b) the streak also restarts when the first post back is a refusal whose fire post was lost", async () => {
+    const lane = "developer-cardworks";
+    await allHealthy(0);
+    await post(lane, "refused", 36, "git fetch failed");
+    await watch(hrs(3)); // silent
+    for (const l of others(lane)) await post(l, "run", hrs(4) - 6);
+    await post(lane, "refused", hrs(4) - 5, "git fetch failed"); // no fire post before it
+    await watch(hrs(4));
+    expect(sent.some((m) => /refused/.test(m.subject))).toBe(false);
+  });
+
+  it("(b) a lane still refused after an outage is not mailed as cleared, even between its two posts", async () => {
+    const lane = "developer-claude-code";
+    await allHealthy(0);
+    const refuse = async (m: number) => {
+      for (const l of others(lane)) await post(l, "run", m);
+      await post(lane, "fire", m, "cron fire");
+      await post(lane, "refused", m, "uncommitted changes: a.ts");
+    };
+    for (let m = 30; m <= hrs(3); m += 30) await refuse(m);
+    await watch(hrs(3) + 5); // stuck
+    await watch(hrs(5)); // silent
+    await post(lane, "fire", hrs(8), "cron fire");
+    await watch(hrs(8)); // back; this fire's refused post has not arrived
+    expect(sent.map((m) => m.subject)).toEqual([
+      expect.stringContaining("refused for 2.6 h"),
+      expect.stringContaining("Battleship silent"),
+      expect.stringContaining("Battleship is back"),
+    ]);
+  });
+
+  it("(b) a run between two refusal streaks sends its cleared mail, and the new streak is a new alarm", async () => {
+    const lane = "developer-organize";
+    await allHealthy(0);
+    const refuse = async (from: number, to: number) => {
+      for (let m = from; m <= to; m += 30) {
+        for (const l of others(lane)) await post(l, "run", m);
+        await post(lane, "fire", m, "cron fire");
+        await post(lane, "refused", m, "uncommitted changes: a.ts");
+      }
+    };
+    await refuse(30, hrs(3));
+    await watch(hrs(3) + 5);
+    await refuse(hrs(3) + 30, hrs(4));
+    await post(lane, "run", hrs(4) + 20);
+    await refuse(hrs(4) + 36, hrs(5));
+    await watch(hrs(5));
+    await refuse(hrs(5) + 6, hrs(7));
+    await watch(hrs(7));
+    expect(sent.map((m) => m.subject)).toEqual([
+      expect.stringContaining("developer-organize refused for 2.6 h"),
+      "✅ developer-organize completed a queue run after being refused",
+      expect.stringContaining("developer-organize refused for 2.4 h"),
+    ]);
+    expect(sent[1].text).toContain("refused again since");
+  });
+
+  it("(c) picks up a refused lane whose own cron then dies, once (b) goes quiet", async () => {
+    const lane = "developer-organize";
+    await allHealthy(0);
+    for (let h = 1; h <= 12; h++) {
+      for (const l of others(lane)) await post(l, "run", hrs(h) - 5);
+      if (h <= 4) {
+        await post(lane, "fire", hrs(h) - 5, "cron fire");
+        await post(lane, "refused", hrs(h) - 5, "uncommitted changes: a.ts");
+      }
+      await watch(hrs(h));
+    }
+    expect(noRunMails()).toHaveLength(1);
+    expect(noRunMails()[0].text).toContain("own cron has stopped firing");
+  });
+
   it("(c) a failed send neither opens nor closes the alert", async () => {
     await allHealthy(0);
     const fires = async (h: number, kind: string) => {

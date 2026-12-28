@@ -290,18 +290,28 @@ export async function runHostSilenceWatch(
     // A fire seconds old has not said yet: the MMATF lane fires at :00, as this watch
     // reads. The row still existing then means every earlier invocation was refused.
     const fireSettling = fireAt !== null && now.getTime() - fireAt.getTime() < FIRE_SETTLE_MS;
+    // A post older than the silence threshold says nothing about now: the machine may
+    // have been down since, and this lane has not fired yet.
+    const laneFresh =
+      fireAt !== null && now.getTime() - fireAt.getTime() <= HOST_SILENCE_THRESHOLD_MS;
     const latestRefused =
-      fireSettling || (byCode.get(hostCode(lane))?.note ?? "").startsWith("refused");
+      laneFresh && (fireSettling || (byCode.get(hostCode(lane))?.note ?? "").startsWith("refused"));
 
     // (b) refused and stuck
     const refusedKey = `refused:${lane}`;
     const prevRefused = splitAt(prev.get(refusedKey));
     const stuck =
       refusedAt !== null && latestRefused && now.getTime() - refusedAt.getTime() > REFUSED_STUCK_MS;
+    // A run since the last (b) mail ends that alarm, even if a new streak has begun.
+    const ranSinceMail =
+      prevRefused.state === "stuck" &&
+      prevRefused.at !== null &&
+      runAt !== null &&
+      toMin(runAt) >= prevRefused.at;
     if (machineDown) {
       // (a) speaks for every lane while the machine is down; hold (b) as it was.
       next.set(refusedKey, prev.get(refusedKey) ?? "ok");
-    } else if (stuck) {
+    } else if (stuck && !ranSinceMail) {
       const due =
         prevRefused.state !== "stuck" ||
         prevRefused.at === null ||
@@ -324,7 +334,7 @@ export async function runHostSilenceWatch(
           onSent: [[refusedKey, `stuck@${nowMin}`]],
         });
       }
-    } else if (prevRefused.state === "stuck" && refusedAt === null) {
+    } else if (prevRefused.state === "stuck" && (refusedAt === null || ranSinceMail)) {
       // Was stuck; the refusal streak is gone (a run, or a fire that was not
       // refused, removed the row): cleared. While the row still exists but the
       // latest post is not a refusal (a race with the fire, or a skip before the
@@ -333,9 +343,13 @@ export async function runHostSilenceWatch(
       mails.push({
         lane,
         kind: "refused-cleared",
-        subject: `✅ ${lane} is no longer being refused`,
+        subject: refusedAt
+          ? `✅ ${lane} completed a queue run after being refused`
+          : `✅ ${lane} is no longer being refused`,
         body: [
-          `${lane}'s latest cron fires were not refused. Last real run: ${runAt?.toISOString() ?? "none recorded"}. (OPE-1889)`,
+          refusedAt
+            ? `${lane} completed a run at ${runAt?.toISOString()}. It has been refused again since ${refusedAt.toISOString()}; you'll get a new mail if that lasts over 2 hours. (OPE-1889)`
+            : `${lane}'s latest cron fires were not refused. Last real run: ${runAt?.toISOString() ?? "none recorded"}. (OPE-1889)`,
         ],
         onSent: [[refusedKey, "ok"]],
       });
@@ -350,8 +364,9 @@ export async function runHostSilenceWatch(
     // never posted a run, the first hour the watch saw it fire. Those give the lane
     // time to finish a run before (c) speaks. They never count as a recovery.
     const clockKey = `clock:${lane}`;
-    const refusalOpen = stuck || prevRefused.state === "stuck";
-    const refusalCleared = refusalOpen && !stuck && refusedAt === null;
+    const refusalCleared = prevRefused.state === "stuck" && refusedAt === null;
+    // (b) goes quiet about a lane whose own cron has died, so (c) must not wait for it.
+    const refusalOpen = stuck || (prevRefused.state === "stuck" && laneFresh);
     let clockMin = splitAt(prev.get(clockKey)).at;
     if (!machineDown && (hostCameBack || refusalCleared)) clockMin = nowMin;
     if (!runAt && fireAt && clockMin === null) clockMin = nowMin;
@@ -513,7 +528,8 @@ async function upsertHostRow(d1: D1Database, code: string, note: string | null, 
  * Every post (any kind) stamps the fire row: a run or a refusal also proves cron
  * fired. `run` stamps the run row and deletes the refusal row. `refused` keeps the
  * FIRST refusal of the current streak (time), refreshing only its reason. A `fire`
- * whose previous invocation was not refused ends the streak (deletes the row).
+ * whose previous invocation was not refused ends the streak (deletes the row). A post
+ * after more than 75 min of silence restarts the streak's clock.
  */
 export async function recordHostHeartbeat(
   d1: D1Database,
@@ -528,17 +544,30 @@ export async function recordHostHeartbeat(
     capped = `refused: ${capped ?? ""}`.slice(0, NOTE_MAX);
   }
   const db = getDb(d1);
+  // The lane's previous post, before this one replaces it.
+  const [last] =
+    kind === "run"
+      ? []
+      : await db
+          .select({ note: agentHeartbeats.note, lastSeenAt: agentHeartbeats.lastSeenAt })
+          .from(agentHeartbeats)
+          .where(eq(agentHeartbeats.agentCode, hostCode(lane)))
+          .limit(1);
+  // After an outage a streak restarts from now: nothing was refused while cron was off.
+  const afterGap =
+    last !== undefined && now.getTime() - last.lastSeenAt.getTime() > HOST_SILENCE_THRESHOLD_MS;
   if (kind === "fire") {
     // A fire whose previous invocation was NOT refused (it ran, skipped, or was
     // lock-held by a live run) ends any refusal streak, so the next refusal
     // starts a fresh 2h clock instead of inheriting an old first-refusal time.
-    const [last] = await db
-      .select({ note: agentHeartbeats.note })
-      .from(agentHeartbeats)
-      .where(eq(agentHeartbeats.agentCode, hostCode(lane)))
-      .limit(1);
     if (!(last?.note ?? "").startsWith("refused")) {
       await db.delete(agentHeartbeats).where(eq(agentHeartbeats.agentCode, hostRefusedCode(lane)));
+    } else if (afterGap) {
+      // Kept, not deleted: this fire may be refused too, and a missing row reads as cleared.
+      await db
+        .update(agentHeartbeats)
+        .set({ lastSeenAt: now })
+        .where(eq(agentHeartbeats.agentCode, hostRefusedCode(lane)));
     }
   }
   await upsertHostRow(d1, hostCode(lane), capped, now);
@@ -555,7 +584,10 @@ export async function recordHostHeartbeat(
         lastSeenAt: now,
         note: capped,
       })
-      .onConflictDoUpdate({ target: agentHeartbeats.agentCode, set: { note: capped } });
+      .onConflictDoUpdate({
+        target: agentHeartbeats.agentCode,
+        set: afterGap ? { note: capped, lastSeenAt: now } : { note: capped },
+      });
   }
 }
 
