@@ -60,6 +60,40 @@ export function hasOnboardingAsk(senderText: string): boolean {
   return ONBOARDING_ASK.some((re) => re.test(senderText));
 }
 
+/**
+ * OPE-1921 — a business asking to be put in our vendor or business DIRECTORY.
+ * An out-of-state bakery asked for "a free basic listing in your event and food
+ * vendor directory" in a first email, named no events of its own, and was
+ * classified `promoter_onboarding` — so it was offered a promoter account. A first email has no vendor history for the rule below to
+ * find, so the request's own words have to carry it.
+ */
+const DIRECTORY_REQUEST =
+  /\b(?:vendor|vendors|business|food vendor|maker|makers|artisan|exhibitor|merchant)\s+(?:directory|listing|profile)\b/i;
+
+/**
+ * Words an ORGANIZER uses about their own event or place: "our church holds a
+ * craft fair", "the Grange hosts a sale", "I'm organizing a vendor fair", "I'm
+ * the coordinator of the farmers market", "we're a venue", "our craft show".
+ * A directory request carrying any of these is left to the classifier, which
+ * may rightly call it promoter_onboarding. Vendors rarely write these, and when
+ * one does, leaving the verdict alone only keeps today's behaviour.
+ */
+const ORGANIZER_CUE = new RegExp(
+  [
+    String.raw`\b(?:holds?|hosts?|hosting|holding)\s+(?:a|an|the|our|its|their)\b`,
+    String.raw`\b(?:organi[sz](?:e|es|ed|ing|er|ers)|coordinat(?:e|es|ed|ing|or|ors))\b`,
+    String.raw`\b(?:puts?|putting)\s+on\s+(?:a|an|the|our)\b`,
+    String.raw`\bruns?\s+(?:a|an|the|our)\s+(?:[\w'’-]+\s+){0,3}(?:fair|show|festival|market|expo|bazaar|sale)\b`,
+    String.raw`\b(?:we're|we\s+are|i'm|i\s+am)\s+(?:a|an|the)\s+(?:[\w'’-]+\s+){0,2}venue\b`,
+    String.raw`\bour\s+(?:annual\s+)?(?:[\w'’-]+\s+){0,3}(?:fair|show|festival|market|expo|bazaar|sale|event)s?\b`,
+  ].join("|"),
+  "i"
+);
+
+export function isVendorDirectoryRequest(senderText: string): boolean {
+  return DIRECTORY_REQUEST.test(senderText) && !ORGANIZER_CUE.test(senderText);
+}
+
 /** An earlier email from this address that was in the vendor lane, or null. */
 export async function findPriorVendorEmail(
   db: Db,
@@ -93,11 +127,15 @@ export async function keepInVendorLane(
   intents: IntentClassification[],
   input: { isReply: boolean; senderText: string; fromAddress: string; before: Date }
 ): Promise<IntentClassification[]> {
-  if (!input.isReply) return intents;
   if (!intents.some((c) => c.intent === "promoter_onboarding")) return intents;
   if (hasOnboardingAsk(input.senderText)) return intents;
-  const prior = await findPriorVendorEmail(db, input);
-  if (!prior) return intents;
+  // OPE-1921 — a directory request in the sender's own words, reply or not.
+  const directory = isVendorDirectoryRequest(input.senderText);
+  const prior = directory || !input.isReply ? null : await findPriorVendorEmail(db, input);
+  if (!directory && !prior) return intents;
+  const why = directory
+    ? "asks for a vendor or business directory listing and names no events of its own (OPE-1921)"
+    : `reply in a vendor conversation, earlier email ${prior}`;
   // One vendor verdict is enough: never two children asking the same thing.
   const hasVendor = intents.some((c) => c.intent === "vendor_inquiry");
   return intents.flatMap((c): IntentClassification[] => {
@@ -107,7 +145,7 @@ export async function keepInVendorLane(
       {
         ...c,
         intent: "vendor_inquiry",
-        rationale: `${c.rationale} [kept in the vendor lane: reply in a vendor conversation, earlier email ${prior}]`,
+        rationale: `${c.rationale} [kept in the vendor lane: ${why}]`,
       },
     ];
   });
