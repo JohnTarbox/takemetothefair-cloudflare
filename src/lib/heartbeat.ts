@@ -134,6 +134,8 @@ export function demandConditionalEvidence(
 
 /** OPE-1926 — extraction methods that read a fetched page (prod: `ai`, `json-ld`). */
 export const SNAPSHOT_EXTRACTION_METHODS = ["ai", "json-ld"] as const;
+/** OPE-1926 — source_type values the email pipeline gives a url-source citation (pipeline-citations.ts sourceTypeFor). */
+export const SNAPSHOT_PIPELINE_SOURCE_TYPES = ["official_website", "other"] as const;
 /** OPE-1926 — how far back the citation-source-snapshot probe looks for an owed snapshot. */
 export const CITATION_SNAPSHOT_LOOKBACK_DAYS = 30;
 /** OPE-1926 — an event created this soon after an email arrived was created BY that email's pipeline. */
@@ -893,6 +895,19 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     expectedWindowHours: 6,
     lastEvidenceAt: async (db) => {
       const since = new Date(Date.now() - CITATION_SNAPSHOT_LOOKBACK_DAYS * 24 * MS_PER_HOUR);
+      // OPE-1926 round 3 — both subqueries see ONLY the pipeline writer's own
+      // url-source rows (pipeline-citations.ts: createdBy null, sourceType from
+      // sourceTypeFor → official_website | other), written within 6h of the
+      // event's creation (the writer runs right after it). Without this, a later hand-written MCP/operator http
+      // citation (createdBy set) on a poster-only `ai` creation read as a missed
+      // snapshot (false P1 red), and a hand-supplied hash could mask a real miss
+      // (false green). The time bound also keeps out the two other null-creator
+      // writers of the same shape (feeds/provenance.ts, goodwill/flip-event-field.ts),
+      // which write later, not at creation.
+      const pipelineRow = sql`${eventDataCitations.createdBy} IS NULL AND ${eventDataCitations.sourceType} IN (${sql.join(
+        SNAPSHOT_PIPELINE_SOURCE_TYPES.map((t) => sql`${t}`),
+        sql`, `
+      )}) AND ${eventDataCitations.createdAt} <= ${events.createdAt} + ${SNAPSHOT_CREATED_WITHIN_SECONDS}`;
       const [owed] = await db
         .select({ t: events.createdAt })
         .from(inboundEmails)
@@ -903,8 +918,8 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
             sql`${events.createdAt} <= ${inboundEmails.receivedAt} + ${SNAPSHOT_CREATED_WITHIN_SECONDS}`,
             gte(events.createdAt, since),
             inArray(inboundEmails.extractionMethod, [...SNAPSHOT_EXTRACTION_METHODS]),
-            sql`EXISTS (SELECT 1 FROM ${eventDataCitations} WHERE ${eventDataCitations.eventId} = ${events.id} AND ${eventDataCitations.sourceUrl} LIKE 'http%')`,
-            sql`NOT EXISTS (SELECT 1 FROM ${eventDataCitations} WHERE ${eventDataCitations.eventId} = ${events.id} AND ${eventDataCitations.sourceContentHash} IS NOT NULL)`
+            sql`EXISTS (SELECT 1 FROM ${eventDataCitations} WHERE ${eventDataCitations.eventId} = ${events.id} AND ${pipelineRow} AND ${eventDataCitations.sourceUrl} LIKE 'http%')`,
+            sql`NOT EXISTS (SELECT 1 FROM ${eventDataCitations} WHERE ${eventDataCitations.eventId} = ${events.id} AND ${pipelineRow} AND ${eventDataCitations.sourceContentHash} IS NOT NULL)`
           )
         )
         .orderBy(events.createdAt)

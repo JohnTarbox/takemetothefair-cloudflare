@@ -22,7 +22,8 @@ const SCHEMA_SQL = `
   );
   CREATE TABLE events (id TEXT PRIMARY KEY, created_at INTEGER);
   CREATE TABLE event_data_citations (
-    id TEXT PRIMARY KEY, event_id TEXT NOT NULL, source_url TEXT, source_content_hash TEXT, created_at INTEGER
+    id TEXT PRIMARY KEY, event_id TEXT NOT NULL, source_url TEXT, source_content_hash TEXT, created_at INTEGER,
+    source_type TEXT NOT NULL DEFAULT 'other', created_by TEXT
   );
 `;
 const NAME = "citation-source-snapshot";
@@ -51,12 +52,28 @@ const created = (
     .run(emailId, T(at), eventId, method);
   raw.prepare(`INSERT INTO events (id, created_at) VALUES (?, ?)`).run(eventId, T(at) + secs);
 };
-const cite = (eventId: string, url: string, hash: string | null, at: string) =>
+/** A citation. Defaults are the email pipeline's own url-source row
+ *  (pipeline-citations.ts: createdBy null, sourceType official_website|other). */
+const cite = (
+  eventId: string,
+  url: string,
+  hash: string | null,
+  at: string,
+  opts: { sourceType?: string; createdBy?: string | null } = {}
+) =>
   raw
     .prepare(
-      `INSERT INTO event_data_citations (id, event_id, source_url, source_content_hash, created_at) VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO event_data_citations (id, event_id, source_url, source_content_hash, created_at, source_type, created_by) VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(`c${++seq}`, eventId, url, hash, T(at));
+    .run(
+      `c${++seq}`,
+      eventId,
+      url,
+      hash,
+      T(at),
+      opts.sourceType ?? "other",
+      opts.createdBy ?? null
+    );
 const PAGE = "https://example.org/fair";
 const count = (t: string) => (raw.prepare(`SELECT COUNT(*) n FROM ${t}`).get() as { n: number }).n;
 
@@ -146,6 +163,50 @@ describe("OPE-1926 citation-source-snapshot probe, armed as owed work", () => {
     const red = await verdict(new Date(Date.parse("2026-12-26T00:00:00Z") + 12 * H));
     expect(red).not.toBeNull();
     expect(red!.firstDetectedAt).toBe("2026-12-20T00:00:30.000Z");
+  });
+
+  describe("round 3: only the pipeline writer's own rows count (review of #2037)", () => {
+    it("a LATER hand-written http citation on a poster-only `ai` creation owes nothing", async () => {
+      created("e-poster", "ev-poster", "2026-12-20T00:00:00Z", "ai");
+      cite("ev-poster", "email://x@example.org/attachment/p.png", null, "2026-12-20T00:00:31Z", {
+        sourceType: "user_submitted",
+      });
+      // Operator/MCP citation two days later (createdBy set).
+      cite("ev-poster", PAGE, null, "2026-12-22T00:00:00Z", { createdBy: "user-john" });
+      expect(await verdict(new Date("2026-12-27T00:00:00Z"))).toBeNull();
+    });
+
+    it("a LATER null-creator row (feeds/provenance, goodwill flip) owes nothing: the 6h bound", async () => {
+      created("e-feed", "ev-feed", "2026-12-20T00:00:00Z", "ai");
+      cite("ev-feed", "https://feed.example.org/e", null, "2026-12-23T00:00:00Z", {
+        sourceType: "official_website",
+      });
+      expect(count("event_data_citations")).toBe(1);
+      expect(await verdict(new Date("2026-12-27T00:00:00Z"))).toBeNull();
+    });
+
+    it("a user_submitted http citation (submit route, vendor fee) at creation owes nothing", async () => {
+      created("e-sub", "ev-sub", "2026-12-26T00:00:00Z", "ai");
+      cite("ev-sub", PAGE, null, "2026-12-26T00:00:31Z", { sourceType: "user_submitted" });
+      expect(await verdict(new Date("2026-12-27T00:00:00Z"))).toBeNull();
+    });
+
+    it("DRIVEN TO FAILURE: a hand-supplied hash does NOT mask a pipeline row that missed its snapshot", async () => {
+      created("e1", "ev-1", "2026-12-26T00:00:00Z", "ai");
+      cite("ev-1", PAGE, null, "2026-12-26T00:00:31Z");
+      cite("ev-1", "https://other.example.org", "handhash", "2026-12-26T01:00:00Z", {
+        createdBy: "user-john",
+      });
+      const red = await verdict(new Date("2026-12-27T00:00:00Z"));
+      expect(red).not.toBeNull();
+      expect(red!.firstDetectedAt).toBe("2026-12-26T00:00:30.000Z");
+    });
+
+    it("official_website pipeline rows count the same as `other`", async () => {
+      created("e-ow", "ev-ow", "2026-12-26T00:00:00Z", "json-ld");
+      cite("ev-ow", PAGE, null, "2026-12-26T00:00:31Z", { sourceType: "official_website" });
+      expect(await verdict(new Date("2026-12-27T00:00:00Z"))).not.toBeNull();
+    });
   });
 
   it("ignores creations older than the 30-day lookback", async () => {
