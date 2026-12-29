@@ -9,7 +9,9 @@
  * chainable stub, no real D1 spin-up.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { notifyApprovalIfNeeded } from "../approval-notification";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { notifyApprovalIfNeeded, ORGANIZER_LINK_ASK } from "../approval-notification";
 import * as schema from "../db/schema";
 
 interface FakeEventRow {
@@ -194,5 +196,42 @@ describe("notifyApprovalIfNeeded — happy path", () => {
     });
     await notifyApprovalIfNeeded(db, { EMAIL_JOBS: queue }, "evt_123");
     expect(callOrder).toEqual(["queue", "update"]);
+  });
+});
+
+describe("OPE-1938 — organizer link ask", () => {
+  it("adds the approved paragraph once, before the closing thanks", async () => {
+    const { db } = makeDb(baseRow);
+    const { queue, send } = makeQueue();
+    await notifyApprovalIfNeeded(db, { EMAIL_JOBS: queue }, "evt_123");
+    const msg = send.mock.calls[0][0] as { text: string; html: string };
+    expect(msg.text.split(ORGANIZER_LINK_ASK)).toHaveLength(2);
+    expect(msg.text.startsWith("Good news")).toBe(true);
+    expect(msg.text.indexOf(ORGANIZER_LINK_ASK)).toBeLessThan(
+      msg.text.indexOf("Thanks for helping us keep the directory current.")
+    );
+    expect(msg.text.indexOf("See the live listing:")).toBeLessThan(
+      msg.text.indexOf(ORGANIZER_LINK_ASK)
+    );
+    // The quoted phrase reaches the HTML part escaped, as its own paragraph.
+    expect(msg.html).toContain(
+      "<p>If you run this event: a link from your own website or event page"
+    );
+    expect(msg.html).toContain("&quot;Find us on Meet Me at the Fair&quot;");
+  });
+
+  it("keeps the wording John approved, word for word", () => {
+    expect(ORGANIZER_LINK_ASK).toBe(
+      'If you run this event: a link from your own website or event page to your listing helps people find it, and helps search engines and AI assistants point visitors your way. A line like "Find us on Meet Me at the Fair" with the link above is all it takes.'
+    );
+  });
+
+  it("the MCP Worker's copy of the template carries the same paragraph", () => {
+    const mcpSrc = readFileSync(
+      resolve(__dirname, "../../../mcp-server/src/approval-notification.ts"),
+      "utf8"
+    );
+    expect(mcpSrc).toContain(`'${ORGANIZER_LINK_ASK}'`);
+    expect(mcpSrc).toMatch(/\$\{ORGANIZER_LINK_ASK\}\n\nThanks for helping/);
   });
 });
