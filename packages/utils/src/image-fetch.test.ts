@@ -40,6 +40,48 @@ describe("OPE-968 — the fetcher says who it is", () => {
   });
 });
 
+describe("OPE-1922 — the fetcher asks only for formats the pipeline stores", () => {
+  const accept = imageFetchHeaders(IMAGE_FETCH_USER_AGENT).Accept;
+  const offered = accept.split(",").map((p) => p.split(";")[0].trim());
+
+  it("does not offer AVIF, in any form", () => {
+    expect(accept.toLowerCase()).not.toContain("avif");
+  });
+
+  it("names every type the pipeline stores, and SVG stays accepted", () => {
+    for (const t of ["image/webp", "image/png", "image/jpeg", "image/svg+xml"]) {
+      expect(offered).toContain(t);
+    }
+  });
+
+  // A host that negotiates like the ticket's CDN: AVIF when the header names
+  // it, otherwise the first explicitly named format it has, otherwise PNG.
+  function negotiatingHost(acceptHeader: string): string {
+    const names = acceptHeader.split(",").map((p) => p.split(";")[0].trim());
+    if (names.includes("image/avif")) return "image/avif";
+    return names.find((n) => n === "image/webp" || n === "image/png") ?? "image/png";
+  }
+
+  it("ACCEPTANCE: a host that picks the format from Accept returns a format we store", async () => {
+    const res = await fetchImageWithFallback(async (ua) => {
+      const type = negotiatingHost(imageFetchHeaders(ua).Accept);
+      return new Response(new Uint8Array([0]), { status: 200, headers: { "Content-Type": type } });
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    const stored = (res.response.headers.get("Content-Type") ?? "").split(";")[0];
+    expect(["image/webp", "image/png", "image/jpeg"]).toContain(stored);
+  });
+
+  it("the old header would have drawn AVIF from that host (the regression this guards)", () => {
+    expect(
+      negotiatingHost(
+        "image/avif,image/webp,image/png,image/jpeg,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
+      )
+    ).toBe("image/avif");
+  });
+});
+
 describe("OPE-968 — classifyImageResponse", () => {
   it("ACCEPTANCE: a 403 HTML page is 'blocked by origin', and names status, final URL and body", () => {
     const v = classifyImageResponse({

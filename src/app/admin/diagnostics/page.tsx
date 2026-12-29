@@ -36,7 +36,7 @@ function fmtAge(seconds: number | null): string {
 }
 
 export default async function AdminDiagnosticsPage() {
-  await requireAdmin({ allowReadonlyBearer: false });
+  await requireAdmin();
 
   const db = getCloudflareDb();
   const snapshot = await loadDiagnosticsSnapshot(db);

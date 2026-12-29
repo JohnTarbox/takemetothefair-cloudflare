@@ -21,7 +21,9 @@
  *                     answering HTML; (b) more unmappable items than the
  *                     feed's own baseline maximum; (c) a key field's fill
  *                     share (title, start date, venue) more than 30 points
- *                     below its baseline mean.
+ *                     below its baseline mean, AND more filled items gone
+ *                     than items that left the feed (OPE-1928 — see
+ *                     `fillDropExplainedByShrink`).
  *   inclusion_swing — the share dropped by rules rises more than 30 points
  *                     above the baseline mean.
  *
@@ -49,6 +51,32 @@ export const VOLUME_DROP_RATIO = 0.5;
 export const VOLUME_ZERO_LOOKBACK = 4;
 /** 30 percentage points, as a share. */
 export const SHARE_SWING = 0.3;
+
+/**
+ * OPE-1928 — can this read's fill count be explained by items simply LEAVING
+ * the feed, measured against every baseline read?
+ *
+ * All four format_drift flags in the detector's first month (Dec 2026) were
+ * small Events Calendar feeds shrinking as the season ended — 4 → 3 → 1 item,
+ * the venued ones going first — so "venue filled" fell from ~33% to 0% while
+ * no item that stayed lost its venue and the format never changed. A share
+ * cannot tell "items left" from "fields lost"; counts can.
+ *
+ * For a baseline read with `items` items, `filled` of them filled, the fewest
+ * filled items that can remain once it shrinks to `n` is
+ * `filled − max(0, items − n)` (every item that left was a filled one). If the
+ * current count reaches that floor for EVERY baseline read, the drop is
+ * explained by shrinkage. One baseline read it cannot reach means fields went
+ * missing on items that stayed: drift, whatever the feed's size.
+ */
+export function fillDropExplainedByShrink(
+  current: { itemsRead: number; filled: number },
+  baseline: Array<{ itemsRead: number; filled: number }>
+): boolean {
+  return baseline.every(
+    (b) => current.filled >= b.filled - Math.max(0, b.itemsRead - current.itemsRead)
+  );
+}
 export const FRESHNESS_POLL_MULTIPLE = 2;
 /** The hourly poll's evidence row for the `feed-health-eval` heartbeat probe. */
 export const FEED_HEALTH_SOURCE = "feeds:health-eval";
@@ -175,7 +203,13 @@ export function evaluateReadHealth(current: ReadSample, baseline: ReadSample[]):
       if (base == null) continue;
       fillEvaluated = true;
       const share = cur / n;
-      if (overSwing(base - share)) {
+      const explained = fillDropExplainedByShrink(
+        { itemsRead: n, filled: cur },
+        prior
+          .filter((r) => r[key] != null)
+          .map((r) => ({ itemsRead: r.itemsRead, filled: r[key] as number }))
+      );
+      if (overSwing(base - share) && !explained) {
         drift.push(
           `${label} filled on ${Math.round(share * 100)}% (baseline ${Math.round(base * 100)}%)`
         );

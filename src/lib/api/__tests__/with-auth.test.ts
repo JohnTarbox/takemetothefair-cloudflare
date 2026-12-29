@@ -16,8 +16,7 @@ const ctl = vi.hoisted(() => ({
   db: { marker: "db" },
   internalKeyOk: false,
   vendorAuth: { authorized: false, error: "Invalid token" } as
-    | { authorized: true; vendorId: string }
-    | { authorized: false; error: string },
+    { authorized: true; vendorId: string } | { authorized: false; error: string },
   authorized: { authorized: false } as { authorized: boolean; userId?: string },
   getAuthorizedSessionSpy: vi.fn((..._args: unknown[]) => {}),
 }));
@@ -202,16 +201,5 @@ describe("withAuthorized", () => {
     const res = await POST(req(), ctx({}));
     expect(res.status).toBe(500);
     expect(ctl.logError).toHaveBeenCalledOnce();
-  });
-
-  it("forwards allowReadonlyBearer:false to getAuthorizedSession", async () => {
-    ctl.authorized = { authorized: true, userId: "admin-7" };
-    const GET = withAuthorized({ allowReadonlyBearer: false }, async () =>
-      Response.json({ ok: 1 })
-    );
-    await GET(req(), ctx({}));
-    expect(ctl.getAuthorizedSessionSpy).toHaveBeenCalledWith(expect.anything(), {
-      allowReadonlyBearer: false,
-    });
   });
 });

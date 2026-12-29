@@ -31,8 +31,20 @@ export const IMAGE_FETCH_USER_AGENTS = [
   LEGACY_IMAGE_FETCH_USER_AGENT,
 ] as const;
 
+/**
+ * OPE-1922 — ask only for what the upload pipeline stores
+ * (`PIPELINE_ALLOWED_TYPES`: JPEG, PNG, WebP, SVG). Image CDNs such as
+ * Shopify's pick the format from this header: with `image/avif` offered they
+ * served AVIF, which the pipeline then refused ("AVIF (.avif) images aren't
+ * supported yet") although the same URL serves PNG or WebP on request.
+ *
+ * AVIF is left out entirely, not sent as `image/avif;q=0`: a CDN that checks
+ * the header with a substring test would read a q=0 entry as support. The
+ * low-weight wildcards stay so a host with only one format still answers; an
+ * AVIF-only host then still gets the clear refusal message.
+ */
 export const IMAGE_FETCH_ACCEPT =
-  "image/avif,image/webp,image/png,image/jpeg,image/svg+xml,image/*;q=0.8,*/*;q=0.5";
+  "image/webp,image/png,image/jpeg,image/svg+xml;q=0.9,image/*;q=0.5,*/*;q=0.3";
 
 export function imageFetchHeaders(userAgent: string): Record<string, string> {
   return { "User-Agent": userAgent, Accept: IMAGE_FETCH_ACCEPT };
