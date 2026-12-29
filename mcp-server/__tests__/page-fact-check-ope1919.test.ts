@@ -9,7 +9,7 @@ import { describe, it, expect } from "vitest";
 import {
   checkOrganizerPage,
   findRanges,
-  isAggregatorUrl,
+  pageSourceRefusal,
   pagesDisagree,
   type ListingFacts,
 } from "../src/events/page-fact-check.js";
@@ -148,13 +148,30 @@ describe("the site-level and fetch rules", () => {
     expect(pagesDisagree([])).toBeNull();
   });
 
-  it("holds aggregator and ticketing hosts", () => {
-    expect(isAggregatorUrl("https://www.eventbrite.com/e/stowe-wedding-show-tickets-1")).toBe(true);
-    expect(isAggregatorUrl("https://thecraftmap.com/x")).toBe(true);
-    expect(isAggregatorUrl("https://www.vtgatherings.com/winter-renaissance-faire.html")).toBe(
-      false
+  it("refuses social, ticketing and the shared rule's aggregator hosts; accepts an organizer's own site", () => {
+    expect(pageSourceRefusal("https://www.eventbrite.com/e/stowe-wedding-show-tickets-1")).toBe(
+      "social_or_ticketing"
     );
-    expect(isAggregatorUrl("not a url")).toBe(true);
+    expect(pageSourceRefusal("https://thecraftmap.com/x")).toBe("social_or_ticketing");
+    expect(
+      pageSourceRefusal("https://www.vtgatherings.com/winter-renaissance-faire.html")
+    ).toBeNull();
+    expect(pageSourceRefusal("not a url")).toBe("bad_url");
+  });
+
+  it("uses the shared aggregator rule: tourism hosts and map links are refused (review #2029, round 4)", () => {
+    // Neither was on the checker's private list, so both could "confirm" a date.
+    expect(pageSourceRefusal("https://www.lakesregion.org/events/craft-fair")).toBe("aggregator");
+    expect(pageSourceRefusal("https://visitmaine.com/things-to-do/events/x")).toBe("aggregator");
+    expect(pageSourceRefusal("https://www.google.com/maps/place/Augusta+Armory")).toBe(
+      "non_source_url"
+    );
+  });
+
+  it("an organizer's own page on an aggregator host is read (OPE-1231 promoter-host exception)", () => {
+    const url = "https://www.visitfreeport.com/events/freeport-fall-festival";
+    expect(pageSourceRefusal(url)).toBe("aggregator");
+    expect(pageSourceRefusal(url, ["visitfreeport.com"])).toBeNull();
   });
 
   it("reads range forms", () => {
@@ -280,5 +297,82 @@ describe("re-cut review findings (#2029 @82888407)", () => {
       one
     );
     expect(ok.datesAgree).toBe(true);
+  });
+});
+
+/**
+ * Review of #2029 round 4 (head f837f8ce): a cancellation far from the date,
+ * the private aggregator list (pinned above), and the cheap minors.
+ */
+describe("round-4 review findings (#2029 @f837f8ce)", () => {
+  const withBody = (extra: string) => GOOD.replace("</body>", `${extra}</body>`);
+
+  it("a cancellation banner far from the date holds the row", () => {
+    const page = GOOD.replace(
+      "<h1>",
+      `<h1>THE 2027 SHOW HAS BEEN CANCELLED</h1><p>${"We thank all of our vendors and visitors for many wonderful years together. ".repeat(4)}</p><h1>`
+    );
+    const c = checkOrganizerPage(page, listing());
+    expect(c.datesAgree).toBe(false);
+    expect(c.hold?.reason).toBe("cancelled_language");
+    expect(c.proposals).toEqual([]);
+  });
+
+  it.each([
+    "postponed until further notice",
+    "The show has been called off.",
+    "Canceled due to weather",
+  ])("holds on: %s", (line) => {
+    expect(checkOrganizerPage(withBody(`<p>${line}</p>`), listing()).hold?.reason).toBe(
+      "cancelled_language"
+    );
+  });
+
+  it("a cancellation on another page of the organizer holds the row even when one page agrees", () => {
+    const a = checkOrganizerPage(GOOD, listing());
+    const b = checkOrganizerPage(withBody("<p>This event is cancelled.</p>"), listing());
+    expect(a.datesAgree).toBe(true);
+    expect(pagesDisagree([a, b])).toMatch(/cancelled_language/);
+  });
+
+  it.each(["Rain date: 4/10/27", "Save the date: 4-10-2027", "Next show 4-10-27 - 4-11-27"])(
+    "a numeric second date with a 2-digit year or dashes holds: %s",
+    (line) => {
+      expect(checkOrganizerPage(withBody(`<p>${line}</p>`), listing()).hold?.reason).toBe(
+        "second_date"
+      );
+    }
+  );
+
+  it("our own dates in numeric form do not count as a second date", () => {
+    const c = checkOrganizerPage(withBody("<p>4/17/27 - 4/18/27</p>"), listing());
+    expect(c.hold).toBeUndefined();
+    expect(c.datesAgree).toBe(true);
+  });
+
+  it("a phone number is not read as a date", () => {
+    const c = checkOrganizerPage(
+      withBody("<p>Call 1-800-555-1234 or 207-555-0110.</p>"),
+      listing()
+    );
+    expect(c.hold).toBeUndefined();
+  });
+
+  it.each(["CANCELLED", "POSTPONED", "RESCHEDULED"])(
+    "a listing whose own lifecycle is %s proposes nothing",
+    (lc) => {
+      const c = checkOrganizerPage(GOOD, listing({ lifecycle: lc }));
+      expect(c.hold?.reason).toBe("listing_lifecycle");
+      expect(c.proposals).toEqual([]);
+    }
+  );
+
+  it("SCHEDULED and unset lifecycles still confirm dates (control)", () => {
+    expect(fields(checkOrganizerPage(GOOD, listing({ lifecycle: "SCHEDULED" })))).toEqual({
+      dates_confirmed: "true",
+    });
+    expect(fields(checkOrganizerPage(GOOD, listing({ lifecycle: null })))).toEqual({
+      dates_confirmed: "true",
+    });
   });
 });

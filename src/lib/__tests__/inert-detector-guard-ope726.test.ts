@@ -62,6 +62,10 @@ const ALLOWED: Record<string, string> = {
   isAnonymousAdminRscRequest:
     "Its only valid caller is a custom Worker entry (draft PR #1632) — Next strips flight headers before middleware and headers(), so no in-app call can work (OPE-1397). Whether to ship that entry is John's call on OPE-1411; delete this if the answer is don't ship.",
 
+  // ── Dry-run only, by design, until John approves wiring. ──────────────
+  checkOrganizerPage:
+    "OPE-1919 page check. Called only by scripts/ope1919-page-check-dry-run.ts (outside the scanned roots) and its tests. It stays unwired until John approves the live writer after the dry-run read on OPE-1919; remove this entry when that writer calls it.",
+
   // ── Zero tests AND zero callers. Probably dead; not deleted blind. ───────
   isOperatorReplyEnabled:
     "Half of OPE-626's deliberately asymmetric gate pair; its sibling isAutoReplyEnabled IS called. An unused gate is a gate that is not gating — check before deleting.",

@@ -9,16 +9,20 @@
  *   npx tsx scripts/ope1919-page-check-dry-run.ts <rows.json> <out-dir>
  *
  * rows.json: [{ id, slug, name, start, end (unix seconds), city, venue?, lc, dc,
- *               urls (comma-separated) }]
+ *               urls (comma-separated), promoterWebsite? }]
+ *
+ * `promoterWebsite` lets the shared aggregator rule accept the organizer's own
+ * page on a host that is otherwise a tourism/aggregator site (OPE-1231).
  *
  * Dates only (John, 2026-12-28, option A): proposes `dates_confirmed` and the
  * TENTATIVE → SCHEDULED lifecycle move, nothing else.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { organizerHostsFrom } from "../packages/utils/src/dates-confirmed-gate";
 import {
   checkOrganizerPage,
-  isAggregatorUrl,
+  pageSourceRefusal,
   pagesDisagree,
   type PageCheck,
   type ListingFacts,
@@ -35,6 +39,7 @@ interface Row {
   lc: string | null;
   dc: number | null;
   urls: string | null;
+  promoterWebsite?: string | null;
 }
 
 const MAX_URLS = 3;
@@ -106,9 +111,11 @@ async function checkRow(r: Row): Promise<Outcome> {
   const checks: { url: string; check: PageCheck }[] = [];
   const pages: Outcome["pages"] = [];
   let lastFail = "no_url";
+  const organizerHosts = organizerHostsFrom([r.promoterWebsite]);
   for (const url of urls) {
-    if (isAggregatorUrl(url)) {
-      pages.push({ url, result: "aggregator" });
+    const refused = pageSourceRefusal(url, organizerHosts);
+    if (refused) {
+      pages.push({ url, result: `not_organizer_page: ${refused}` });
       lastFail = "aggregator";
       continue;
     }

@@ -26,6 +26,7 @@
  *
  * The asymmetry from OPE-1586 holds throughout: when in doubt, hold.
  */
+import { dateSourceDisqualifier } from "@takemetothefair/utils";
 import {
   newYorkDate,
   pageAgreesWithStartDate,
@@ -55,7 +56,11 @@ export type HoldReason =
   | "hedged"
   | "second_date"
   /** "Formerly …", "new location", "moves to", "new dates": a change for John's queue, never automatic. */
-  | "change_language";
+  | "change_language"
+  /** "Cancelled", "postponed" or "called off" anywhere on the page (review of #2029, round 4). */
+  | "cancelled_language"
+  /** Our own row is CANCELLED/POSTPONED (or another non-TENTATIVE/SCHEDULED state): nothing to propose. */
+  | "listing_lifecycle";
 
 export interface Proposal {
   field: "dates_confirmed" | "lifecycle";
@@ -152,12 +157,12 @@ export function pageNamesVenue(text: string, venue: string | null): boolean {
 }
 
 /**
- * Hosts that list other people's events. The ticket's rule is "the organizer's
- * own page — no aggregators"; a ticketing page (Eventbrite) is held too, as
- * the organizer did not write the page around it. Matched on the registrable
- * host, so a subdomain does not slip through.
+ * Social and ticketing hosts. The organizer did not write the page around the
+ * event's date, so it never confirms one. These sit ON TOP of the site's shared
+ * rule (`dateSourceDisqualifier`, the same one the `dates_confirmed` gate uses),
+ * which does not list them. Matched on the host and its subdomains.
  */
-const AGGREGATOR_HOSTS = [
+const SOCIAL_AND_TICKETING_HOSTS = [
   "eventbrite.com",
   "facebook.com",
   "fb.com",
@@ -166,7 +171,6 @@ const AGGREGATOR_HOSTS = [
   "thecraftmap.com",
   "craftlister.com",
   "festivalnet.com",
-  "fairsandfestivals.net",
   "patch.com",
   "ticketmaster.com",
   "eventeny.com",
@@ -174,14 +178,34 @@ const AGGREGATOR_HOSTS = [
   "meetup.com",
 ];
 
-export function isAggregatorUrl(url: string): boolean {
+/**
+ * Why this URL may not be read as the organizer's own page, or null when it
+ * may. Review of #2029 (round 4): the checker had its own 14-host list and
+ * missed the shared one — regional tourism sites (lakesregion.org,
+ * visitmaine.com), map and search links — and the promoter-host exception. So
+ * the dry run could "confirm" a date from a tourism page. It now runs the
+ * shared rule, with `organizerHosts` (the event's promoter's site, see
+ * `organizerHostsFrom`) letting an organizer's own page on such a host through.
+ */
+export function pageSourceRefusal(
+  url: string,
+  organizerHosts: readonly string[] = []
+):
+  | "bad_url"
+  | "social_or_ticketing"
+  | NonNullable<ReturnType<typeof dateSourceDisqualifier>>
+  | null {
   let host: string;
   try {
     host = new URL(url).hostname.toLowerCase();
   } catch {
-    return true;
+    return "bad_url";
   }
-  return AGGREGATOR_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  if (SOCIAL_AND_TICKETING_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
+    return "social_or_ticketing";
+  }
+  // The checker only ever reads pages someone cited as the organizer's own.
+  return dateSourceDisqualifier({ sourceUrl: url, sourceType: "official_website" }, organizerHosts);
 }
 
 export function pageNamesTown(text: string, city: string | null): boolean {
@@ -263,22 +287,26 @@ export function findRanges(text: string): RangeMention[] {
       year: m[6] ? Number(m[6]) : null,
     });
   }
-  // "4/10/2027", "4/10/2027 - 4/11/2027", ISO "2027-04-10". A numeric form must
-  // carry its year (OPE-1586's rule: a bare "4/10" is too often a score).
+  // "4/10/2027", "4/10/2027 - 4/11/2027", "4-10-27", ISO "2027-04-10". A numeric
+  // form must carry its year (OPE-1586's rule: a bare "4/10" is too often a
+  // score). A 2-digit year and a dash separator count too (review of #2029,
+  // round 4): "4/10/27" beside our date is a second date, not noise. The
+  // separator must be the same within one date, so "4/10-27" is not read.
   const num =
-    /(?<![0-9/])(\d{1,2})\/(\d{1,2})\/(20\d{2})(?:\s*(?:-|–|—|to)\s*(\d{1,2})\/(\d{1,2})\/(20\d{2}))?(?![0-9/])/g;
+    /(?<![0-9/\-])(\d{1,2})([/-])(\d{1,2})\2(20\d{2}|\d{2})(?:\s*(?:-|–|—|to)\s*(\d{1,2})([/-])(\d{1,2})\6(20\d{2}|\d{2}))?(?![0-9/\-])/g;
+  const fullYear = (y: string) => (y.length === 2 ? 2000 + Number(y) : Number(y));
   for (const m of text.matchAll(num)) {
     const month = Number(m[1]);
-    const startDay = Number(m[2]);
+    const startDay = Number(m[3]);
     if (month < 1 || month > 12 || startDay < 1 || startDay > 31) continue;
     out.push({
       index: m.index ?? 0,
       text: m[0],
       month,
       startDay,
-      endMonth: m[4] ? Number(m[4]) : month,
-      endDay: m[5] ? Number(m[5]) : startDay,
-      year: Number(m[3]),
+      endMonth: m[5] ? Number(m[5]) : month,
+      endDay: m[7] ? Number(m[7]) : startDay,
+      year: fullYear(m[4]),
     });
   }
   for (const m of text.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g)) {
@@ -313,11 +341,28 @@ function quoteAround(text: string, index: number, len: number, pad = 60): string
 const CHANGE_LANGUAGE =
   /\b(formerly|previously (?:known|called)|now (?:called|known as)|new (?:name|location|venue|home|dates?)|(?:has |have |is |will be )?mov(?:ed|es|ing) to|relocat(?:ed|es|ing)|renamed)\b/i;
 
+/**
+ * A cancelled or postponed show, anywhere on the page. OPE-1586's hedge check
+ * looks only within 120 characters of the date, so "THE 2027 SHOW HAS BEEN
+ * CANCELLED" in a heading 200 characters above "April 17 & 18, 2027" confirmed
+ * and promoted (review of #2029, round 4). This may hold a page for a refund
+ * policy ("if the show is cancelled due to weather"); a false hold costs one
+ * manual check, a false confirm advertises a show that will not happen.
+ */
+const CANCELLED_LANGUAGE = /\b(cancell?ed|postponed|called off)\b/i;
+
+/** Lifecycles a page check may propose for. Anything else (CANCELLED, POSTPONED, …) proposes nothing. */
+const PROPOSABLE_LIFECYCLES = new Set([null, "TENTATIVE", "SCHEDULED"]);
+
 // ── the verdict ──────────────────────────────────────────────────────────────
 
 export function checkOrganizerPage(html: string, listing: ListingFacts): PageCheck {
   const text = pageText(html);
   const res: PageCheck = { datesAgree: false, rangesSeen: [], proposals: [] };
+  if (!PROPOSABLE_LIFECYCLES.has(listing.lifecycle)) {
+    res.hold = { reason: "listing_lifecycle", detail: listing.lifecycle ?? "" };
+    return res;
+  }
   if (text.replace(/\s+/g, "").length < 40) {
     res.hold = { reason: "no_text" };
     return res;
@@ -339,6 +384,15 @@ export function checkOrganizerPage(html: string, listing: ListingFacts): PageChe
     res.hold = {
       reason: "change_language",
       detail: quoteAround(text, change.index ?? 0, change[0].length, 30),
+    };
+    return res;
+  }
+
+  const cancelled = text.match(CANCELLED_LANGUAGE);
+  if (cancelled) {
+    res.hold = {
+      reason: "cancelled_language",
+      detail: quoteAround(text, cancelled.index ?? 0, cancelled[0].length, 30),
     };
     return res;
   }
@@ -434,6 +488,8 @@ const DATE_DISAGREEMENT: ReadonlySet<HoldReason> = new Set([
   // A move, rename or "new dates" on any of the organizer's pages is John's to
   // judge (the ticket's MUST QUEUE class), even when another page agrees.
   "change_language",
+  // So is a cancellation or postponement on any of them.
+  "cancelled_language",
 ]);
 
 /**
