@@ -121,6 +121,21 @@ describe("OPE-1926 citation-source-snapshot probe, armed as owed work", () => {
     expect(red!.firstDetectedAt).toBe("2026-12-28T00:00:30.000Z");
   });
 
+  it("DRIVEN TO FAILURE: a `thin` (deterministic salvage) creation owes a snapshot too (OPE-1939)", async () => {
+    created("e-thin", "ev-thin", "2026-12-28T00:00:00Z", "thin");
+    cite("ev-thin", PAGE, null, "2026-12-28T00:00:31Z");
+    expect(await verdict(new Date("2026-12-28T05:00:00Z"))).toBeNull(); // in grace
+    const red = await verdict(new Date("2026-12-28T07:00:00Z"));
+    expect(red).not.toBeNull();
+    expect(red!.firstDetectedAt).toBe("2026-12-28T00:00:30.000Z");
+  });
+
+  it("a `thin` creation whose snapshot landed is green (OPE-1939)", async () => {
+    created("e-thin2", "ev-thin2", "2026-12-28T00:00:00Z", "thin");
+    cite("ev-thin2", PAGE, "abc", "2026-12-28T00:00:31Z");
+    expect(await verdict(new Date("2026-12-28T07:00:00Z"))).toBeNull();
+  });
+
   it("a poster- or body-only creation labelled `ai` owes nothing (cited email://, review of #2037)", async () => {
     created("e-poster", "ev-poster", "2026-12-27T00:00:00Z", "ai");
     cite("ev-poster", "email://x@example.org/attachment/image.png", null, "2026-12-27T00:00:31Z");
