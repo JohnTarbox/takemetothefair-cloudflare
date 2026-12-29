@@ -57,6 +57,25 @@ export interface FeedInclusionRules {
   defaultInclude: boolean;
 }
 
+/**
+ * OPE-1947 — an age band inside a price or ticket sentence is not a program
+ * signal. Shelburne Museum's Winter Lights (a public, timed-ticket event) was
+ * dropped every night by `\bages \d` matching its price line: "$20 adults /
+ * $10 children ages 3–17 / Free for children under 3" (14 of 14 labelled
+ * false drops in the 12-21 sample). The age patterns below don't fire when
+ * "adult(s)", "ticket(s)", "admission" or "free for" is in the same sentence,
+ * before or after the age. A bare "$" is deliberately NOT a price word: "Weekly
+ * class for ages 6-9; $15 per session" is still a program. A sentence ends at
+ * . ! ? or a newline, but not at a decimal point ("$10.50").
+ *
+ * The rules are regex strings (overridable per promoter as JSON, and replayed
+ * by `backtest_feed_rules`), so the exemption lives in the pattern itself.
+ */
+const PRICE_WORDS = String.raw`(?:\badults?\b|\btickets?\b|\badmission\b|\bfree for\b)`;
+const SAME_SENTENCE = String.raw`(?:[^.!?\n]|\.(?=\d))*`;
+export const outsidePriceSentence = (age: string): string =>
+  `(?<!${PRICE_WORDS}${SAME_SENTENCE})${age}(?!${SAME_SENTENCE}${PRICE_WORDS})`;
+
 export const DEFAULT_INCLUSION_RULES: FeedInclusionRules = {
   includeTitlePatterns: [
     "festival",
@@ -82,14 +101,14 @@ export const DEFAULT_INCLUSION_RULES: FeedInclusionRules = {
     "\\bhomeschool",
     "\\bcamp\\b",
     "\\bstory ?time\\b",
-    "\\bages \\d",
+    outsidePriceSentence(String.raw`\bages \d`),
   ],
   programDescriptionSignals: [
     "\\bregist(?:er|ration|ering)\\b",
     "\\bpre-?regist",
     "\\benroll",
     "\\bsign[- ]?ups?\\b",
-    "\\bages? \\d",
+    outsidePriceSentence(String.raw`\bages? \d`),
     "\\bages? range\\b",
     "\\bgrades? (?:k|pre-?k|\\d)",
     "\\b(?:pre-?)?k ?[-–] ?\\d{1,2}(?:th)?\\b",
