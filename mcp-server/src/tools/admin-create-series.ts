@@ -23,8 +23,9 @@
  * ── What it refuses (writes nothing) ─────────────────────────────────────
  *
  *   - an id that is not an event, or is a merge tombstone, or REJECTED
- *   - an event with no venue (the resolver would put every "Holiday Craft
- *     Fair" in New England under one parent — the reason it skips)
+ *   - an event with no venue AND no state (the resolver would put every
+ *     "Holiday Craft Fair" in New England under one parent — the reason it
+ *     skips)
  *   - several events that would NOT land in one series (different venues or
  *     different names): the resolver deliberately keeps those apart, so asking
  *     for "one series" from them is a contradiction to surface, not resolve.
@@ -32,18 +33,34 @@
  * An event that ALREADY has a series is reported and left alone — the attach is
  * `series_id IS NULL`-guarded, so this can never re-parent anything.
  *
+ * ── Venue-less (statewide) events — OPE-1941 ──────────────────────────────
+ *
+ * A statewide tour (Maine Pottery Tour) has no venue in any year, so the
+ * name+venue key never fits it. For an event with `venue_id IS NULL` and a
+ * `state_code`, the key is name + STATE instead: it joins the series that
+ * already holds a venue-less edition of the same name in the same state, or
+ * mints a venue-less series if none does. Two or more such series is
+ * ambiguous: it refuses and lists them. The shared ingest resolver is NOT
+ * changed: ingest still skips venue-less rows, and only this operator tool
+ * keys on state.
+ *
  * DRY RUN BY DEFAULT: returns the plan (would match series X / would create a
  * series named Y). `dry_run:false` attaches, writes one admin_actions row
  * (`series.promote`), and reads every event's series_id back.
  */
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import {
   attachEventToSeries,
   seriesNameKey,
   stripNameEditionSuffix,
 } from "@takemetothefair/event-series";
+import {
+  buildFieldHistoryRows,
+  recordFieldHistory,
+} from "@takemetothefair/db-schema/field-history";
+import { appendSlugSegment, createSlug } from "@takemetothefair/utils";
 import { adminActions, events, eventSeries } from "../schema.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
@@ -58,6 +75,18 @@ export interface PromoteCandidate {
   promoterId: string | null;
   seriesId: string | null;
   mergedInto: string | null;
+  /** OPE-1941 — the key for a venue-less (statewide) event. */
+  stateCode?: string | null;
+  isStatewide?: boolean | null;
+}
+
+/** OPE-1941 — the state a venue-less event is keyed on, or null. */
+export function statewideStateOf(
+  e: Pick<PromoteCandidate, "venueId" | "stateCode">
+): string | null {
+  if (e.venueId) return null;
+  const st = e.stateCode?.trim().toUpperCase();
+  return st ? st : null;
 }
 
 export interface PromotePlan {
@@ -99,9 +128,10 @@ export function planPromoteToSeries(
       plan.alreadyInSeries.push({ id: e.id, slug: e.slug, seriesId: e.seriesId });
       continue;
     }
-    if (!e.venueId) {
+    const state = statewideStateOf(e);
+    if (!e.venueId && !state) {
       plan.problems.push(
-        `${e.slug} has no venue — set one with update_event first (a series is keyed on name + venue)`
+        `${e.slug} has no venue and no state — set one with update_event first (a series is keyed on name + venue, or name + state for a statewide event)`
       );
       continue;
     }
@@ -110,7 +140,7 @@ export function planPromoteToSeries(
       plan.problems.push(`${e.slug} has no usable name to key a series on`);
       continue;
     }
-    groupKeys.add(`${key}\u0000${e.venueId}`);
+    groupKeys.add(e.venueId ? `${key}\u0000${e.venueId}` : `${key}\u0000state:${state}`);
     plan.toAttach.push(e);
   }
 
@@ -136,9 +166,12 @@ export function registerCreateSeriesTool(server: McpServer, db: Db, auth: AuthCo
       "future edition. Uses the same name+venue resolver every ingest path uses: it",
       "JOINS an existing series for that fair at that venue if one exists, otherwise",
       "creates one (works for a single event — no 2-occurrence minimum, no env flag).",
+      "A venue-less statewide event (no venue, has a state_code) is keyed on name + state",
+      "instead: it joins the series holding a venue-less edition of that name in that state,",
+      "else a new venue-less series is made; 2+ such series is refused as ambiguous.",
       "Refuses, writing nothing: unknown ids, merge tombstones, REJECTED events,",
-      "events with no venue, or events that would form different series (different",
-      "names or venues — call once per fair). Events already in a series are reported",
+      "events with neither venue nor state, or events that would form different series",
+      "(different names or venues — call once per fair). Events already in a series are reported",
       "and left alone; it never re-parents. DRY RUN by default — returns the plan;",
       "pass dry_run:false to apply. Audited in admin_actions (series.promote).",
     ].join(" "),
@@ -163,6 +196,8 @@ export function registerCreateSeriesTool(server: McpServer, db: Db, auth: AuthCo
           promoterId: events.promoterId,
           seriesId: events.seriesId,
           mergedInto: events.mergedInto,
+          stateCode: events.stateCode,
+          isStatewide: events.isStatewide,
         })
         .from(events)
         .where(inArray(events.id, params.event_ids));
@@ -177,17 +212,62 @@ export function registerCreateSeriesTool(server: McpServer, db: Db, auth: AuthCo
         return { content: [jsonContent({ applied: false, dry_run: dryRun, ...base })] };
       }
 
-      // Preview: does a series for this fair already exist at this venue?
+      // Preview: does a series for this fair already exist at this venue (or,
+      // for a statewide event, in this state)?
       const lead = plan.toAttach[0];
       const key = seriesNameKey(lead.name);
-      const atVenue = await db
-        .select({ id: eventSeries.id, name: eventSeries.name, slug: eventSeries.canonicalSlug })
-        .from(eventSeries)
-        .where(eq(eventSeries.venueId, lead.venueId as string));
-      const existing = atVenue.find((s) => seriesNameKey(s.name) === key) ?? null;
+      const state = statewideStateOf(lead);
+      let existing: { id: string; name: string; slug: string } | null = null;
+      let mintSlug: string | null = null;
+      if (state) {
+        const candidates = await findStatewideSeries(db, key, state);
+        if (candidates.length > 1) {
+          return {
+            content: [
+              jsonContent({
+                applied: false,
+                dry_run: dryRun,
+                ...base,
+                problems: [
+                  `${candidates.length} series already hold a venue-less "${stripNameEditionSuffix(lead.name)}" in ${state}: ambiguous. Use move_event_to_series with the one you mean`,
+                ],
+                candidates,
+              }),
+            ],
+          };
+        }
+        existing = candidates[0] ?? null;
+        if (!existing) {
+          mintSlug = await freeStatewideSlug(db, stripNameEditionSuffix(lead.name), state);
+          if (!mintSlug) {
+            return {
+              content: [
+                jsonContent({
+                  applied: false,
+                  dry_run: dryRun,
+                  ...base,
+                  problems: [
+                    `no free slug for a new "${stripNameEditionSuffix(lead.name)}" series in ${state}: both the plain and the state-suffixed slug are taken`,
+                  ],
+                }),
+              ],
+            };
+          }
+        }
+      } else {
+        const atVenue = await db
+          .select({ id: eventSeries.id, name: eventSeries.name, slug: eventSeries.canonicalSlug })
+          .from(eventSeries)
+          .where(eq(eventSeries.venueId, lead.venueId as string));
+        existing = atVenue.find((s) => seriesNameKey(s.name) === key) ?? null;
+      }
       const preview = existing
         ? { outcome: "would_match", series_id: existing.id, canonical_slug: existing.slug }
-        : { outcome: "would_create", series_name: stripNameEditionSuffix(lead.name) };
+        : {
+            outcome: "would_create",
+            series_name: stripNameEditionSuffix(lead.name),
+            ...(mintSlug ? { canonical_slug: mintSlug, venue: null, keyed_on_state: state } : {}),
+          };
 
       if (dryRun) {
         return {
@@ -204,7 +284,51 @@ export function registerCreateSeriesTool(server: McpServer, db: Db, auth: AuthCo
       }
 
       const results: Array<{ id: string; outcome: string; reason?: string }> = [];
-      for (const e of plan.toAttach) {
+      if (state) {
+        // OPE-1941 — statewide: the shared resolver skips venue-less rows, so
+        // match/mint here and attach with the same IS NULL guard it uses.
+        let seriesId = existing?.id ?? null;
+        let outcome = "matched";
+        if (!seriesId && mintSlug) {
+          seriesId = crypto.randomUUID();
+          outcome = "created";
+          const now = new Date();
+          await db.insert(eventSeries).values({
+            id: seriesId,
+            canonicalSlug: mintSlug as never,
+            name: stripNameEditionSuffix(lead.name),
+            venueId: null,
+            promoterId: lead.promoterId ?? null,
+            recurrenceRule: null,
+            createdAt: now,
+            updatedAt: now,
+          });
+        }
+        for (const e of plan.toAttach) {
+          const attached = await db
+            .update(events)
+            .set({ seriesId })
+            .where(and(eq(events.id, e.id), isNull(events.seriesId)))
+            .returning({ id: events.id });
+          if (attached.length > 0) {
+            await recordFieldHistory(
+              db as never,
+              buildFieldHistoryRows({
+                table: events,
+                entityType: "event",
+                entityId: e.id,
+                before: { seriesId: null },
+                patch: { seriesId },
+                actor: auth.userId ?? "mcp:unknown",
+                source: "mcp:create_series",
+              })
+            );
+          }
+          results.push({ id: e.id, outcome: attached.length > 0 ? outcome : "skipped" });
+          outcome = "matched"; // the rest join the series the first one minted
+        }
+      }
+      for (const e of state ? [] : plan.toAttach) {
         const r = await attachEventToSeries(db, e.id, {
           name: e.name,
           venueId: e.venueId as string,
@@ -278,4 +402,44 @@ export function registerCreateSeriesTool(server: McpServer, db: Db, auth: AuthCo
       };
     }
   );
+}
+
+/**
+ * OPE-1941 — series that already hold a live venue-less edition of this name
+ * in this state. Keyed on the EDITIONS, not the series row: a series row has no
+ * state column, and the 2026 Maine Pottery Tour series is venue-less too.
+ */
+export async function findStatewideSeries(
+  db: Db,
+  key: string,
+  state: string
+): Promise<Array<{ id: string; name: string; slug: string }>> {
+  const rows = await db
+    .select({ id: eventSeries.id, name: eventSeries.name, slug: eventSeries.canonicalSlug })
+    .from(events)
+    .innerJoin(eventSeries, eq(events.seriesId, eventSeries.id))
+    .where(
+      and(
+        isNull(events.venueId),
+        isNull(events.mergedInto),
+        sql`upper(trim(${events.stateCode})) = ${state}`
+      )
+    );
+  const seen = new Map<string, { id: string; name: string; slug: string }>();
+  for (const r of rows) if (seriesNameKey(r.name) === key && !seen.has(r.id)) seen.set(r.id, r);
+  return [...seen.values()];
+}
+
+/** The plain slug, else `<slug>-<state>`; null when both are taken. */
+async function freeStatewideSlug(db: Db, name: string, state: string): Promise<string | null> {
+  const base = createSlug(name);
+  for (const candidate of [base, appendSlugSegment(base, state.toLowerCase())]) {
+    const clash = await db
+      .select({ id: eventSeries.id })
+      .from(eventSeries)
+      .where(eq(eventSeries.canonicalSlug, candidate))
+      .limit(1);
+    if (clash.length === 0) return candidate;
+  }
+  return null;
 }

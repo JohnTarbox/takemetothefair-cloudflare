@@ -205,3 +205,89 @@ describe("create_series (tool)", () => {
     expect(s.handlers.has("create_series")).toBe(false);
   });
 });
+
+/**
+ * OPE-1941 — a statewide tour has no venue in any year. Specimen: the Maine
+ * Pottery Tour, whose 2026 edition sat venue-less in a series while
+ * `maine-pottery-tour-2027` could not be attached by any tool.
+ */
+describe("create_series — venue-less statewide events (OPE-1941)", () => {
+  function seedStatewide(id: string, name: string, state: string | null, series?: string) {
+    raw
+      .prepare(
+        `INSERT INTO events (id, name, slug, promoter_id, venue_id, series_id, status, state_code, is_statewide)
+         VALUES (?, ?, ?, 'p1', NULL, ?, 'APPROVED', ?, 1)`
+      )
+      .run(id, name, id, series ?? null, state);
+  }
+  const seedTourSeries = (id: string, slug: string) =>
+    raw
+      .prepare(
+        `INSERT INTO event_series (id, canonical_slug, name, venue_id) VALUES (?, ?, 'Maine Pottery Tour', NULL)`
+      )
+      .run(id, slug);
+
+  it("attaches a venue-less 2027 edition to the series holding its venue-less 2026 sibling", async () => {
+    seedTourSeries("s-tour", "maine-pottery-tour");
+    seedStatewide("t26", "Maine Pottery Tour 2026", "ME", "s-tour");
+    seedStatewide("t27", "Maine Pottery Tour 2027", "me");
+
+    const dry = await call({ event_ids: ["t27"] });
+    expect(dry).toMatchObject({ dry_run: true, outcome: "would_match", series_id: "s-tour" });
+    expect(seriesOf("t27")).toBeNull();
+
+    const r = await call({ event_ids: ["t27"], dry_run: false, reason: "OPE-1941 test" });
+    expect(r).toMatchObject({ applied: true, results: [{ id: "t27", outcome: "matched" }] });
+    expect(seriesOf("t27")).toBe("s-tour");
+    expect(seriesCount()).toBe(1);
+    expect(audits()).toBe(1);
+    const hist = raw
+      .prepare(
+        `SELECT old_value, new_value FROM entity_field_history WHERE entity_id = 't27' AND field = 'series_id'`
+      )
+      .all();
+    expect(hist).toEqual([{ old_value: null, new_value: "s-tour" }]);
+  });
+
+  it("the same name in ANOTHER state is not a match: it mints a venue-less series", async () => {
+    seedTourSeries("s-tour", "maine-pottery-tour");
+    seedStatewide("t26", "Maine Pottery Tour 2026", "ME", "s-tour");
+    seedStatewide("nh27", "Maine Pottery Tour 2027", "NH");
+    const dry = await call({ event_ids: ["nh27"] });
+    // The plain slug is taken by the Maine series, so the new one is state-suffixed.
+    expect(dry).toMatchObject({
+      outcome: "would_create",
+      canonical_slug: "maine-pottery-tour-nh",
+      keyed_on_state: "NH",
+    });
+    const r = await call({ event_ids: ["nh27"], dry_run: false });
+    expect(r).toMatchObject({ applied: true, results: [{ id: "nh27", outcome: "created" }] });
+    const sid = seriesOf("nh27");
+    expect(sid).not.toBe("s-tour");
+    expect(
+      raw.prepare(`SELECT venue_id, canonical_slug FROM event_series WHERE id = ?`).get(sid)
+    ).toEqual({ venue_id: null, canonical_slug: "maine-pottery-tour-nh" });
+  });
+
+  it("refuses as AMBIGUOUS when two series hold a venue-less edition of the name in that state", async () => {
+    seedTourSeries("s-a", "maine-pottery-tour");
+    seedTourSeries("s-b", "maine-pottery-tour-2");
+    seedStatewide("a26", "Maine Pottery Tour 2026", "ME", "s-a");
+    seedStatewide("b25", "Maine Pottery Tour 2025", "ME", "s-b");
+    seedStatewide("t27", "Maine Pottery Tour 2027", "ME");
+    const r = await call({ event_ids: ["t27"], dry_run: false });
+    expect(r).toMatchObject({ applied: false });
+    expect(String((r.problems as string[])[0])).toMatch(/2 series .* ambiguous/);
+    expect((r.candidates as Array<{ id: string }>).map((c) => c.id).sort()).toEqual(["s-a", "s-b"]);
+    expect(seriesOf("t27")).toBeNull();
+    expect(audits()).toBe(0);
+  });
+
+  it("a venue-less event with NO state is still refused", async () => {
+    seedStatewide("ns", "Maine Pottery Tour 2027", null);
+    const r = await call({ event_ids: ["ns"], dry_run: false });
+    expect(r).toMatchObject({ applied: false });
+    expect(String((r.problems as string[])[0])).toMatch(/no venue and no state/);
+    expect(seriesCount()).toBe(0);
+  });
+});
