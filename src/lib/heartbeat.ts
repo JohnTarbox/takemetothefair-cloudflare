@@ -132,6 +132,14 @@ export function demandConditionalEvidence(
   return demand;
 }
 
+/** OPE-1926 — extraction methods that read a fetched page (prod: `ai`, `json-ld`). */
+export const SNAPSHOT_EXTRACTION_METHODS = ["ai", "json-ld"] as const;
+/** OPE-1926 — source_type values the email pipeline gives a url-source citation (pipeline-citations.ts sourceTypeFor). */
+export const SNAPSHOT_PIPELINE_SOURCE_TYPES = ["official_website", "other"] as const;
+/** OPE-1926 — how far back the citation-source-snapshot probe looks for an owed snapshot. */
+export const CITATION_SNAPSHOT_LOOKBACK_DAYS = 30;
+/** OPE-1926 — an event created this soon after an email arrived was created BY that email's pipeline. */
+export const SNAPSHOT_CREATED_WITHIN_SECONDS = 6 * 3600;
 /** OPE-1927 — how far back the inbound-email-event-links probe looks for an owed link. */
 export const INBOUND_EVENT_LINK_LOOKBACK_DAYS = 30;
 /** OPE-1927 — an event created this soon after an email arrived was created BY that email's pipeline. */
@@ -862,18 +870,66 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     // falls back to `enabled_at`, which makes this a genuine FIRST-evidence
     // probe: if no url-sourced submission produces a hashed citation within 21
     // days of shipping, that is the finding.
+    //
+    // OPE-1926 — re-armed as OWED WORK. The 504h "newest hashed row" window
+    // went red 2026-12-01 → 12-28 while the writer was fine: since the first
+    // hashed row (2026-09-19), every email-created event extracted from a
+    // fetched page had one (`ai` 15/15, `json-ld` 1/1). None was created after
+    // 12-01. The 12-23 creation was `free-text`, which fetches no page and so
+    // owes no snapshot (the writer snapshots url-sources only).
+    //
+    // Owed = an email whose resulting event was created within 6h after the
+    // email arrived (so its pipeline created it, not a later held-photo or
+    // correction repoint), extracted by a fetched-page method (`ai`/`json-ld`),
+    // which carries a citation to a WEB page (source_url http…) but no hashed
+    // citation at all. BOTH conditions: free-text and photo emails can cite a
+    // URL they never fetched (3 such rows on prod since 09-19), and the
+    // multi-source pipeline labels poster/body-only creations `ai`. That is the writer's own condition:
+    // it snapshots url-sources only, so a poster- or body-only creation (cited
+    // `email://…`) owes nothing, even though the multi-source pipeline labels
+    // it `ai` (review of #2037). The snapshot lands with the creation, so 6h is
+    // pure grace. Blind spots, stated: a path that writes no citations at all
+    // (the single-URL submit outside the fan-out) is not seen; an empty page
+    // text or a timed-out best-effort citation step DOES read as owed, which
+    // is the alarm wanted. Bounded to 30 days, as inbound-email-event-links.
     name: "citation-source-snapshot",
     ownerOpe: "OPE-838",
     label: "Citation source snapshot (title/excerpt/hash from the fetch)",
     priority: "P1",
-    expectedWindowHours: 504,
-    lastEvidenceAt: (db) =>
-      maxTs(
-        db,
-        eventDataCitations,
-        eventDataCitations.createdAt,
-        isNotNull(eventDataCitations.sourceContentHash)
-      ),
+    expectedWindowHours: 6,
+    lastEvidenceAt: async (db) => {
+      const since = new Date(Date.now() - CITATION_SNAPSHOT_LOOKBACK_DAYS * 24 * MS_PER_HOUR);
+      // OPE-1926 round 3 — both subqueries see ONLY the pipeline writer's own
+      // url-source rows (pipeline-citations.ts: createdBy null, sourceType from
+      // sourceTypeFor → official_website | other), written within 6h of the
+      // event's creation (the writer runs right after it). Without this, a later hand-written MCP/operator http
+      // citation (createdBy set) on a poster-only `ai` creation read as a missed
+      // snapshot (false P1 red), and a hand-supplied hash could mask a real miss
+      // (false green). The time bound also keeps out the two other null-creator
+      // writers of the same shape (feeds/provenance.ts, goodwill/flip-event-field.ts),
+      // which write later, not at creation.
+      const pipelineRow = sql`${eventDataCitations.createdBy} IS NULL AND ${eventDataCitations.sourceType} IN (${sql.join(
+        SNAPSHOT_PIPELINE_SOURCE_TYPES.map((t) => sql`${t}`),
+        sql`, `
+      )}) AND ${eventDataCitations.createdAt} <= ${events.createdAt} + ${SNAPSHOT_CREATED_WITHIN_SECONDS}`;
+      const [owed] = await db
+        .select({ t: events.createdAt })
+        .from(inboundEmails)
+        .innerJoin(events, eq(events.id, inboundEmails.resultingEventId))
+        .where(
+          and(
+            sql`${events.createdAt} >= ${inboundEmails.receivedAt}`,
+            sql`${events.createdAt} <= ${inboundEmails.receivedAt} + ${SNAPSHOT_CREATED_WITHIN_SECONDS}`,
+            gte(events.createdAt, since),
+            inArray(inboundEmails.extractionMethod, [...SNAPSHOT_EXTRACTION_METHODS]),
+            sql`EXISTS (SELECT 1 FROM ${eventDataCitations} WHERE ${eventDataCitations.eventId} = ${events.id} AND ${pipelineRow} AND ${eventDataCitations.sourceUrl} LIKE 'http%')`,
+            sql`NOT EXISTS (SELECT 1 FROM ${eventDataCitations} WHERE ${eventDataCitations.eventId} = ${events.id} AND ${pipelineRow} AND ${eventDataCitations.sourceContentHash} IS NOT NULL)`
+          )
+        )
+        .orderBy(events.createdAt)
+        .limit(1);
+      return owed ? owed.t : new Date();
+    },
   },
   {
     // OPE-547 — proof the daily OCCURRED sweep is executing.
