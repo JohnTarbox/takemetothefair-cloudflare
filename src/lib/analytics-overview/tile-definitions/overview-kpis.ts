@@ -95,6 +95,16 @@ export const OVERVIEW_KPI_TILES = {
     thresholds:
       "Display-only colour, not in the KPI state machine or action queue: green at 10 or more, amber 5 to 9, red below 5.",
   },
+  "overview.ai-assistant-referrals": {
+    measures:
+      "OPE-1938 — per calendar month, visitors and outbound clicks whose traffic source is an AI assistant: ChatGPT, Perplexity, Gemini, Copilot, Claude. The big number is the current month's visitors; the footer lists the last 6 months.",
+    source:
+      "Visitors: GA4 Data API (yearMonth, sessionSource, activeUsers), summed across AI sources. Clicks: D1 `analytics_events` outbound_ticket_click + outbound_application_click whose trafficSource (recorded at landing) is an AI assistant. Same as the MCP tool get_ai_assistant_referrals.",
+    window:
+      "The last 6 calendar months in UTC, current month partial. Ignores the window selector. GA4 cached 10 min; D1 live.",
+    caveats:
+      "Matched host-wise and case-insensitive on the referrer host or utm_source (chatgpt.com, chat.openai.com, perplexity.ai, gemini.google.com, copilot.microsoft.com, copilot.com, claude.ai, and bare utm tokens like `perplexity`). Bing Copilot chat arrives as bing.com and is not counted. A visitor from two assistants in one month counts twice. Clicks include Official Event Website fallback clicks. Unlike the AEO card (exact hostnames, sessions, 7 days), this also counts bare utm tokens. No colour or target.",
+  },
   "overview.contact-scorecard": {
     measures:
       "OPE-1511 — share of contact emails (mail from a non-rejected promoter contact, one per email, not per intent row) that got a human reply within 1 New York business day, with the prior window beside it. The footer adds coverage, their reply rate to our outreach, and leakage counts.",

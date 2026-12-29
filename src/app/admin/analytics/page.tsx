@@ -128,6 +128,7 @@ import {
 import { safeHref } from "@takemetothefair/utils";
 import { FacebookIcon } from "@/components/icons/brand-icons";
 import { computeContactScorecard, type ContactScorecard } from "@takemetothefair/db-schema";
+import { loadAiReferralReport, type AiReferralReport } from "@/lib/analytics/ai-referrals-read";
 
 export const dynamic = "force-dynamic";
 
@@ -257,11 +258,12 @@ async function loadAeoReferralsSafe(env: Ga4Env): Promise<AeoReferralsResult | n
 async function OverviewTab({ window }: { window: WindowKey }) {
   const db = getCloudflareDb();
   const env = getCloudflareEnv();
-  const [snapshot, aeo, fb, contacts] = await Promise.all([
+  const [snapshot, aeo, fb, contacts, aiReferrals] = await Promise.all([
     loadOverviewSnapshot(db, env, window),
     loadAeoReferralsSafe(env),
     getFacebookTrafficSafe(env),
     loadContactScorecardSafe(db),
+    loadAiReferralReportSafe(db, env),
   ]);
   const chartDays = chartDaysForWindow(windowDays(window));
   // indexnow_submissions keeps 30 days, so a 90-day chart could never fill.
@@ -324,6 +326,11 @@ async function OverviewTab({ window }: { window: WindowKey }) {
         <AeoReferralsCardView aeo={aeo} />
         <FacebookReferralsCardView summary={fb} />
         <ContactScorecardCardView card={contacts} />
+      </div>
+
+      {/* OPE-1938 — monthly visitors + outbound clicks from AI assistants. */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        <AiAssistantReferralsCardView report={aiReferrals} />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
@@ -1096,6 +1103,57 @@ function AeoReferralsCardView({ aeo }: { aeo: AeoReferralsResult | null }) {
           {AEO_BUCKET_LABELS.chatgpt} · {AEO_BUCKET_LABELS.perplexity} · {AEO_BUCKET_LABELS.copilot}{" "}
           · {AEO_BUCKET_LABELS.claude} · {AEO_BUCKET_LABELS.gemini}
         </span>
+      }
+    />
+  );
+}
+
+// OPE-1938 — monthly AI-assistant referrals. A D1 failure shows "—" rather
+// than taking the Overview tab down; a GA4 failure only blanks the visitors.
+async function loadAiReferralReportSafe(
+  db: ReturnType<typeof getCloudflareDb>,
+  env: Ga4Env
+): Promise<AiReferralReport | null> {
+  try {
+    return await loadAiReferralReport(db, env, { months: 6 });
+  } catch (e) {
+    console.error("[analytics] AI referral report failed", e);
+    return null;
+  }
+}
+
+function AiAssistantReferralsCardView({ report }: { report: AiReferralReport | null }) {
+  const title = "AI assistant visitors (this month)";
+  if (!report) {
+    return (
+      <KpiCard
+        tileId="overview.ai-assistant-referrals"
+        title={title}
+        value="—"
+        icon={<Sparkles className="w-5 h-5 text-muted-foreground" />}
+        iconColor="bg-muted"
+        footer={<span className="text-xs text-muted-foreground">Report unavailable</span>}
+      />
+    );
+  }
+  const current = report.months[report.months.length - 1];
+  const visitorsText = (v: number | null) => (v === null ? "—" : fmt(v));
+  return (
+    <KpiCard
+      tileId="overview.ai-assistant-referrals"
+      title={title}
+      value={visitorsText(current?.visitors ?? null)}
+      icon={<Sparkles className="w-5 h-5 text-purple-600" />}
+      iconColor="bg-purple-100"
+      footer={
+        <div className="text-xs text-muted-foreground space-y-0.5">
+          {[...report.months].reverse().map((m) => (
+            <div key={m.month} className="tabular-nums">
+              {m.month}: {visitorsText(m.visitors)} visitors · {fmt(m.clicks)} outbound clicks
+            </div>
+          ))}
+          {report.ga4Error && <div>GA4 unavailable: visitors not shown</div>}
+        </div>
       }
     />
   );

@@ -1247,6 +1247,43 @@ export function registerAnalyticsTools(server: McpServer, auth: AuthContext, env
     }
   );
 
+  // OPE-1938 — monthly AI-assistant referral count (visitors + outbound clicks).
+  server.tool(
+    "get_ai_assistant_referrals",
+    "Monthly visitors and outbound clicks whose traffic source is an AI assistant: ChatGPT (chatgpt.com, chat.openai.com, utm chatgpt), Perplexity, Gemini, Copilot, Claude. visitors = GA4 activeUsers by sessionSource (live, cached 10 min; null with ga4Error when GA4 is unavailable); clicks = first-party D1 outbound_ticket_click + outbound_application_click whose landing trafficSource is an AI assistant (synthetic rows excluded). One row per UTC calendar month, oldest first, with a per-assistant breakdown; the current month is partial. Admin only.",
+    {
+      months: z
+        .number()
+        .int()
+        .min(1)
+        .max(24)
+        .optional()
+        .describe("Calendar months to return, ending with the current month. Default 6, max 24."),
+      refresh: z.boolean().optional().describe("Bypass the 10-minute GA4 cache (default false)."),
+    },
+    async (params) => {
+      try {
+        const qs = new URLSearchParams();
+        if (params.months !== undefined) qs.set("months", String(params.months));
+        if (params.refresh) qs.set("refresh", "1");
+        const data = await fetchAnalyticsJson(
+          `/api/admin/analytics/ai-referrals${qs.toString() ? `?${qs}` : ""}`
+        );
+        return { content: [jsonContent(data)] };
+      } catch (error) {
+        return {
+          content: [
+            {
+              type: "text",
+              text: error instanceof Error ? error.message : "Unknown error fetching AI referrals",
+            },
+          ],
+          isError: true,
+        };
+      }
+    }
+  );
+
   server.tool(
     "get_admin_action_log",
     "Recent admin actions captured in first-party analytics: event approvals/rejections, vendor status changes. Filtered to category='admin'. Useful for auditing who did what when. Default window is the last 30 days. Admin only.",
