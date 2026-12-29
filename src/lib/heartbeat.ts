@@ -143,6 +143,10 @@ export const SNAPSHOT_PIPELINE_SOURCE_TYPES = ["official_website", "other"] as c
 export const CITATION_SNAPSHOT_LOOKBACK_DAYS = 30;
 /** OPE-1926 — an event created this soon after an email arrived was created BY that email's pipeline. */
 export const SNAPSHOT_CREATED_WITHIN_SECONDS = 6 * 3600;
+/** OPE-1693 — the capture's own lookback (mirror of EVIDENCE_LOOKBACK_DAYS in mcp-server/src/citations/evidence-capture.ts). */
+export const CITATION_EVIDENCE_LOOKBACK_DAYS = 30;
+/** OPE-1693 — citations written before the capture shipped are backlog, not owed evidence. */
+export const CITATION_EVIDENCE_SHIPPED_AT = new Date("2026-12-30T00:00:00Z");
 /** OPE-1927 — how far back the inbound-email-event-links probe looks for an owed link. */
 export const INBOUND_EVENT_LINK_LOOKBACK_DAYS = 30;
 /** OPE-1927 — an event created this soon after an email arrived was created BY that email's pipeline. */
@@ -930,6 +934,39 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
           )
         )
         .orderBy(events.createdAt)
+        .limit(1);
+      return owed ? owed.t : new Date();
+    },
+  },
+  {
+    // OPE-1693 step 3 — the nightly capture of a dated PDF behind each
+    // official_website citation (mcp-server/src/citations/evidence-capture.ts,
+    // 08:30 UTC cron). Evidence is the OLDEST post-ship citation still owed an
+    // attempt; none owed reads healthy, so a quiet week cannot false-fire.
+    // Rows before the ship date are a backlog the capture drains when it has
+    // spare slots, so they are not counted. 7 days: the capture takes 20 a
+    // night newest-first, so a 100-citation burst drains in five nights.
+    name: "citation-evidence-pdf",
+    ownerOpe: "OPE-1693",
+    label: "Citation evidence PDF (nightly organizer-page capture)",
+    priority: "P1",
+    expectedWindowHours: 168,
+    lastEvidenceAt: async (db) => {
+      const lookback = new Date(Date.now() - CITATION_EVIDENCE_LOOKBACK_DAYS * 24 * MS_PER_HOUR);
+      const since =
+        lookback > CITATION_EVIDENCE_SHIPPED_AT ? lookback : CITATION_EVIDENCE_SHIPPED_AT;
+      const [owed] = await db
+        .select({ t: eventDataCitations.createdAt })
+        .from(eventDataCitations)
+        .where(
+          and(
+            isNull(eventDataCitations.evidenceAttemptedAt),
+            eq(eventDataCitations.sourceType, "official_website"),
+            eq(eventDataCitations.state, "active"),
+            gte(eventDataCitations.createdAt, since)
+          )
+        )
+        .orderBy(eventDataCitations.createdAt)
         .limit(1);
       return owed ? owed.t : new Date();
     },

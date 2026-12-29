@@ -45,6 +45,8 @@ import { registerEnrichVendorTool } from "./tools/admin-enrich-vendor.js";
 import { registerEnrichPromoterTool } from "./tools/admin-enrich-promoter.js";
 // OPE-1693 — snapshot_organizer_page (plain read first, Browser Run /snapshot fallback).
 import { registerOrganizerPageTools } from "./tools/admin-organizer-page.js";
+import { registerCitationEvidenceTools } from "./tools/admin-citation-evidence.js";
+import { runCitationEvidenceCapture } from "./citations/evidence-capture.js";
 import { registerPromoterBlastRadiusTool } from "./tools/admin-promoter-blast-radius.js";
 import { registerEnrichPerformerTool } from "./tools/admin-enrich-performer.js";
 import { registerSendVendorEmailTool } from "./tools/admin-send-vendor-email.js";
@@ -491,6 +493,8 @@ export class MeetMeAtTheFairMCP extends McpAgent<Env, Record<string, never>, Use
         registerEnrichVendorTool(this.server, db, auth, this.env);
         registerEnrichPromoterTool(this.server, db, auth, this.env);
         registerOrganizerPageTools(this.server, auth, this.env);
+        // OPE-1693 step 3 — citation evidence PDFs (private bucket).
+        registerCitationEvidenceTools(this.server, auth, this.env);
         registerPromoterBlastRadiusTool(this.server, db, auth);
         // OPE-116 — synchronous one-off performer enrichment trigger.
         registerEnrichPerformerTool(this.server, db, auth, this.env);
@@ -658,6 +662,7 @@ async function handleLegacyMcpRequest(
       registerEnrichVendorTool(server, db, auth, env);
       registerEnrichPromoterTool(server, db, auth, env);
       registerOrganizerPageTools(server, auth, env);
+      registerCitationEvidenceTools(server, auth, env);
       registerPromoterBlastRadiusTool(server, db, auth);
       registerEnrichPerformerTool(server, db, auth, env);
       registerSendVendorEmailTool(server, db, auth, env);
@@ -2009,6 +2014,15 @@ export default {
           );
           console.log(`[cron] venue geocode sweep — ${JSON.stringify(outcome)}`);
         })()
+      );
+      // OPE-1693 step 3 — dated PDF of the organizer page behind each new
+      // official_website citation, into the private CITATION_EVIDENCE bucket.
+      // At 08:30, after the 08:00 promoter sweep, so the two do not contend for
+      // browser sessions. ≤20 loads a night (cost note in evidence-capture.ts).
+      ctx.waitUntil(
+        settleCronTasks(env.DB, controller.cron, [
+          ["citation-evidence-capture", () => runCitationEvidenceCapture(env)],
+        ]).then(() => undefined)
       );
       // OPE-237 — the vendor-registration corroboration pass. It shipped
       // 2026-08-20 as admin-triggered only and nobody triggered it: on

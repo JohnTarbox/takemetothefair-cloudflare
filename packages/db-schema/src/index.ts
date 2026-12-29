@@ -2285,6 +2285,23 @@ export const eventDataCitations = sqliteTable(
      * `unclassified` and never derive a rung from `source_type`.
      */
     provenanceKind: text("provenance_kind", { enum: CITATION_PROVENANCE_KINDS }),
+    /**
+     * OPE-1693 step 3 (drizzle/0469) — a dated PDF of the organizer page, kept
+     * as proof of what it said. Written by the nightly capture
+     * (mcp-server/src/citations/evidence-capture.ts) for `official_website`
+     * citations, one capture per (event, source_url). The PDF lives in the
+     * PRIVATE R2 bucket `mmatf-citation-evidence` (no public domain; objects
+     * expire after 730 days) and is read only through the admin tool
+     * `get_citation_evidence`.
+     *
+     * `evidence_attempted_at` is set on every attempt, success or not, so a page
+     * that cannot be captured is tried once, not every night.
+     */
+    evidencePdfKey: text("evidence_pdf_key"),
+    evidenceCapturedAt: integer("evidence_captured_at", { mode: "timestamp" }),
+    evidenceAttemptedAt: integer("evidence_attempted_at", { mode: "timestamp" }),
+    /** Why the last capture failed (short code from the snapshot client). Null on success. */
+    evidenceError: text("evidence_error"),
     createdAt: integer("created_at", { mode: "timestamp" })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -2293,6 +2310,12 @@ export const eventDataCitations = sqliteTable(
       .$defaultFn(() => new Date()),
   },
   (table) => [
+    // OPE-1693 step 3 — "which official-website citations still owe a PDF?"
+    index("idx_citations_evidence_owed").on(
+      table.evidenceAttemptedAt,
+      table.sourceType,
+      table.createdAt
+    ),
     // OPE-1121 phase 1 — FK child columns with no index; every parent delete/merge scanned these.
     index("idx_event_data_citations_created_by").on(table.createdBy),
     index("idx_event_data_citations_supersedes").on(table.supersedesCitationId),

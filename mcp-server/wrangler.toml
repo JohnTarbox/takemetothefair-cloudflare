@@ -324,6 +324,15 @@ id = "80685c98cb744582bb528587d20e647a"
 binding = "VENDOR_ASSETS"
 bucket_name = "mmatf-vendor-assets"
 
+# OPE-1693 step 3 — dated PDFs of organizer pages, kept as citation evidence.
+# PRIVATE: no custom domain and r2.dev public access disabled (checked
+# 2026-12-29); never attach a domain to it. A bucket lifecycle rule
+# (`expire-2y`) deletes objects after 730 days. Read only via the admin tool
+# get_citation_evidence. Created 2026-12-29 before this binding shipped.
+[[r2_buckets]]
+binding = "CITATION_EVIDENCE"
+bucket_name = "mmatf-citation-evidence"
+
 [durable_objects]
 bindings = [
   { name = "MCP_OBJECT", class_name = "MeetMeAtTheFairMCP" },

@@ -4,6 +4,7 @@
 interface __BaseEnv_WorkerEnv {
   OAUTH_KV: KVNamespace;
   VENDOR_ASSETS: R2Bucket;
+  CITATION_EVIDENCE: R2Bucket;
   DB: D1Database;
   EMAIL: SendEmail;
   EMAIL_JOBS: Queue;
