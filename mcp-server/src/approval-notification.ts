@@ -29,6 +29,16 @@ interface EmailJobMessage {
 
 const SUBJECT_PREFIX = "Your submission is live:";
 const SIGN_OFF = "— Meet Me at the Fair";
+
+/**
+ * OPE-1938 Part 1 (wording approved by John, 2026-12-29): ask the organizer to
+ * link to their listing. AI answers and search engines lean on mentions from
+ * other sites, and an organizer's own page is the cheapest one we can earn.
+ * Worded "If you run this event" because the submitter is not always the
+ * organizer. Kept identical in the main-app and MCP copies of this file.
+ */
+export const ORGANIZER_LINK_ASK =
+  'If you run this event: a link from your own website or event page to your listing helps people find it, and helps search engines and AI assistants point visitors your way. A line like "Find us on Meet Me at the Fair" with the link above is all it takes.';
 const PUBLIC_HOST = "https://meetmeatthefair.com";
 
 function escapeHtml(s: string): string {
@@ -60,6 +70,8 @@ Does this listing look right?
     : "";
 
   return `${base}${widget}
+
+${ORGANIZER_LINK_ASK}
 
 Thanks for helping us keep the directory current.
 
