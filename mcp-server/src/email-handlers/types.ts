@@ -114,12 +114,9 @@ export type ReplyKind =
   // MAX_RECOVERY_ATTEMPTS deterministic failures, to break the recreate
   // loop the docblock warns about. See drizzle/0082.
   | "sweep-exceeded"
-  // Post-review notification: fires when admin transitions a
-  // submitter-attributed event from PENDING/TENTATIVE → APPROVED.
-  // Not a handler reply — pushed onto EMAIL_JOBS by the approval-
-  // notification helper, drained by queue-consumers.ts. See
-  // src/lib/approval-notification.ts.
-  | "submission-approved"
+  // (OPE-1950: "submission-approved" was removed. The approval email is built
+  // by approval-notification.ts in both the main app and this Worker, never by
+  // buildReply, so a template here could be edited and change nothing.)
   // Generic per-intent acks (initial / timeout fallback)
   | "correction-ack"
   | "support-ack"

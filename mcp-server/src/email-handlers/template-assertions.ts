@@ -300,7 +300,6 @@ export const TEMPLATE_ASSERTIONS: Record<string, TemplateAssertion[]> = {
   "extract-failed": [],
   "submit-failed": [],
   "sweep-exceeded": [],
-  "submission-approved": [],
   "thread-reply-ack": [],
   "unrouted-hold-ask": [],
   "unsubscribe-ack": [],
