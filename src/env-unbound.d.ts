@@ -72,7 +72,6 @@ interface CloudflareEnv {
    * every contributor shares.
    */
   GOOGLE_MAPS_API_KEY?: string;
-  GA4_MEASUREMENT_ID?: string;
   GA4_MP_API_SECRET?: string;
 
   /**
@@ -101,7 +100,6 @@ interface CloudflareEnv {
   INTERNAL_API_KEY_SEND_NEXT?: string;
   /** OPE-363 — the funnel canary's stamp key; honoured ONLY by /api/internal/funnel-canary. Unset until John sets it. */
   CANARY_STAMP_KEY?: string;
-  GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   INDEXNOW_KEY?: string;
   CLOUDFLARE_BROWSER_RENDERING_TOKEN?: string;
