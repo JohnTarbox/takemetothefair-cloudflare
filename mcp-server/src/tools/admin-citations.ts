@@ -1156,6 +1156,16 @@ export function registerCitationTools(server: McpServer, db: Db, auth: AuthConte
       if (params.notes !== undefined) updates.notes = params.notes;
       if (params.value !== undefined) updates.value = params.value;
       if (params.source_url !== undefined) updates.sourceUrl = params.source_url;
+      // OPE-1693 — a stored PDF is evidence for the URL it was taken from. A
+      // corrected URL drops it (the object ages out of the private bucket) and
+      // makes the row owed again, so the hourly capture takes the new page.
+      if (params.source_url !== undefined && params.source_url !== prior.sourceUrl) {
+        updates.evidencePdfKey = null;
+        updates.evidenceCapturedAt = null;
+        updates.evidenceAttemptedAt = null;
+        updates.evidenceError = null;
+        updates.evidenceAttempts = 0;
+      }
       if (params.source_name !== undefined) updates.sourceName = params.source_name;
       // OPE-692 — stamp recheck_at from the recheck_state write, not from the
       // caller. A self-reported "I checked at T" is exactly the claim this

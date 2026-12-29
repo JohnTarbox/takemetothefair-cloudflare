@@ -1372,6 +1372,7 @@ const SCHEMA_SQL = `
     evidence_captured_at INTEGER,
     evidence_attempted_at INTEGER,
     evidence_error TEXT,
+    evidence_attempts INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );

@@ -8,17 +8,17 @@
  *    stored page is never publicly fetchable. A bucket lifecycle rule expires
  *    objects after 730 days.
  *  - Capture runs in the background, never in the citation write, so a slow
- *    organizer page cannot delay a write. It is a nightly sweep keyed on the
- *    CONDITION (an active official_website citation with no attempt yet), not on
- *    the ten writers of `event_data_citations`, so a writer added later is
- *    covered without being wired.
- *  - If it turns out to cost money, stop and ask him. The per-night cap below
- *    keeps it inside Workers Paid's 10 included browser-hours (see the cap).
+ *    organizer page cannot delay a write. It runs HOURLY (the "0 * * * *" cron),
+ *    so a new citation is normally captured within the hour; it is keyed on the
+ *    CONDITION (an active official_website citation with no PDF), not on the ten
+ *    writers of `event_data_citations`, so a writer added later is covered
+ *    without being wired.
+ *  - If it turns out to cost money, stop and ask him. The daily cap below keeps
+ *    the worst case inside Workers Paid's 10 included browser-hours.
  *
  * One capture per (event, source_url): every owed row of that pair gets the
- * same key. `evidence_attempted_at` is written on every attempt, success or
- * not, so a page that cannot be captured costs one browser load, not one a
- * night forever.
+ * same key. A temporary failure is retried a few hours later, up to
+ * EVIDENCE_MAX_ATTEMPTS; a final one is not.
  */
 import {
   snapshotViaBrowserRendering,
@@ -30,15 +30,20 @@ import {
 /** The two formats one load captures. `/snapshot` needs at least two. */
 export const EVIDENCE_FORMATS: readonly SnapshotFormat[] = ["markdown", "pdf"];
 
+/** Pairs attempted per hourly run. */
+export const EVIDENCE_CAPTURES_PER_RUN = 3;
 /**
- * Pairs captured per night. Cost bound: 20/night ≈ 600 loads a month; at the
- * measured ~4 s (and a 45 s worst case) per load that is ~0.7 h (worst ~7.5 h)
- * of browser time, inside the 10 h Workers Paid includes alongside today's
- * ~0.75 h. Raising this changes that sum.
+ * Browser loads (pair attempts) per rolling 24 h, retries included. Cost bound:
+ * 20/day ≈ 600 loads a month; at the measured ~4 s (45 s worst case, our own
+ * timeout) per load that is ~0.7 h (worst ~7.5 h) of browser time, inside the
+ * 10 h Workers Paid includes alongside today's ~0.75 h. Raising this changes
+ * that sum.
  */
-export const EVIDENCE_CAPTURES_PER_RUN = 20;
-/** Loads in flight at once — keeps a run of 20 to a few minutes. */
-export const EVIDENCE_CONCURRENCY = 4;
+export const EVIDENCE_DAILY_ATTEMPT_CAP = 20;
+/** Attempts per pair before it is given up on. */
+export const EVIDENCE_MAX_ATTEMPTS = 3;
+/** Minimum gap between attempts on the same pair. */
+export const EVIDENCE_RETRY_SPACING_HOURS = 6;
 /** Only citations written in this window are owed a capture (no deep backfill). */
 export const EVIDENCE_LOOKBACK_DAYS = 30;
 /** A PDF over this is not stored (recorded as `pdf_too_large`). */
@@ -56,10 +61,12 @@ export interface OwedPair {
 
 export interface EvidenceCaptureResult {
   owed: number;
+  /** Attempts the rolling 24 h cap still allowed this run. */
+  budget: number;
   captured: number;
   failed: number;
   browserMsUsed: number;
-  errors: Array<{ eventId: string; sourceUrl: string; error: string }>;
+  errors: Array<{ eventId: string; sourceUrl: string; error: string; final: boolean }>;
 }
 
 type Snapshot = (url: string, env: BrowserRenderingEnv) => Promise<SnapshotOutcome>;
@@ -71,33 +78,67 @@ const defaultSnapshot: Snapshot = (url, env) =>
     essentialFormats: EVIDENCE_FORMATS,
   });
 
+const secs = (d: Date) => Math.floor(d.getTime() / 1000);
+
 /**
- * The (event, url) pairs still owed a capture, NEWEST first. The first nights
- * after ship face a 30-day backlog; newest-first means a fresh citation never
- * queues behind it (the heartbeat probe watches only post-ship rows), and the
- * backlog drains on the nights with spare slots or ages out of the window.
+ * A failure that another attempt cannot fix. Everything else (timeouts, 429,
+ * 5xx, network errors, missing credentials, an R2 or D1 error) is temporary and
+ * retried, so a bad hour does not cost a citation its PDF for good.
+ */
+export function isFinalEvidenceFailure(error: string, status: number | null): boolean {
+  if (error === "blocked_host" || error === "invalid_url") return true;
+  if (error === "no_pdf_in_snapshot" || error === "pdf_too_large") return true;
+  if (error.includes("challenge-page")) return true;
+  return status === 401 || status === 403 || status === 404 || status === 410;
+}
+
+/** The SQL condition for "this row is still owed a capture attempt now". */
+const OWED_WHERE = `evidence_pdf_key IS NULL
+          AND evidence_attempts < ${EVIDENCE_MAX_ATTEMPTS}
+          AND (evidence_attempted_at IS NULL OR evidence_attempted_at <= ?2)
+          AND source_type = 'official_website'
+          AND state = 'active'
+          AND created_at >= ?1`;
+
+/**
+ * The (event, url) pairs owed an attempt now, ranked by their NEWEST row. The
+ * first days after ship face a 30-day backlog; newest-first means a fresh
+ * citation never queues behind it (the heartbeat probe watches only post-ship
+ * rows), and the backlog drains in spare slots or ages out of the window.
  */
 export async function selectOwedPairs(
   db: D1Database,
   now: Date,
   limit = EVIDENCE_CAPTURES_PER_RUN
 ): Promise<OwedPair[]> {
-  const since = Math.floor(now.getTime() / 1000) - EVIDENCE_LOOKBACK_DAYS * 86400;
+  const since = secs(now) - EVIDENCE_LOOKBACK_DAYS * 86400;
+  const retryBefore = secs(now) - EVIDENCE_RETRY_SPACING_HOURS * 3600;
   const { results } = await db
     .prepare(
-      `SELECT event_id AS eventId, source_url AS sourceUrl, MIN(created_at) AS firstAt
+      `SELECT event_id AS eventId, source_url AS sourceUrl, MAX(created_at) AS lastAt
          FROM event_data_citations
-        WHERE evidence_attempted_at IS NULL
-          AND source_type = 'official_website'
-          AND state = 'active'
-          AND created_at >= ?1
+        WHERE ${OWED_WHERE}
         GROUP BY event_id, source_url
-        ORDER BY firstAt DESC
-        LIMIT ?2`
+        ORDER BY lastAt DESC
+        LIMIT ?3`
     )
-    .bind(since, limit)
-    .all<OwedPair & { firstAt: number }>();
+    .bind(since, retryBefore, limit)
+    .all<OwedPair & { lastAt: number }>();
   return (results ?? []).map((r) => ({ eventId: r.eventId, sourceUrl: r.sourceUrl }));
+}
+
+/** Pair attempts in the last 24 h (each attempt restamps its pair's rows). */
+export async function attemptsInLastDay(db: D1Database, now: Date): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM (
+         SELECT 1 FROM event_data_citations
+          WHERE evidence_attempted_at > ?1 AND source_type = 'official_website'
+          GROUP BY event_id, source_url)`
+    )
+    .bind(secs(now) - 86400)
+    .first<{ n: number }>();
+  return Number(row?.n ?? 0);
 }
 
 /** First 16 hex chars of sha256(url): keeps the key short and URL-free. */
@@ -125,11 +166,13 @@ async function recordAttempt(
   db: D1Database,
   pair: OwedPair,
   at: Date,
-  outcome: { key: string } | { error: string }
+  outcome: { key: string } | { error: string; final: boolean }
 ): Promise<void> {
-  const t = Math.floor(at.getTime() / 1000);
+  const t = secs(at);
   const ok = "key" in outcome;
-  // Only rows still owed: a row a concurrent run already handled is left alone.
+  // A final failure jumps the count to the max so the pair is not tried again.
+  const attemptsSql = !ok && outcome.final ? `${EVIDENCE_MAX_ATTEMPTS}` : "evidence_attempts + 1";
+  // Only rows still un-captured: a row another run already captured is left alone.
   await db
     .prepare(
       `UPDATE event_data_citations
@@ -137,12 +180,13 @@ async function recordAttempt(
               evidence_captured_at = ?2,
               evidence_attempted_at = ?3,
               evidence_error = ?4,
+              evidence_attempts = ${attemptsSql},
               updated_at = ?3
         WHERE event_id = ?5
           AND source_url = ?6
           AND source_type = 'official_website'
           AND state = 'active'
-          AND evidence_attempted_at IS NULL`
+          AND evidence_pdf_key IS NULL`
     )
     .bind(
       ok ? outcome.key : null,
@@ -155,21 +199,27 @@ async function recordAttempt(
     .run();
 }
 
-/** Capture one pair. Never throws: every failure becomes a recorded error code. */
+type CaptureOutcome =
+  { ok: true; ms: number } | { ok: false; error: string; final: boolean; ms: number };
+
+/** Capture one pair. Never throws: every failure is returned (and recorded when D1 allows). */
 export async function captureOne(
   env: EvidenceCaptureEnv,
   bucket: R2Bucket,
   pair: OwedPair,
   now: () => Date,
   snapshot: Snapshot
-): Promise<{ ok: true; ms: number } | { ok: false; error: string; ms: number }> {
+): Promise<CaptureOutcome> {
   let error: string;
+  let status: number | null = null;
   let ms = 0;
+  let storedKey: string | null = null;
   try {
     const snap = await snapshot(pair.sourceUrl, env);
     ms = snap.browserMsUsed ?? 0;
     if (!snap.ok) {
       error = snap.error || "snapshot_failed";
+      status = snap.status;
     } else if (!snap.pdf) {
       error = "no_pdf_in_snapshot";
     } else {
@@ -188,19 +238,27 @@ export async function captureOne(
             capturedAt: at.toISOString(),
           },
         });
+        storedKey = key;
         await recordAttempt(env.DB, pair, at, { key });
         return { ok: true, ms };
       }
     }
   } catch (e) {
     error = `exception: ${e instanceof Error ? e.message : String(e)}`;
+    // The PDF went in but the row could not point at it: do not leave an orphan.
+    if (storedKey) await bucket.delete(storedKey).catch(() => undefined);
   }
-  await recordAttempt(env.DB, pair, now(), { error });
-  return { ok: false, error, ms };
+  const final = isFinalEvidenceFailure(error, status);
+  try {
+    await recordAttempt(env.DB, pair, now(), { error, final });
+  } catch (e) {
+    error = `${error}; not recorded: ${e instanceof Error ? e.message : String(e)}`;
+  }
+  return { ok: false, error, final, ms };
 }
 
 /**
- * The nightly sweep. Without the bucket binding it does nothing and says so
+ * The hourly sweep. Without the bucket binding it does nothing and says so
  * (thrown, so the cron task runner logs it to error_logs rather than the run
  * reading as a quiet success).
  */
@@ -212,32 +270,33 @@ export async function runCitationEvidenceCapture(
   if (!bucket) throw new Error("CITATION_EVIDENCE bucket binding missing");
   const now = deps.now ?? (() => new Date());
   const snapshot = deps.snapshot ?? defaultSnapshot;
-  const pairs = await selectOwedPairs(env.DB, now(), deps.limit);
+  const budget = Math.max(0, EVIDENCE_DAILY_ATTEMPT_CAP - (await attemptsInLastDay(env.DB, now())));
+  const limit = Math.min(deps.limit ?? EVIDENCE_CAPTURES_PER_RUN, budget);
+  const pairs = limit > 0 ? await selectOwedPairs(env.DB, now(), limit) : [];
   const result: EvidenceCaptureResult = {
     owed: pairs.length,
+    budget,
     captured: 0,
     failed: 0,
     browserMsUsed: 0,
     errors: [],
   };
-  for (let i = 0; i < pairs.length; i += EVIDENCE_CONCURRENCY) {
-    const batch = pairs.slice(i, i + EVIDENCE_CONCURRENCY);
-    const outcomes = await Promise.all(batch.map((p) => captureOne(env, bucket, p, now, snapshot)));
-    outcomes.forEach((o, j) => {
-      result.browserMsUsed += o.ms;
-      if (o.ok) result.captured++;
-      else {
-        result.failed++;
-        result.errors.push({
-          eventId: batch[j].eventId,
-          sourceUrl: batch[j].sourceUrl,
-          error: o.error,
-        });
-      }
-    });
-  }
+  const outcomes = await Promise.all(pairs.map((p) => captureOne(env, bucket, p, now, snapshot)));
+  outcomes.forEach((o, j) => {
+    result.browserMsUsed += o.ms;
+    if (o.ok) result.captured++;
+    else {
+      result.failed++;
+      result.errors.push({
+        eventId: pairs[j].eventId,
+        sourceUrl: pairs[j].sourceUrl,
+        error: o.error,
+        final: o.final,
+      });
+    }
+  });
   console.log(
-    `[cron] citation evidence capture — owed=${result.owed} captured=${result.captured} failed=${result.failed} browser_ms=${result.browserMsUsed}`
+    `[cron] citation evidence capture — budget=${budget} owed=${result.owed} captured=${result.captured} failed=${result.failed} browser_ms=${result.browserMsUsed}`
   );
   return result;
 }
@@ -293,7 +352,7 @@ export async function readCitationEvidence(
   if (!row.evidence_pdf_key) {
     meta.note = row.evidence_attempted_at
       ? "capture attempted and failed; see evidence_error"
-      : "no capture yet (only official_website citations are captured, nightly)";
+      : "no capture yet (only official_website citations are captured, hourly)";
     return { meta, pdfBase64: null };
   }
   if (!env.CITATION_EVIDENCE)

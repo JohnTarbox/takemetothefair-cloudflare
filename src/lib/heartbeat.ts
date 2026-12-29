@@ -145,6 +145,10 @@ export const CITATION_SNAPSHOT_LOOKBACK_DAYS = 30;
 export const SNAPSHOT_CREATED_WITHIN_SECONDS = 6 * 3600;
 /** OPE-1693 — the capture's own lookback (mirror of EVIDENCE_LOOKBACK_DAYS in mcp-server/src/citations/evidence-capture.ts). */
 export const CITATION_EVIDENCE_LOOKBACK_DAYS = 30;
+/** OPE-1693 — mirror of EVIDENCE_MAX_ATTEMPTS: a pair at this count is given up on, not owed. */
+export const CITATION_EVIDENCE_MAX_ATTEMPTS = 3;
+/** OPE-1693 — this many pairs attempted in 7 days with none captured reads as "the capture is broken". */
+export const CITATION_EVIDENCE_FAILING_MIN = 5;
 /** OPE-1693 — citations written before the capture shipped are backlog, not owed evidence. */
 export const CITATION_EVIDENCE_SHIPPED_AT = new Date("2026-12-30T00:00:00Z");
 /** OPE-1927 — how far back the inbound-email-event-links probe looks for an owed link. */
@@ -939,36 +943,61 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     },
   },
   {
-    // OPE-1693 step 3 — the nightly capture of a dated PDF behind each
-    // official_website citation (mcp-server/src/citations/evidence-capture.ts,
-    // 08:30 UTC cron). Evidence is the OLDEST post-ship citation still owed an
-    // attempt; none owed reads healthy, so a quiet week cannot false-fire.
-    // Rows before the ship date are a backlog the capture drains when it has
-    // spare slots, so they are not counted. 7 days: the capture takes 20 a
-    // night newest-first, so a 100-citation burst drains in five nights.
+    // OPE-1693 step 3 — the hourly capture of a dated PDF behind each
+    // official_website citation (mcp-server/src/citations/evidence-capture.ts).
+    // Two ways to be red, both judged only on post-ship rows (earlier rows are
+    // a backlog the capture drains in spare slots):
+    //  1. OWED: the oldest active citation still without a PDF and not given up
+    //     on. None owed reads healthy, so a quiet week cannot false-fire. 7 days:
+    //     the capture takes ≤20 a day newest-first, so a 100-citation burst
+    //     drains in five days.
+    //  2. ALL FAILING: in the last 7 days, CITATION_EVIDENCE_FAILING_MIN or more
+    //     pairs were attempted and NONE was captured (e.g. the browser token is
+    //     gone). Without this, failures that exhaust their retries stop being
+    //     owed and the probe would sit green while nothing is stored.
     name: "citation-evidence-pdf",
     ownerOpe: "OPE-1693",
-    label: "Citation evidence PDF (nightly organizer-page capture)",
+    label: "Citation evidence PDF (hourly organizer-page capture)",
     priority: "P1",
     expectedWindowHours: 168,
     lastEvidenceAt: async (db) => {
-      const lookback = new Date(Date.now() - CITATION_EVIDENCE_LOOKBACK_DAYS * 24 * MS_PER_HOUR);
+      const now = new Date();
+      const lookback = new Date(now.getTime() - CITATION_EVIDENCE_LOOKBACK_DAYS * 24 * MS_PER_HOUR);
       const since =
         lookback > CITATION_EVIDENCE_SHIPPED_AT ? lookback : CITATION_EVIDENCE_SHIPPED_AT;
+      const official = and(
+        eq(eventDataCitations.sourceType, "official_website"),
+        gte(eventDataCitations.createdAt, since)
+      );
+      const weekAgo = new Date(now.getTime() - 7 * 24 * MS_PER_HOUR);
+      const [recent] = await db
+        .select({
+          attempted: sql<number>`count(DISTINCT ${eventDataCitations.eventId} || '|' || ${eventDataCitations.sourceUrl})`,
+          captured: sql<number>`count(DISTINCT CASE WHEN ${eventDataCitations.evidencePdfKey} IS NOT NULL THEN ${eventDataCitations.eventId} || '|' || ${eventDataCitations.sourceUrl} END)`,
+        })
+        .from(eventDataCitations)
+        .where(and(official, gte(eventDataCitations.evidenceAttemptedAt, weekAgo)));
+      if (
+        Number(recent?.attempted ?? 0) >= CITATION_EVIDENCE_FAILING_MIN &&
+        Number(recent?.captured ?? 0) === 0
+      ) {
+        // Every recent attempt failed: report silence one hour past the window.
+        return new Date(now.getTime() - (168 + 1) * MS_PER_HOUR);
+      }
       const [owed] = await db
         .select({ t: eventDataCitations.createdAt })
         .from(eventDataCitations)
         .where(
           and(
-            isNull(eventDataCitations.evidenceAttemptedAt),
-            eq(eventDataCitations.sourceType, "official_website"),
-            eq(eventDataCitations.state, "active"),
-            gte(eventDataCitations.createdAt, since)
+            official,
+            isNull(eventDataCitations.evidencePdfKey),
+            lt(eventDataCitations.evidenceAttempts, CITATION_EVIDENCE_MAX_ATTEMPTS),
+            eq(eventDataCitations.state, "active")
           )
         )
         .orderBy(eventDataCitations.createdAt)
         .limit(1);
-      return owed ? owed.t : new Date();
+      return owed ? owed.t : now;
     },
   },
   {

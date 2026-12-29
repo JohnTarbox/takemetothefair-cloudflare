@@ -2294,14 +2294,21 @@ export const eventDataCitations = sqliteTable(
      * expire after 730 days) and is read only through the admin tool
      * `get_citation_evidence`.
      *
-     * `evidence_attempted_at` is set on every attempt, success or not, so a page
-     * that cannot be captured is tried once, not every night.
+     * `evidence_attempted_at` is set on every attempt, success or not; a page
+     * that keeps failing stops after `evidence_attempts` reaches the max.
      */
     evidencePdfKey: text("evidence_pdf_key"),
     evidenceCapturedAt: integer("evidence_captured_at", { mode: "timestamp" }),
     evidenceAttemptedAt: integer("evidence_attempted_at", { mode: "timestamp" }),
     /** Why the last capture failed (short code from the snapshot client). Null on success. */
     evidenceError: text("evidence_error"),
+    /**
+     * Attempts so far. A temporary failure (timeout, 429, 5xx, network) is
+     * retried, spaced EVIDENCE_RETRY_SPACING_HOURS apart, up to
+     * EVIDENCE_MAX_ATTEMPTS; a final one (blocked host, challenge page, 401/403/
+     * 404/410, no PDF, too large) jumps straight to the max.
+     */
+    evidenceAttempts: integer("evidence_attempts").notNull().default(0),
     createdAt: integer("created_at", { mode: "timestamp" })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -2312,8 +2319,8 @@ export const eventDataCitations = sqliteTable(
   (table) => [
     // OPE-1693 step 3 — "which official-website citations still owe a PDF?"
     index("idx_citations_evidence_owed").on(
-      table.evidenceAttemptedAt,
       table.sourceType,
+      table.evidencePdfKey,
       table.createdAt
     ),
     // OPE-1121 phase 1 — FK child columns with no index; every parent delete/merge scanned these.

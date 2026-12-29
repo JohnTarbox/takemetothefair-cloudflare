@@ -1971,6 +1971,11 @@ export default {
           // OPE-1655 — production behind main for > 2h (both Workers' live SHA vs
           // main's HEAD). Mails once on lagging, once on caught-up.
           ["deploy-lag-watch", () => runDeployLagWatch(env)],
+          // OPE-1693 step 3 — dated PDF of the organizer page behind each new
+          // official_website citation, into the private CITATION_EVIDENCE bucket.
+          // Hourly so a capture lands close to the citation write; ≤3 a run and
+          // ≤20 a day (cost note in citations/evidence-capture.ts).
+          ["citation-evidence-capture", () => runCitationEvidenceCapture(env)],
         ]).then(() => undefined)
       );
       return;
@@ -2014,15 +2019,6 @@ export default {
           );
           console.log(`[cron] venue geocode sweep — ${JSON.stringify(outcome)}`);
         })()
-      );
-      // OPE-1693 step 3 — dated PDF of the organizer page behind each new
-      // official_website citation, into the private CITATION_EVIDENCE bucket.
-      // At 08:30, after the 08:00 promoter sweep, so the two do not contend for
-      // browser sessions. ≤20 loads a night (cost note in evidence-capture.ts).
-      ctx.waitUntil(
-        settleCronTasks(env.DB, controller.cron, [
-          ["citation-evidence-capture", () => runCitationEvidenceCapture(env)],
-        ]).then(() => undefined)
       );
       // OPE-237 — the vendor-registration corroboration pass. It shipped
       // 2026-08-20 as admin-triggered only and nobody triggered it: on
