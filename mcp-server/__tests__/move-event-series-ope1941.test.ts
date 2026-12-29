@@ -185,6 +185,24 @@ describe("move_event_to_series", () => {
     expect(all(`SELECT id FROM event_series WHERE id = 'solo'`)).toHaveLength(1);
   });
 
+  it("REFUSES to move the clean-slug member that carries its source series' hub URL", async () => {
+    // Review finding on #2047: /events/<series-slug> resolves by event slug first,
+    // so moving this row would 301 the November hub to the January series.
+    seedEvent("concord-shriners-gun-show", "nov", "2025-11-08");
+    const before = snapshot();
+    const r = await move("concord-shriners-gun-show", "jan", { dry_run: false });
+    expect(r).toMatchObject({ applied: false });
+    expect((r.problems as string[]).join()).toMatch(/carries its source series' hub URL/);
+    expect(snapshot()).toBe(before);
+  });
+
+  it("warns that the old year URL stops resolving", async () => {
+    const r = await move("nov27", "nov");
+    expect((r.warnings as string[]).join()).toMatch(
+      /\/events\/concord-shriners-gun-show-january\/2027 will stop resolving/
+    );
+  });
+
   it("reports unknown ids as errors", async () => {
     expect(await move("nope", "nov")).toMatchObject({ applied: false, error: "event_not_found" });
     expect(await move("nov27", "nope")).toMatchObject({

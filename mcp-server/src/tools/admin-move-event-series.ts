@@ -152,12 +152,27 @@ export async function handleMoveEventToSeries(
           `target series already has this edition: ${c}. If they are the same edition, use merge_events on the two rows`
       )
     );
+  // The hub URL /events/<series-slug> is resolved by EVENT slug first
+  // (src/middleware.ts): its clean-slug member renders the landing because the
+  // slug equals its own series' slug. Moved out, that URL would 301 to the
+  // target series' year page and the source hub would be unreachable.
+  if (source && event.slug === source.canonicalSlug)
+    problems.push(
+      `${event.slug} carries its source series' hub URL (/events/${source.canonicalSlug}); moving it would redirect that hub to the target series. Rename the event slug first, or rename the series with update_series`
+    );
   if (target.editionMode === "multi" && !event.editionKey)
     problems.push(
       `target series is multi-edition and ${event.slug} has no edition_key, so it would have no URL under that hub`
     );
 
   const sourceAfter = sourceEvents.filter((e) => e.id !== event.id);
+  const year = event.startDate ? event.startDate.toISOString().slice(0, 4) : null;
+  const warnings =
+    source && year && source.editionMode !== "multi"
+      ? [
+          `/events/${source.canonicalSlug}/${year} will stop resolving to this edition (no redirect is written); /events/${event.slug} redirects to its new URL`,
+        ]
+      : [];
   const summary = {
     event: eventInfo,
     source: seriesInfo(source),
@@ -168,6 +183,7 @@ export async function handleMoveEventToSeries(
     target_editions_after: list([...targetEvents, event]),
     source_left_empty: sourceId ? sourceAfter.length === 0 : false,
     ...(clashSlugs.length ? { clashing_editions: clashSlugs } : {}),
+    warnings,
     problems,
   };
   const dryRun = args.dry_run !== false;
@@ -185,13 +201,15 @@ export async function handleMoveEventToSeries(
       queuedAt: now,
     });
   // Guarded on the series the row had when we read it, so a concurrent move
-  // makes this a no-op rather than overwriting it. Read back below.
+  // makes this a no-op rather than overwriting it. The audit rows are written
+  // only once the move has landed, so a lost race records nothing.
   const guard = sourceId ? eq(events.seriesId, sourceId) : isNull(events.seriesId);
+  const landed = await db
+    .update(events)
+    .set({ seriesId: target.id, updatedAt: now })
+    .where(and(eq(events.id, event.id), guard))
+    .returning({ id: events.id });
   const stmts = [
-    db
-      .update(events)
-      .set({ seriesId: target.id, updatedAt: now })
-      .where(and(eq(events.id, event.id), guard)),
     ...fieldHistoryInserts(
       db as never,
       buildFieldHistoryRows({
@@ -224,7 +242,7 @@ export async function handleMoveEventToSeries(
     ping(target.id, target.canonicalSlug),
     ...(source ? [ping(source.id, source.canonicalSlug)] : []),
   ];
-  await db.batch(stmts as unknown as Parameters<typeof db.batch>[0]);
+  if (landed.length > 0) await db.batch(stmts as unknown as Parameters<typeof db.batch>[0]);
 
   // Read back the stored fact.
   const [after] = await db
@@ -233,15 +251,16 @@ export async function handleMoveEventToSeries(
     .where(eq(events.id, event.id));
   const moved = after?.seriesId === target.id;
 
-  const purge = env
-    ? await purgeEdgePages(
-        env,
-        purgeInputFor("event", [event.slug, target.canonicalSlug, source?.canonicalSlug], {
-          listings: false,
-        }),
-        "move_event_to_series"
-      )
-    : null;
+  const purge =
+    env && moved
+      ? await purgeEdgePages(
+          env,
+          purgeInputFor("event", [event.slug, target.canonicalSlug, source?.canonicalSlug], {
+            listings: false,
+          }),
+          "move_event_to_series"
+        )
+      : null;
 
   return {
     applied: moved,
