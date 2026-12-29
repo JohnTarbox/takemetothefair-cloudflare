@@ -231,3 +231,54 @@ describe("review findings (#2029)", () => {
     ).toBe("change_language");
   });
 });
+
+describe("re-cut review findings (#2029 @82888407)", () => {
+  const fall = (body: string, ld = "") =>
+    `<html><head><title>Fall Sampler</title>${ld}</head><body><h1>Old Deerfield Fall Sampler</h1>${body}</body></html>`;
+  const fallListing = listing({
+    name: "Old Deerfield Fall Sampler 2027",
+    city: "Deerfield",
+    venue: null,
+    startDate: new Date("2027-10-02T12:00:00Z"),
+    endDate: new Date("2027-10-03T12:00:00Z"),
+  });
+
+  it("a second page that announces a move or rename holds the row, even when another page agrees", () => {
+    const a = checkOrganizerPage(fall("<p>October 2 &amp; 3, 2027 in Deerfield.</p>"), fallListing);
+    const b = checkOrganizerPage(
+      fall(
+        "<p>The show moves to Greenfield this year, formerly held in Deerfield. October 2 &amp; 3, 2027.</p>"
+      ),
+      fallListing
+    );
+    expect(a.datesAgree).toBe(true);
+    expect(b.hold?.reason).toBe("change_language");
+    expect(pagesDisagree([a, b])).toMatch(/change_language/);
+    // Control: two agreeing pages do not hold.
+    expect(pagesDisagree([a, a])).toBeNull();
+  });
+
+  it("a date confirmed only by JSON-LD holds when the visible text shows a different, year-less date", () => {
+    const ld = `<script type="application/ld+json">{"@type":"Event","name":"Old Deerfield Fall Sampler","startDate":"2027-10-02"}</script>`;
+    const one = listing({
+      name: "Old Deerfield Fall Sampler 2027",
+      city: "Deerfield",
+      venue: null,
+      startDate: new Date("2027-10-02T12:00:00Z"),
+      endDate: new Date("2027-10-02T12:00:00Z"),
+    });
+    const c = checkOrganizerPage(
+      fall("<p>Join us Saturday, October 9 in Deerfield for the fall show.</p>", ld),
+      one
+    );
+    expect(c.datesAgree).toBe(false);
+    expect(c.hold?.reason).toBe("second_date");
+    expect(c.proposals).toEqual([]);
+    // Control: the same JSON-LD with no conflicting visible date still agrees.
+    const ok = checkOrganizerPage(
+      fall("<p>Join us for the fall show in Deerfield. Details soon.</p>", ld),
+      one
+    );
+    expect(ok.datesAgree).toBe(true);
+  });
+});

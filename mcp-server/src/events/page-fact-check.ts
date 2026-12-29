@@ -345,7 +345,6 @@ export function checkOrganizerPage(html: string, listing: ListingFacts): PageChe
 
   const start = newYorkDate(listing.startDate);
   const end = newYorkDate(listing.endDate ?? listing.startDate);
-  const yearOnPage = new RegExp(`\\b${start.year}\\b`).test(text);
 
   // Start date + hedge words: OPE-1586's check, unchanged.
   const startV = pageAgreesWithStartDate(html, listing.startDate);
@@ -369,10 +368,12 @@ export function checkOrganizerPage(html: string, listing: ListingFacts): PageChe
     return res;
   }
 
-  // Ranges in our year (or year-less on a page that carries our year) near our month.
-  const ranges = findRanges(text).filter((r) =>
-    r.year == null ? yearOnPage : r.year === start.year
-  );
+  // Ranges in our year, plus every year-less range. The start check passed, so a
+  // year-less date on this page is about this edition. When the visible text
+  // carries no year at all, the start may have agreed through JSON-LD alone, and
+  // "Saturday, October 9" beside JSON-LD's October 2 is two dates for one event
+  // (review of #2029). Counting it can only add holds, never a confirm.
+  const ranges = findRanges(text).filter((r) => r.year == null || r.year === start.year);
   const ourStartDoy = dayOfYear(start.month, start.day);
   const near = ranges.filter((r) => Math.abs(dayOfYear(r.month, r.startDay) - ourStartDoy) <= 21);
   res.rangesSeen = [
@@ -430,6 +431,9 @@ const DATE_DISAGREEMENT: ReadonlySet<HoldReason> = new Set([
   "year_mismatch",
   "hedged",
   "second_date",
+  // A move, rename or "new dates" on any of the organizer's pages is John's to
+  // judge (the ticket's MUST QUEUE class), even when another page agrees.
+  "change_language",
 ]);
 
 /**
