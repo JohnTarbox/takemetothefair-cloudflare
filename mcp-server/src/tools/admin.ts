@@ -214,6 +214,7 @@ import { registerSeriesEditionModeTool } from "./admin-series-edition-mode.js";
 import { registerEventApplicationTools } from "./admin-event-applications.js";
 import { registerUpdateSeriesTool } from "./admin-update-series.js";
 import { registerMergeSeriesTool } from "./admin-merge-series.js";
+import { registerMoveEventToSeriesTool } from "./admin-move-event-series.js";
 import { registerPromoterContactTools } from "./admin-promoter-contacts.js";
 import { registerOrgDomainTools } from "./admin-org-domains.js";
 import { registerOrganizerFeedTools } from "./admin-organizer-feeds.js";
@@ -524,6 +525,8 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
   registerUpdateSeriesTool(server, db, auth);
   // OPE-1830 — merge_series (two series that are one fair; dry-run default).
   registerMergeSeriesTool(server, db, auth);
+  // OPE-1941 — move_event_to_series (one edition into another series; dry-run default).
+  registerMoveEventToSeriesTool(server, db, auth, env);
 
   // OPE-1512 — upsert_event_application (the first event_applications writer) +
   // list_open_vendor_calls (the vendor-digest feed). Admin only, audit-logged.
