@@ -57,6 +57,7 @@ import {
 import type { EventVendorStatus } from "@/lib/constants";
 import { isPublicEventStatus } from "@/lib/event-status";
 import { upcomingEndPredicate } from "@/lib/event-dates";
+import { loadNextEdition, pastEventNotice, showsPastNotice } from "@/lib/events/past-event-notice";
 import { eventJoinProjection } from "@/lib/db/event-join-projection";
 import { DailyScheduleDisplay } from "@/components/events/DailyScheduleDisplay";
 import { EventDayImageStrip } from "@/components/events/EventDayImageStrip";
@@ -586,12 +587,35 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
     canonicalUrl: askAboutCanonicalUrl,
   });
   const eventCategories = parseJsonArray(event.categories);
-  const [relatedEvents, relatedBlogPosts, alsoKnownAs] = await Promise.all([
+  // OPE-1923 — only a past page reads the series' next edition.
+  const noticeNow = new Date();
+  const [relatedEvents, relatedBlogPosts, alsoKnownAs, nextEdition] = await Promise.all([
     getRelatedEvents(event.id, event.venueId, eventCategories),
     getRelatedBlogPosts(event.id, event.name, eventCategories, event.seriesId ?? null),
     // OPE-517 — public name variants (never `historical`; see the helper).
     getPublicNameVariants(getCloudflareDb(), event.id, event.name),
+    showsPastNotice(event, noticeNow)
+      ? loadNextEdition(getCloudflareDb(), event, noticeNow).catch(async (error) => {
+          // The notice still shows, with the venue/list fallback.
+          await logError(getCloudflareDb(), {
+            message: "Past-event notice: next-edition read failed",
+            error,
+            source: "app/events/[slug]/page.tsx:pastNotice",
+            context: { slug },
+          });
+          return null;
+        })
+      : Promise.resolve(null),
   ]);
+  const pastNotice = nextEdition
+    ? pastEventNotice({
+        event,
+        next: nextEdition.next,
+        hasOtherEditions: nextEdition.hasOtherEditions,
+        nextAddressable: nextEdition.nextAddressable,
+        now: noticeNow,
+      })
+    : pastEventNotice({ event, next: null, hasOtherEditions: false, now: noticeNow });
 
   // FAQ Phase A: only render for events in the FAQ_PILOT_EVENT_SLUGS env
   // allowlist. Visible section and JSON-LD share this array verbatim — see
@@ -786,6 +810,22 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
           ]}
         />
         <FAQPageSchema items={faqItems} />
+        {pastNotice && (
+          <div
+            className="mb-6 rounded-lg border border-border bg-muted p-4"
+            data-testid="past-event-notice"
+          >
+            <p className="text-sm text-foreground">
+              <strong>{pastNotice.lead}</strong>{" "}
+              <Link
+                href={pastNotice.href}
+                className="font-medium text-royal hover:text-navy underline"
+              >
+                {pastNotice.linkText}
+              </Link>
+            </p>
+          </div>
+        )}
         {/* OPE-1098 — a TENTATIVE event whose date has passed is not an
             unconfirmed FUTURE event. Display-only: the data stays TENTATIVE. */}
         {isPastUnconfirmed(event) && (
