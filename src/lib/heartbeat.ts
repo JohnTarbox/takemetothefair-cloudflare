@@ -132,8 +132,11 @@ export function demandConditionalEvidence(
   return demand;
 }
 
-/** OPE-1926 — extraction methods that read a fetched page (prod: `ai`, `json-ld`). */
-export const SNAPSHOT_EXTRACTION_METHODS = ["ai", "json-ld"] as const;
+/** OPE-1926 — extraction methods that read a fetched page (prod: `ai`, `json-ld`).
+ *  OPE-1939: plus `thin` — the deterministic salvage reads the same fetched page, and
+ *  its url candidates carry the same snapshot (inbound-email.ts builds `snapshot`
+ *  for every url candidate, whatever the method). */
+export const SNAPSHOT_EXTRACTION_METHODS = ["ai", "json-ld", "thin"] as const;
 /** OPE-1926 — source_type values the email pipeline gives a url-source citation (pipeline-citations.ts sourceTypeFor). */
 export const SNAPSHOT_PIPELINE_SOURCE_TYPES = ["official_website", "other"] as const;
 /** OPE-1926 — how far back the citation-source-snapshot probe looks for an owed snapshot. */
@@ -880,7 +883,7 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     //
     // Owed = an email whose resulting event was created within 6h after the
     // email arrived (so its pipeline created it, not a later held-photo or
-    // correction repoint), extracted by a fetched-page method (`ai`/`json-ld`),
+    // correction repoint), extracted by a fetched-page method (`ai`/`json-ld`/`thin`),
     // which carries a citation to a WEB page (source_url http…) but no hashed
     // citation at all. BOTH conditions: free-text and photo emails can cite a
     // URL they never fetched (3 such rows on prod since 09-19), and the
