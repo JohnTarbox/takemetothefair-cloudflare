@@ -157,6 +157,7 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].subject).toContain("developer-organize refused for 2.5 h");
     expect(sent[0].text).toContain("uncommitted changes: src/a.ts");
+    expect(sent[0].text).toContain("a reminder every 4 hours"); // organize never settles at :00
     await watch(hrs(4));
     await watch(hrs(6));
     expect(sent).toHaveLength(1); // no repeat inside 4h
@@ -457,6 +458,72 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     // (c) holds while the refusal is over 2h by the clock, so no "no completed run" mail.
     expect(sent.map((m) => m.subject)).toHaveLength(1);
     expect(sent[0].subject).toContain("developer-claude-code refused for 3 h");
+  });
+
+  describe("(b) OPE-1936: the 4-hourly reminder for a settling MMATF fire", () => {
+    const lane = "developer-claude-code";
+    const t = (dayHhmmss: string) => at(`2026-11-${dayHhmmss}Z`);
+    const healthyOthers = async (d: Date) => {
+      for (const l of others(lane)) await recordHostHeartbeat({} as any, l as any, null, d, "run");
+    };
+    /** Each half hour: fire at :00, refusal at :01 (1-3 s later in the lane logs). */
+    const refusedHalfHour = async (day: string, hm: string) => {
+      await healthyOthers(t(`${day}T${hm}:00`));
+      await recordHostHeartbeat({} as any, lane, "cron fire", t(`${day}T${hm}:00`), "fire");
+      await recordHostHeartbeat({} as any, lane, "dirty worktree", t(`${day}T${hm}:01`), "refused");
+    };
+    const watchAt = (dayHhmmss: string) => runHostSilenceWatch(env, { now: t(dayHhmmss) });
+    /** Refused from 18:00 on the 24th; mailed stuck at 21:00; quiet through 00:30. */
+    const stuckThroughMidnight = async () => {
+      await healthyOthers(t("24T17:30:00"));
+      await recordHostHeartbeat({} as any, lane, null, t("24T17:30:00"), "run");
+      const halfHours = ["18:00", "18:30", "19:00", "19:30", "20:00", "20:30", "21:00"];
+      for (const hm of [...halfHours, "21:30", "22:00", "22:30", "23:00", "23:30"]) {
+        await refusedHalfHour("24", hm);
+        if (hm.endsWith(":00") && hm !== "18:00") await watchAt(`24T${hm}:22`);
+      }
+      for (const hm of ["00:00", "00:30"]) {
+        await refusedHalfHour("25", hm);
+        if (hm === "00:00") await watchAt("25T00:00:22");
+      }
+      expect(sent.map((m) => m.subject)).toEqual([
+        expect.stringContaining("developer-claude-code refused for 3 h"),
+      ]);
+    };
+
+    it("a lane fixed before the fire 4h after its mail gets no reminder, then one cleared mail", async () => {
+      await stuckThroughMidnight();
+      // Fixed just before 01:00: the fire passes the sync (no refusal), its run starts.
+      await healthyOthers(t("25T01:00:00"));
+      await recordHostHeartbeat({} as any, lane, "cron fire", t("25T01:00:02"), "fire");
+      await watchAt("25T01:00:22");
+      expect(sent).toHaveLength(1); // no "still refused" while the good run starts
+      await recordHostHeartbeat({} as any, lane, "run ok", t("25T01:25:00"), "run");
+      for (const hm of ["01:30", "02:00"]) {
+        await healthyOthers(t(`25T${hm}:00`));
+        await recordHostHeartbeat({} as any, lane, "cron fire", t(`25T${hm}:00`), "fire");
+      }
+      await watchAt("25T02:00:22");
+      await healthyOthers(t("25T03:00:00"));
+      await recordHostHeartbeat({} as any, lane, "cron fire", t("25T03:00:00"), "fire");
+      await watchAt("25T03:00:22");
+      expect(sent.map((m) => m.subject)).toEqual([
+        expect.stringContaining("refused for 3 h"),
+        "✅ developer-claude-code is no longer being refused",
+      ]);
+    });
+
+    it("a lane still stuck gets its reminder by the 02:00 watch", async () => {
+      await stuckThroughMidnight();
+      for (const hm of ["01:00", "01:30", "02:00"]) {
+        await refusedHalfHour("25", hm);
+        if (hm.endsWith(":00")) await watchAt(`25T${hm}:22`);
+      }
+      expect(sent).toHaveLength(2);
+      expect(sent[1].subject).toContain("developer-claude-code still refused for 8 h");
+      // 21:00 -> 02:00: held an hour every cycle, and the mail says so.
+      expect(sent[0].text).toContain("a reminder every 5 hours");
+    });
   });
 
   it("(c) a lane crossing the limit just after cron stops leaves it to the Battleship alarm", async () => {
