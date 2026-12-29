@@ -89,6 +89,25 @@ export const CRON_FRESH_MS = 15 * 60 * 1000;
  * fetch, its 20 s retry, then the curl).
  */
 export const FIRE_SETTLE_MS = 2 * 60 * 1000;
+/** Every lane's queue-cron.sh fires every 30 minutes (OPE-1429). */
+export const LANE_FIRE_PERIOD_MS = 30 * 60 * 1000;
+
+/**
+ * OPE-1937 — does this lane's fire land on the hourly watch's minute? Decided by the
+ * LANE (where its fire posts sit in the half hour), not by the one read that sends a
+ * mail. Such a lane's watch reads are settling, or (a late post) see its next fire as
+ * due, every hour, so each reminder is held an hour: it gets one every 5 hours.
+ *
+ * Offset 0 is excluded on purpose: a post always lands 1-3 s after its fire (26 of 26
+ * MMATF :00 fires, 2026-12-27 to 12-28, at :01 or :02), so a stamp exactly on the half
+ * hour exists only on a test clock where the watch reads at that same instant, and
+ * such a fire is never treated as settling (`fireAt < now`).
+ */
+export function firesOnWatchMinute(fireAt: Date | null): boolean {
+  if (!fireAt) return false;
+  const offset = fireAt.getTime() % LANE_FIRE_PERIOD_MS;
+  return (offset > 0 && offset < FIRE_SETTLE_MS) || offset > LANE_FIRE_PERIOD_MS - FIRE_SETTLE_MS;
+}
 
 export const NOTE_MAX = 300;
 
@@ -306,8 +325,22 @@ export async function runHostSilenceWatch(
     // run is starting (2026-11-24: refused 18:00-19:30 UTC, the 20:00 fire ran; OPE-1935).
     // Less FIRE_SETTLE_MS: stamps are whole seconds and a refusal posts 1-3 s after its
     // fire, so the fire 2 h on can land a second "later" than the first refusal.
+    //
+    // OPE-1937 — the same holds when the watch reads BEFORE a due fire has posted (a
+    // late post: the latest fire row is the previous half hour's). That fire may be
+    // the fixed one, so the streak is known only to just before it, as when settling.
+    const sinceFire = fireAt !== null ? now.getTime() - fireAt.getTime() : null;
+    const fireDue =
+      !fireSettling &&
+      sinceFire !== null &&
+      sinceFire >= LANE_FIRE_PERIOD_MS - FIRE_SETTLE_MS &&
+      sinceFire < LANE_FIRE_PERIOD_MS + FIRE_SETTLE_MS;
     const knownRefusedUntil =
-      fireSettling && fireAt && fireAt < now ? new Date(fireAt.getTime() - FIRE_SETTLE_MS) : now;
+      fireSettling && fireAt && fireAt < now
+        ? new Date(fireAt.getTime() - FIRE_SETTLE_MS)
+        : fireDue
+          ? new Date(now.getTime() - FIRE_SETTLE_MS)
+          : now;
     // Inline (not a helper) so TypeScript keeps `refusedAt` narrowed where `stuck` is true.
     const stuck =
       refusedAt !== null &&
@@ -348,9 +381,10 @@ export async function runHostSilenceWatch(
           body: [
             `Every run of ${lane} since ${refusedAt.toISOString()} was refused before it started, and no run has succeeded since. Reason from the latest refusal: ${reason ?? "(none given)"}.`,
             `Last real run: ${runAt?.toISOString() ?? "none recorded"}.`,
-            // A lane whose fire lands on the watch minute is always settling when read,
-            // so its reminder is held an hour every cycle (OPE-1936): say 5, not 4.
-            `Cron is still firing, so the Battleship alarm stays quiet; this one fires instead. Fix the worktree (or whatever the reason says) and the next run clears it. You'll get a reminder every ${knownRefusedUntil !== now ? 5 : 4} hours while it stays stuck, and one mail when it clears. (OPE-1876, OPE-1889)`,
+            // A lane whose fire lands on the watch minute has its reminder held an hour
+            // every cycle (OPE-1936): say 5, not 4. Decided by the lane, not by this
+            // read, which may be the one late or early read of the streak (OPE-1937).
+            `Cron is still firing, so the Battleship alarm stays quiet; this one fires instead. Fix the worktree (or whatever the reason says) and the next run clears it. You'll get a reminder every ${firesOnWatchMinute(fireAt) ? 5 : 4} hours while it stays stuck, and one mail when it clears. (OPE-1876, OPE-1889)`,
           ],
           onSent: [[refusedKey, `stuck@${nowMin}`]],
         });
