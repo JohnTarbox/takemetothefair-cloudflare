@@ -207,6 +207,13 @@ function buildStaticUrls(): SitemapUrl[] {
       changeFrequency: "monthly",
       priority: 0.5,
     },
+    // OPE-1913 — free vendor tool.
+    {
+      url: `${SITEMAP_BASE_URL}/tools/show-profit-calculator`,
+      lastModified: NOW(),
+      changeFrequency: "monthly",
+      priority: 0.5,
+    },
     {
       url: `${SITEMAP_BASE_URL}/privacy`,
       lastModified: NOW(),

@@ -205,7 +205,7 @@ export function withApiToken<P extends Record<string, string> = { slug: string }
   };
 }
 
-// ─── withAuthorized — admin session OR X-Internal-Key OR read-only Bearer ──────
+// ─── withAuthorized — admin session OR X-Internal-Key ──────
 
 export interface AuthorizedContext<P> {
   request: NextRequest;
@@ -214,7 +214,7 @@ export interface AuthorizedContext<P> {
   /**
    * Actor id for audit writes (`admin_actions.actorUserId`):
    *   - the user id for an ADMIN session
-   *   - `null` for X-Internal-Key (system-driven) or read-only Bearer
+   *   - `null` for X-Internal-Key (system-driven)
    * Audit-writing handlers typically do `userId ?? "internal"`.
    */
   userId: string | null;
@@ -225,19 +225,11 @@ export type AuthorizedHandler<P> = (ctx: AuthorizedContext<P>) => Promise<Respon
 export interface WithAuthorizedOptions {
   /** `source` tag for logError on throw. Defaults to the request pathname. */
   source?: string;
-  /**
-   * Whether to accept the Claude read-only Bearer on safe methods (default
-   * true). Set `false` for read-shaped methods with real side effects — e.g. a
-   * GET that triggers an outbound fetch — so only an admin session or the
-   * internal key authorize, not the read-only token.
-   */
-  allowReadonlyBearer?: boolean;
 }
 
 /**
  * Gate on {@link getAuthorizedSession} — authorized if the caller is an ADMIN
- * session OR presents a valid `X-Internal-Key` OR a read-only Bearer on a safe
- * method. This is the combined gate the MCP server + cron sweeps rely on; it's
+ * session OR presents a valid `X-Internal-Key`. This is the combined gate the MCP server + cron sweeps rely on; it's
  * the wrapper form of the `requireAdminAuth` / `getAuthorizedSession` family
  * (~39 routes). The handler gets `userId` for audit attribution.
  *
@@ -263,9 +255,7 @@ export function withAuthorized<P = Record<string, never>>(
   const handler = (typeof optionsOrHandler === "function" ? optionsOrHandler : maybeHandler)!;
 
   return async (request, ctx) => {
-    const authz = await getAuthorizedSession(request, {
-      allowReadonlyBearer: options.allowReadonlyBearer,
-    });
+    const authz = await getAuthorizedSession(request);
     if (!authz.authorized) {
       return unauthorized();
     }

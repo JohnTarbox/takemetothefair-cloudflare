@@ -257,7 +257,7 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "vendor-field-citations": 48,
       "inbound-submit": 21 * 24,
       "inbound-forward-analysis": 72,
-      "inbound-email-event-links": 21 * 24,
+      "inbound-email-event-links": 6, // OPE-1927: owed-work probe
       "newsletter-broadcast-weekend": 21 * 24,
       "newsletter-broadcast-vendor": 21 * 24,
       "promoter-url-health-sweep": 72,

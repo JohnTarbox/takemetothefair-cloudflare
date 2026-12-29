@@ -31,7 +31,7 @@ the owner record by session userId → scope all writes to that owner.
 
 - **`POST /api/blog-posts` `authorId` override** — flagged as "privilege
   escalation," but `getAuthorizedSession` admits only an ADMIN session or the
-  `X-Internal-Key` (POST excludes the read-only Bearer). Both callers are fully
+  `X-Internal-Key`. Both callers are fully
   trusted and *legitimately* set an arbitrary `authorId` (the MCP
   `create_blog_post` tool depends on it). No untrusted actor can reach it;
   "fixing" it would break blog authoring. **Left as-is.**

@@ -39,6 +39,7 @@ const STATIC_PAGES = [
   { path: "/terms", label: "Terms" },
   { path: "/suggest-event", label: "Suggest Event" },
   { path: "/tools/inventory-calculator", label: "Inventory Calculator" },
+  { path: "/tools/show-profit-calculator", label: "Show Profit Calculator" },
 ];
 
 const META_DESCRIPTION_RE = /<meta[^>]+name=["']description["'][^>]+content=["']([^"']*)["']/i;

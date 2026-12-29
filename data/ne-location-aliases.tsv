@@ -44,3 +44,9 @@ RI	riverside	ri-east-providence	village	Village of East Providence.
 RI	west kingston	ri-south-kingstown	village	Village of South Kingstown.
 VT	east thetford	vt-thetford	village	Village of Thetford.
 VT	west dover	vt-dover	village	Village of Dover.
+MA	cotuit	ma-barnstable	village	Village of Barnstable. Two venues had coordinate-matched to Mashpee (OPE-425, 2026-12-28).
+MA	allston	ma-boston	village	Neighbourhood of Boston. Its venue had coordinate-matched to Cambridge (OPE-425, 2026-12-28).
+MA	roslindale	ma-boston	village	Neighbourhood of Boston. Its venue had no coordinates and stayed unlinked (OPE-425, 2026-12-28).
+RI	wakefield	ri-south-kingstown	village	Village of South Kingstown. One venue had coordinate-matched to Narragansett (OPE-425, 2026-12-28).
+CT	south glastonbury	ct-glastonbury	village	Village of Glastonbury. Its venue had coordinate-matched to Rocky Hill (OPE-425, 2026-12-28).
+CT	uncasville	ct-montville	village	Village of Montville (Mohegan Sun). One venue had no coordinates and stayed unlinked (OPE-425, 2026-12-28).

@@ -22,7 +22,7 @@ interface Props {
 }
 
 export default async function AdminProblemReportDetailPage({ params }: Props) {
-  await requireAdmin({ allowReadonlyBearer: false });
+  await requireAdmin();
 
   const { id } = await params;
   const db = getCloudflareDb();
