@@ -526,6 +526,93 @@ describe("runHostSilenceWatch end to end (OPE-1637 + OPE-1889)", () => {
     });
   });
 
+  describe("(b) OPE-1937: settle-window edges", () => {
+    const lane = "developer-claude-code";
+    const t = (hhmmss: string) => at(`2026-11-24T${hhmmss}Z`);
+    const healthyOthers = async (d: Date) => {
+      for (const l of others(lane)) await recordHostHeartbeat({} as any, l as any, null, d, "run");
+    };
+    /** Refused at every half hour 18:00-19:30 (first refusal 18:00:01), watch 19:00:22 quiet. */
+    const refusedTo1930 = async () => {
+      await healthyOthers(t("17:30:00"));
+      await recordHostHeartbeat({} as any, lane, null, t("17:30:00"), "run");
+      for (const hm of ["18:00", "18:30", "19:00", "19:30"]) {
+        await healthyOthers(t(`${hm}:00`));
+        await recordHostHeartbeat({} as any, lane, "cron fire", t(`${hm}:00`), "fire");
+        await recordHostHeartbeat({} as any, lane, "dirty worktree", t(`${hm}:01`), "refused");
+        if (hm === "19:00") await runHostSilenceWatch(env, { now: t("19:00:22") });
+      }
+      await healthyOthers(t("20:00:00"));
+    };
+
+    it("a watch that reads BEFORE the :00 fire posts does not mail a lane fixed for that fire", async () => {
+      await refusedTo1930();
+      // The 20:00 fire posts late (20:00:08); the watch reads at 20:00:05 and sees only
+      // the 19:30 refusal. Without the hold, 20:00:05 - 18:00:01 > 2h reads as stuck.
+      const res = await runHostSilenceWatch(env, { now: t("20:00:05") });
+      expect(res.lanes.find((l) => l.lane === lane)?.refused).toBe("ok");
+      expect(sent).toHaveLength(0);
+      // That fire was the fixed one: it passes the sync and its run succeeds.
+      await recordHostHeartbeat({} as any, lane, "cron fire", t("20:00:08"), "fire");
+      await recordHostHeartbeat({} as any, lane, "run ok", t("20:24:00"), "run");
+      for (const hm of ["20:30", "21:00"]) {
+        await healthyOthers(t(`${hm}:00`));
+        await recordHostHeartbeat({} as any, lane, "cron fire", t(`${hm}:02`), "fire");
+      }
+      await runHostSilenceWatch(env, { now: t("21:00:12") });
+      expect(sent).toHaveLength(0);
+    });
+
+    it("the same streak NOT fixed is held an hour, never dropped", async () => {
+      await refusedTo1930();
+      await runHostSilenceWatch(env, { now: t("20:00:05") }); // read before the fire posts
+      expect(sent).toHaveLength(0);
+      await recordHostHeartbeat({} as any, lane, "cron fire", t("20:00:08"), "fire");
+      await recordHostHeartbeat({} as any, lane, "dirty worktree", t("20:00:09"), "refused");
+      for (const hm of ["20:30", "21:00"]) {
+        await healthyOthers(t(`${hm}:00`));
+        await recordHostHeartbeat({} as any, lane, "cron fire", t(`${hm}:02`), "fire");
+        await recordHostHeartbeat({} as any, lane, "dirty worktree", t(`${hm}:03`), "refused");
+      }
+      await runHostSilenceWatch(env, { now: t("21:00:12") });
+      expect(sent.map((m) => m.subject)).toEqual([
+        expect.stringContaining("developer-claude-code refused for 3 h"),
+      ]);
+    });
+
+    it("MMATF's first stuck mail from a NON-settling read still states its real cadence, 5 hours", async () => {
+      await refusedTo1930();
+      for (const hm of ["20:00", "20:30", "21:00"]) {
+        if (hm !== "20:00") await healthyOthers(t(`${hm}:00`));
+        await recordHostHeartbeat({} as any, lane, "cron fire", t(`${hm}:00`), "fire");
+        await recordHostHeartbeat({} as any, lane, "dirty worktree", t(`${hm}:01`), "refused");
+      }
+      // The watch starts 3 min late this once: the 21:00 fire is not settling.
+      await runHostSilenceWatch(env, { now: t("21:03:00") });
+      expect(sent).toHaveLength(1);
+      expect(sent[0].subject).toContain("developer-claude-code refused for 3 h");
+      expect(sent[0].text).toContain("a reminder every 5 hours");
+    });
+
+    it("a lane that fires off the watch minute (cardworks at :06) is told 4 hours", async () => {
+      const cw = "developer-cardworks";
+      const u = (hhmmss: string) => at(`2026-11-24T${hhmmss}Z`);
+      for (const l of others(cw))
+        await recordHostHeartbeat({} as any, l as any, null, u("17:36:00"), "run");
+      await recordHostHeartbeat({} as any, cw, null, u("17:36:00"), "run");
+      for (const hm of ["18:06", "18:36", "19:06", "19:36", "20:06", "20:36"]) {
+        for (const l of others(cw))
+          await recordHostHeartbeat({} as any, l as any, null, u(`${hm}:00`), "run");
+        await recordHostHeartbeat({} as any, cw, "cron fire", u(`${hm}:02`), "fire");
+        await recordHostHeartbeat({} as any, cw, "dirty worktree", u(`${hm}:03`), "refused");
+      }
+      await runHostSilenceWatch(env, { now: u("21:00:12") });
+      expect(sent).toHaveLength(1);
+      expect(sent[0].subject).toContain("developer-cardworks refused for 2.9 h");
+      expect(sent[0].text).toContain("a reminder every 4 hours");
+    });
+  });
+
   it("(c) a lane crossing the limit just after cron stops leaves it to the Battleship alarm", async () => {
     const lane = "developer-organize";
     await allHealthy(0);
