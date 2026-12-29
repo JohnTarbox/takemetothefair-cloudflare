@@ -42,6 +42,7 @@ import {
 import { adminActions, eventSeries, events, pendingSearchPings } from "../schema.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
+import { occurrencePath } from "@takemetothefair/utils";
 import { jsonContent } from "../helpers.js";
 import { clashingEditions } from "./admin-merge-series.js";
 import { purgeEdgePages, purgeInputFor, type PagePurgeBinding } from "../edge-purge.js";
@@ -166,13 +167,19 @@ export async function handleMoveEventToSeries(
     );
 
   const sourceAfter = sourceEvents.filter((e) => e.id !== event.id);
-  const year = event.startDate ? event.startDate.toISOString().slice(0, 4) : null;
-  const warnings =
-    source && year && source.editionMode !== "multi"
-      ? [
-          `/events/${source.canonicalSlug}/${year} will stop resolving to this edition (no redirect is written); /events/${event.slug} redirects to its new URL`,
-        ]
-      : [];
+  // The edition's current canonical URL under the source hub (shared helper:
+  // venue-zone year, or edition key on a multi series).
+  const oldPath = source
+    ? occurrencePath(source.canonicalSlug, event.startDate, {
+        editionMode: source.editionMode,
+        editionKey: event.editionKey,
+      })
+    : null;
+  const warnings = oldPath
+    ? [
+        `${oldPath} will stop resolving to this edition (no redirect is written); /events/${event.slug} redirects to its new URL`,
+      ]
+    : [];
   const summary = {
     event: eventInfo,
     source: seriesInfo(source),
