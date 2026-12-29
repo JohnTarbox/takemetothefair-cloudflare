@@ -8,8 +8,11 @@
  * Usage:
  *   npx tsx scripts/ope1919-page-check-dry-run.ts <rows.json> <out-dir>
  *
- * rows.json: [{ id, slug, name, start, end (unix seconds), city, lc, dc,
- *               tmin, fmin, days, hrsnull, urls (comma-separated) }]
+ * rows.json: [{ id, slug, name, start, end (unix seconds), city, venue?, lc, dc,
+ *               urls (comma-separated) }]
+ *
+ * Dates only (John, 2026-12-28, option A): proposes `dates_confirmed` and the
+ * TENTATIVE → SCHEDULED lifecycle move, nothing else.
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,10 +34,6 @@ interface Row {
   venue?: string | null;
   lc: string | null;
   dc: number | null;
-  tmin: number | null;
-  fmin: number | null;
-  days: number;
-  hrsnull: number;
   urls: string | null;
 }
 
@@ -79,7 +78,6 @@ interface Outcome {
   holdDetail?: string;
   url?: string;
   proposals: PageCheck["proposals"];
-  fieldHolds: PageCheck["fieldHolds"];
   pages: { url: string; result: string }[];
 }
 
@@ -92,10 +90,6 @@ async function checkRow(r: Row): Promise<Outcome> {
     endDate: r.end ? new Date(r.end * 1000) : null,
     lifecycle: r.lc,
     datesConfirmed: r.dc === 1,
-    dayRows: r.days,
-    dayRowsWithoutHours: r.hrsnull,
-    ticketPriceMinCents: r.tmin,
-    vendorFeeMinCents: r.fmin,
   };
   const urls = (r.urls ?? "")
     .split(",")
@@ -142,7 +136,6 @@ async function checkRow(r: Row): Promise<Outcome> {
       holdReason: "pages_disagree",
       holdDetail: disagree,
       proposals: [],
-      fieldHolds: [],
       pages,
     };
   }
@@ -152,7 +145,6 @@ async function checkRow(r: Row): Promise<Outcome> {
       verdict: "agrees",
       url: agreeing.url,
       proposals: agreeing.check.proposals,
-      fieldHolds: agreeing.check.fieldHolds,
       pages,
     };
   }
@@ -163,7 +155,6 @@ async function checkRow(r: Row): Promise<Outcome> {
     holdReason: firstHeld?.reason ?? lastFail,
     holdDetail: firstHeld?.detail,
     proposals: [],
-    fieldHolds: [],
     pages,
   };
 }
@@ -201,9 +192,6 @@ async function main() {
   );
   lines.push(`Held by reason: ${tally(held.map((o) => o.holdReason ?? "?"))}`);
   lines.push(`Proposed writes: ${props.length} (${tally(props.map((x) => x.p.field))})`);
-  lines.push(
-    `Blank fields NOT proposed on agreeing pages: ${tally(agrees.flatMap((o) => o.fieldHolds.map((h) => `${h.field}:${h.reason}`)))}`
-  );
   lines.push("");
   lines.push("| # | listing | field | proposed | quote | page |");
   lines.push("| -- | -- | -- | -- | -- | -- |");

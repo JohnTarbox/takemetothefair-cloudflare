@@ -1,7 +1,12 @@
 /**
  * OPE-1919 — what a fresh read of the organizer's own page lets us PROPOSE for
- * a listing, without a person: confirm dates that already match, promote a
- * `ready` TENTATIVE row, and fill BLANK hours, admission and booth fees.
+ * a listing, without a person: confirm dates that already match, and promote a
+ * `ready` TENTATIVE row to SCHEDULED.
+ *
+ * DATES ONLY (John, 2026-12-28, option A). Hours and prices were cut from this
+ * module after review of #2029 found six ways the readers took the wrong text
+ * (another year's hours, stage times, contest fees, member prices, a second
+ * show's admission). They are not proposed at all, automatically or otherwise.
  *
  * This module only proposes. It is pure (no I/O, no D1) so the dry run and the
  * later live rule read pages through exactly the same code, and every hold
@@ -18,10 +23,6 @@
  *    Artisan Show 2027: its calendar page says April 17 & 18 in one place and
  *    April 10/11 in a heading. A false hold costs one manual check; a false
  *    confirm advertises the wrong weekend.
- *  - hours only when the page states them for each of our days (or one range
- *    for the whole page), never interpolated;
- *  - prices only from a dollar figure next to the word for it, never $0 from
- *    silence ("free" must be written).
  *
  * The asymmetry from OPE-1586 holds throughout: when in doubt, hold.
  */
@@ -42,13 +43,6 @@ export interface ListingFacts {
   /** Lifecycle — only a TENTATIVE row can be proposed for promotion. */
   lifecycle: string | null;
   datesConfirmed: boolean;
-  /** Number of event_days rows, and how many have no open time. */
-  dayRows: number;
-  dayRowsWithoutHours: number;
-  /** YYYY-MM-DD of event_days rows that already have hours — never proposed again. */
-  daysWithHours?: string[];
-  ticketPriceMinCents: number | null;
-  vendorFeeMinCents: number | null;
 }
 
 export type HoldReason =
@@ -63,23 +57,11 @@ export type HoldReason =
   /** "Formerly …", "new location", "moves to", "new dates": a change for John's queue, never automatic. */
   | "change_language";
 
-export interface DayHours {
-  /** YYYY-MM-DD in America/New_York. */
-  date: string;
-  open: string; // HH:MM
-  close: string; // HH:MM
-}
-
 export interface Proposal {
-  field: "dates_confirmed" | "lifecycle" | "event_days" | "admission" | "booth_fee";
+  field: "dates_confirmed" | "lifecycle";
   value: string;
   /** The exact page text the value comes from. */
   quote: string;
-}
-
-export interface FieldHold {
-  field: "event_days" | "admission" | "booth_fee";
-  reason: string;
 }
 
 export interface PageCheck {
@@ -89,7 +71,6 @@ export interface PageCheck {
   /** The ranges the page shows for our month, for the cross-page check. */
   rangesSeen: string[];
   proposals: Proposal[];
-  fieldHolds: FieldHold[];
 }
 
 const MONTH_NAMES = [
@@ -329,277 +310,14 @@ function quoteAround(text: string, index: number, len: number, pad = 60): string
     .trim();
 }
 
-// ── hours ────────────────────────────────────────────────────────────────────
-
-const TIME = "(\\d{1,2})(?::(\\d{2}))?\\s*(a\\.?m\\.?|p\\.?m\\.?|noon)?";
-const TIME_RANGE = new RegExp(`(?<![0-9:$])${TIME}\\s*(?:-|–|—|to|until|till)\\s*${TIME}`, "gi");
-
-function to24(
-  h: number,
-  min: number,
-  mer: string | undefined,
-  fallback: "am" | "pm"
-): string | null {
-  const m = (mer ?? fallback).toLowerCase().replace(/\./g, "");
-  if (m === "noon") return h === 12 && min === 0 ? "12:00" : null;
-  if (h < 1 || h > 12 || min > 59) return null;
-  let hh = h % 12;
-  if (m === "pm") hh += 12;
-  return `${String(hh).padStart(2, "0")}:${String(min).padStart(2, "0")}`;
-}
-
-interface HoursMention {
-  index: number;
-  text: string;
-  open: string;
-  close: string;
-  weekdays: number[] | null;
-}
-
-const WEEKDAY_WORDS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-
-export function findHours(text: string): HoursMention[] {
-  const out: HoursMention[] = [];
-  for (const m of text.matchAll(TIME_RANGE)) {
-    const [, h1, m1, mer1, h2, m2, mer2] = m;
-    const idx = m.index ?? 0;
-    const before = text.slice(Math.max(0, idx - 50), idx).toLowerCase();
-    const run = before.match(
-      new RegExp(
-        `((?:\\b${WEEKDAY_RE}\\b\\.?\\s*(?:,|&|and|-|–|/)?\\s*)+)[^a-z0-9]*(?:${MONTH_RE})?[^a-z]*$`,
-        "i"
-      )
-    );
-    const weekdays = run
-      ? [...run[1].matchAll(/(sun|mon|tue|wed|thu|fri|sat)/g)].map((d) =>
-          WEEKDAY_WORDS.indexOf(d[1])
-        )
-      : null;
-    const h1n = Number(h1);
-    const h2n = Number(h2);
-    let open: string | null;
-    let close: string | null;
-    if (mer2) {
-      const closeMer = mer2.toLowerCase().replace(/\./g, "");
-      close = to24(h2n, Number(m2 ?? 0), mer2, "pm");
-      // An open with no meridiem: "10-4pm" is 10 am; "1-5pm" is 1 pm; "12-5pm" is noon.
-      const openMer = mer1 ?? (closeMer !== "pm" ? "am" : h1n >= 7 && h1n <= 11 ? "am" : "pm");
-      open = to24(h1n, Number(m1 ?? 0), openMer, "am");
-    } else {
-      // No am/pm at all: "10-4" alone is too often a score or a booth size. Read
-      // it only under a weekday label, in the one shape a fair's day has —
-      // morning open, afternoon/evening close ("Saturday 10 - 5", Old Deerfield).
-      if (!weekdays || mer1 || m1 || m2 || h1n < 6 || h1n > 11 || h2n < 1 || h2n > 9) continue;
-      open = to24(h1n, 0, "am", "am");
-      close = to24(h2n, 0, "pm", "pm");
-    }
-    if (!open || !close || open >= close) continue;
-    out.push({ index: idx, text: m[0], open, close, weekdays });
-  }
-  return out;
-}
-
-/** Words that say a time range is the show's opening hours, not a talk, a stage slot or a raffle. */
-const HOURS_CUE = /\b(hours?|open(?:s|ing)?|doors|show times?|from)\b/i;
-
-/**
- * Keep a time range only when it reads as THE SHOW'S hours: a weekday label,
- * one of our dates, or an hours word sits just before it, and no OTHER date
- * does ("Feb 16 1:00 – 3:00 PM Princess Party" on a festival calendar).
- */
-function gateHourMentions(text: string, days: CalendarDate[]): HoursMention[] {
-  const ours = new Set(days.map((d) => `${d.month}/${d.day}`));
-  return findHours(text).filter((m) => {
-    const ctx = text.slice(Math.max(0, m.index - 80), m.index);
-    const dates = findRanges(ctx);
-    const last = dates[dates.length - 1];
-    if (last && !ours.has(`${last.month}/${last.startDay}`)) return false;
-    return (
-      (m.weekdays != null && m.weekdays.length > 0) ||
-      last != null ||
-      HOURS_CUE.test(ctx.slice(-40))
-    );
-  });
-}
-
-/** A uniform range is only copied across a short show; a long run of days needs per-day hours. */
-const MAX_DAYS_FOR_ONE_RANGE = 4;
-
-function proposeHours(
-  text: string,
-  days: CalendarDate[]
-): { hours: DayHours[]; quote: string } | { hold: string } {
-  const mentions = gateHourMentions(text, days);
-  if (mentions.length === 0) return { hold: "no_hours_on_page" };
-  const result: DayHours[] = [];
-  const quotes: string[] = [];
-  const labelled = mentions.filter((m) => m.weekdays && m.weekdays.length > 0);
-  if (labelled.length > 0) {
-    for (const d of days) {
-      const forDay = labelled.filter((m) => m.weekdays!.includes(d.weekday));
-      const distinct = new Set(forDay.map((m) => `${m.open}-${m.close}`));
-      if (distinct.size !== 1) {
-        return {
-          hold: distinct.size === 0 ? "hours_missing_for_a_day" : "hours_conflict_for_a_day",
-        };
-      }
-      result.push({ date: ymd(d), open: forDay[0].open, close: forDay[0].close });
-      const q = quoteAround(text, forDay[0].index, forDay[0].text.length, 30);
-      if (!quotes.includes(q)) quotes.push(q);
-    }
-    return { hours: result, quote: quotes.join(" … ") };
-  }
-  const distinct = new Set(mentions.map((m) => `${m.open}-${m.close}`));
-  if (distinct.size !== 1) return { hold: "hours_ambiguous" };
-  if (days.length > MAX_DAYS_FOR_ONE_RANGE) return { hold: "too_many_days_for_one_range" };
-  for (const d of days)
-    result.push({ date: ymd(d), open: mentions[0].open, close: mentions[0].close });
-  return {
-    hours: result,
-    quote: quoteAround(text, mentions[0].index, mentions[0].text.length, 40),
-  };
-}
-
-// ── prices ───────────────────────────────────────────────────────────────────
-
-const MONEY = /\$\s?(\d{1,4}(?:,\d{3})?)(?:\.(\d{2}))?/g;
-
-interface PriceHit {
-  cents: number;
-  index: number;
-}
-
-/** Another year, or "last year", near a price: that is not this year's price. */
-const PAST_PRICE = /\b(?:last|previous|prior) (?:year|season)\b/i;
-
-function pricesNear(
-  text: string,
-  keyword: RegExp,
-  exclude: RegExp,
-  year: number,
-  window = 50
-): PriceHit[] {
-  const hits: PriceHit[] = [];
-  for (const m of text.matchAll(MONEY)) {
-    const idx = m.index ?? 0;
-    // The clause the amount sits in: back to the last line break, bullet or
-    // sentence end, forward to the next. A "Kids free." in the sentence before
-    // must not veto "Booth fees: $175", nor a heading two lines up qualify it.
-    const before = text.slice(Math.max(0, idx - window), idx);
-    const cut = Math.max(
-      ...[/\n/g, /•/g, /;/g, /[.!?]\s/g].map((re) => {
-        let last = -1;
-        for (const b of before.matchAll(re)) last = (b.index ?? 0) + b[0].length;
-        return last;
-      })
-    );
-    const after = text.slice(idx + m[0].length, idx + m[0].length + 25);
-    const end = after.search(/\n|•|;|[.!?](?:\s|$)/);
-    const clauseBefore = before.slice(Math.max(0, cut));
-    const clauseAfter = end >= 0 ? after.slice(0, end) : after;
-    const ctx = clauseBefore + m[0] + clauseAfter;
-    if (!keyword.test(ctx)) continue;
-    // The words that qualify THIS amount: back to the previous dollar figure,
-    // forward to the next one. "Booth fee $175 plus $25 jury fee" keeps $175 and
-    // drops $25; checking the whole clause dropped neither or both.
-    const prevAmount = clauseBefore.lastIndexOf("$");
-    const ownBefore = clauseBefore
-      .slice(prevAmount >= 0 ? clauseBefore.indexOf(" ", prevAmount) + 1 : 0)
-      .slice(-25);
-    const nextAmount = clauseAfter.indexOf("$");
-    const upToNext = nextAmount >= 0 ? clauseAfter.slice(0, nextAmount) : clauseAfter;
-    const stop = upToNext.search(/[,(;]/);
-    const ownAfter = (stop >= 0 ? upToNext.slice(0, stop) : upToNext).slice(0, 20);
-    if (exclude.test(ownBefore + " " + ownAfter)) continue;
-    // Tied to the year: no other year in the clause or the line above it, and no "last year".
-    // The line above may be a heading ("2027 booth fees"), but not past the
-    // previous dollar figure, which belongs to another price.
-    const above = text.slice(Math.max(0, idx - 80), idx - clauseBefore.length);
-    const scope = above.slice(above.lastIndexOf("$") + 1) + ctx;
-    const years = [...scope.matchAll(/\b(20\d{2})\b/g)].map((y) => Number(y[1]));
-    if (years.some((y) => y !== year) || PAST_PRICE.test(scope)) continue;
-    const cents = Number(m[1].replace(/,/g, "")) * 100 + Number(m[2] ?? 0);
-    hits.push({ cents, index: idx });
-  }
-  return hits;
-}
-
-/** Fees that sit next to a booth price but are not it. */
-const ADD_ON_FEE =
-  /\b(jury|jurying|application|late|deposit|electric(?:ity)?|power|corner|parking|cancell?ation|refund|processing|insurance)\b/i;
-
-function rangeProposal(
-  field: "admission" | "booth_fee",
-  text: string,
-  hits: PriceHit[],
-  minCents: number
-): Proposal | FieldHold {
-  const usable = hits.filter((h) => h.cents >= minCents);
-  if (usable.length === 0) return { field, reason: "not_on_page" };
-  const values = [...new Set(usable.map((h) => h.cents))].sort((a, b) => a - b);
-  if (values.length > 4) return { field, reason: "too_many_amounts" };
-  const lo = values[0];
-  const hi = values[values.length - 1];
-  const first = usable[0];
-  const fmt = (c: number) => `$${(c / 100).toFixed(c % 100 ? 2 : 0)}`;
-  return {
-    field,
-    value: lo === hi ? fmt(lo) : `${fmt(lo)}–${fmt(hi)}`,
-    quote: quoteAround(text, first.index, 8, 50),
-  };
-}
-
-const FREE_ADMISSION =
-  /\b(?:free admission|admission(?: is)?\s*(?::|-|–)?\s*free|free (?:and open )?to the public|free entry)\b/i;
-
-function proposeAdmission(text: string, year: number): Proposal | FieldHold {
-  const hits = pricesNear(
-    text,
-    /\b(admission|tickets?|entry|entrance|adults?|general|seniors?|students?|military|children|kids|youth)\b/i,
-    /\b(booth|vendor|exhibitor|space|parking|application|jury|deposit|table|shirt|t-shirt|add to cart|merch|bundle|vip|valued?|prize|raffle|gift|off|coupon|discount|special)\b/i,
-    year
-  );
-  const free = text.match(FREE_ADMISSION);
-  if (free && hits.length === 0) {
-    return {
-      field: "admission",
-      value: "free",
-      quote: quoteAround(text, free.index ?? 0, free[0].length, 50),
-    };
-  }
-  if (free && hits.length > 0) return { field: "admission", reason: "free_and_priced" };
-  return rangeProposal("admission", text, hits, 100);
-}
-
-function proposeBoothFee(text: string, year: number): Proposal | FieldHold {
-  const hits = pricesNear(
-    text,
-    /\b(booth (?:fees?|space|spaces|rental|prices?|costs?|rates?)|booths? (?:are|is|start)|vendor fees?|exhibitor fees?|space fees?|table fees?|exhibit space|\d{1,2}\s?['′]?\s?x\s?\d{1,2}['′]?)(?![a-z])/i,
-    new RegExp(
-      `\\b(admission|tickets?|parking|adults?|seniors?|children|kids|valued?|prize|giveaway|gift|win|raffle|photo booth)\\b|${ADD_ON_FEE.source}`,
-      "i"
-    ),
-    year
-  );
-  return rangeProposal("booth_fee", text, hits, 1000);
-}
-
 const CHANGE_LANGUAGE =
   /\b(formerly|previously (?:known|called)|now (?:called|known as)|new (?:name|location|venue|home|dates?)|(?:has |have |is |will be )?mov(?:ed|es|ing) to|relocat(?:ed|es|ing)|renamed)\b/i;
 
 // ── the verdict ──────────────────────────────────────────────────────────────
 
-function eventDays(start: CalendarDate, end: CalendarDate): CalendarDate[] {
-  const out: CalendarDate[] = [];
-  const s = Date.UTC(start.year, start.month - 1, start.day, 12);
-  const e = Date.UTC(end.year, end.month - 1, end.day, 12);
-  for (let t = s; t <= e && out.length < 14; t += 86400000) out.push(newYorkDate(new Date(t)));
-  return out;
-}
-
 export function checkOrganizerPage(html: string, listing: ListingFacts): PageCheck {
   const text = pageText(html);
-  const res: PageCheck = { datesAgree: false, rangesSeen: [], proposals: [], fieldHolds: [] };
+  const res: PageCheck = { datesAgree: false, rangesSeen: [], proposals: [] };
   if (text.replace(/\s+/g, "").length < 40) {
     res.hold = { reason: "no_text" };
     return res;
@@ -691,19 +409,6 @@ export function checkOrganizerPage(html: string, listing: ListingFacts): PageChe
     return res;
   }
 
-  // Other dates in our year further out: the page covers more than one event
-  // (a spring and a fall show). Dates may still confirm, but hours and prices
-  // could belong to the other one, so they are not read from this page.
-  // Only an EVENT-shaped date counts: a multi-day range, or a date with its
-  // weekday ("Saturday, October 9"). "Apply by March 1" is a deadline.
-  const eventShaped = (r: RangeMention) =>
-    r.startDay !== r.endDay ||
-    r.month !== r.endMonth ||
-    new RegExp(`\\b${WEEKDAY_RE}\\b\\.?,?\\s*$`, "i").test(
-      text.slice(Math.max(0, r.index - 14), r.index)
-    );
-  const multiEvent = ranges.some((r) => !isOurs(r) && !inside(r) && eventShaped(r));
-
   res.datesAgree = true;
   const dateQuote = ours[0]
     ? quoteAround(text, ours[0].index, ours[0].text.length, 40)
@@ -715,39 +420,6 @@ export function checkOrganizerPage(html: string, listing: ListingFacts): PageChe
     res.proposals.push({ field: "lifecycle", value: "SCHEDULED", quote: dateQuote });
   }
 
-  if (multiEvent) {
-    if (listing.dayRows === 0 || listing.dayRowsWithoutHours > 0)
-      res.fieldHolds.push({ field: "event_days", reason: "multi_event_page" });
-    if (listing.ticketPriceMinCents == null)
-      res.fieldHolds.push({ field: "admission", reason: "multi_event_page" });
-    if (listing.vendorFeeMinCents == null)
-      res.fieldHolds.push({ field: "booth_fee", reason: "multi_event_page" });
-    return res;
-  }
-
-  // Blank fields only — never overwrite. Hours only for days that have none.
-  const filled = new Set(listing.daysWithHours ?? []);
-  const days = eventDays(start, end).filter((d) => !filled.has(ymd(d)));
-  if (days.length > 0 && (listing.dayRows === 0 || listing.dayRowsWithoutHours > 0)) {
-    const h = proposeHours(text, days);
-    if ("hold" in h) res.fieldHolds.push({ field: "event_days", reason: h.hold });
-    else
-      res.proposals.push({
-        field: "event_days",
-        value: h.hours.map((d) => `${d.date} ${d.open}–${d.close}`).join("; "),
-        quote: h.quote,
-      });
-  }
-  if (listing.ticketPriceMinCents == null) {
-    const a = proposeAdmission(text, start.year);
-    if ("quote" in a) res.proposals.push(a);
-    else res.fieldHolds.push(a);
-  }
-  if (listing.vendorFeeMinCents == null) {
-    const b = proposeBoothFee(text, start.year);
-    if ("quote" in b) res.proposals.push(b);
-    else res.fieldHolds.push(b);
-  }
   return res;
 }
 
