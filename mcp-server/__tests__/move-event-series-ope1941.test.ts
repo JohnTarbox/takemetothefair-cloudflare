@@ -64,12 +64,16 @@ const all = (q: string) => raw.prepare(q).all() as Array<Record<string, unknown>
 const seriesOf = (id: string) =>
   (raw.prepare("SELECT series_id FROM events WHERE id = ?").get(id) as { series_id: string | null })
     .series_id;
-const snapshot = () =>
-  JSON.stringify(
-    ["events", "event_series", "admin_actions", "pending_search_pings", "entity_field_history"].map(
-      (t) => all(`SELECT * FROM ${t}`)
-    )
-  );
+const snapshot = (
+  tables = [
+    "events",
+    "event_series",
+    "admin_actions",
+    "pending_search_pings",
+    "entity_field_history",
+    "series_edition_redirects",
+  ]
+) => JSON.stringify(tables.map((t) => all(`SELECT * FROM ${t}`)));
 const move = (event_id: string, target_series_id: string, extra: object = {}) =>
   handleMoveEventToSeries(db as never, admin, {
     event_id,
@@ -196,11 +200,113 @@ describe("move_event_to_series", () => {
     expect(snapshot()).toBe(before);
   });
 
-  it("warns that the old year URL stops resolving", async () => {
+  it("names the old year URL it will keep as a redirect", async () => {
     const r = await move("nov27", "nov");
-    expect((r.warnings as string[]).join()).toMatch(
-      /\/events\/concord-shriners-gun-show-january\/2027 will stop resolving/
-    );
+    expect(r.old_url_redirect).toBe("/events/concord-shriners-gun-show-january/2027");
+    expect(r.warnings).toEqual([]);
+  });
+
+  it("applying records the old URL as a redirect row (OPE-1943)", async () => {
+    await move("nov27", "nov", { dry_run: false });
+    expect(all(`SELECT series_id, segment, event_id FROM series_edition_redirects`)).toEqual([
+      { series_id: "jan", segment: "2027", event_id: "nov27" },
+    ]);
+  });
+
+  // OPE-1943 item 4 — the dry-run warning on the other two source shapes.
+  it("names the edition-key URL when the source is multi-edition", async () => {
+    seedSeries("multi", "concord-market", "multi");
+    seedEvent("m1", "multi", "2027-03-06", { key: "2027-03-06" });
+    const r = await move("m1", "nov");
+    expect(r.old_url_redirect).toBe("/events/concord-market/2027-03-06");
+  });
+
+  it("has no old URL, and writes no redirect row, for an edition with no start date", async () => {
+    raw.prepare(`UPDATE events SET start_date = NULL, end_date = NULL WHERE id = 'nov27'`).run();
+    const r = await move("nov27", "nov");
+    expect(r.old_url_redirect).toBeNull();
+    await move("nov27", "nov", { dry_run: false });
+    expect(seriesOf("nov27")).toBe("nov");
+    expect(all(`SELECT * FROM series_edition_redirects`)).toEqual([]);
+  });
+
+  // OPE-1943 item 2 — the move and its audit are one transaction.
+  it("a failing audit statement leaves the row unmoved and writes nothing", async () => {
+    // D1's batch is one transaction; the harness shim (setup-db `shimBatch`) is
+    // not, so wrap it here to model D1. What this test pins is ORDER: with the
+    // old code the UPDATE ran in its own round trip before the audit batch, so
+    // the row moved even though the audit failed.
+    const shim = db.batch.bind(db);
+    vi.spyOn(db, "batch").mockImplementation(async (stmts) => {
+      raw.exec("BEGIN");
+      try {
+        const out = await shim(stmts as never);
+        raw.exec("COMMIT");
+        return out;
+      } catch (e) {
+        raw.exec("ROLLBACK");
+        throw e;
+      }
+    });
+    raw.exec(`DROP TABLE pending_search_pings`); // the batch's ping INSERT now fails
+    const tables = ["events", "admin_actions", "entity_field_history", "series_edition_redirects"];
+    const before = snapshot(tables);
+    await expect(move("nov27", "nov", { dry_run: false })).rejects.toThrow();
+    expect(seriesOf("nov27")).toBe("jan");
+    expect(snapshot(tables)).toBe(before);
+  });
+
+  it("a row moved by someone else after the read is left alone, and nothing is audited", async () => {
+    // Simulate the lost race: the guard (series_id = 'jan') no longer holds when
+    // the batch runs, because another writer moved the row in between.
+    const spy = vi.spyOn(db, "batch").mockImplementationOnce(async (stmts) => {
+      raw.prepare(`UPDATE events SET series_id = NULL WHERE id = 'nov27'`).run();
+      spy.mockRestore();
+      return db.batch(stmts as never);
+    });
+    const r = await move("nov27", "nov", { dry_run: false });
+    expect(r).toMatchObject({ applied: false });
+    expect(seriesOf("nov27")).toBeNull();
+    expect(all(`SELECT * FROM admin_actions`)).toEqual([]);
+    expect(all(`SELECT * FROM entity_field_history`)).toEqual([]);
+    expect(all(`SELECT * FROM pending_search_pings`)).toEqual([]);
+    expect(all(`SELECT * FROM series_edition_redirects`)).toEqual([]);
+  });
+
+  it("stores the audit timestamps in seconds, like every timestamp-mode column", async () => {
+    const t0 = Math.floor(Date.now() / 1000);
+    await move("nov27", "nov", { dry_run: false });
+    const t1 = Math.floor(Date.now() / 1000);
+    const stamps = [
+      ...all(`SELECT created_at AS t FROM admin_actions`),
+      ...all(`SELECT changed_at AS t FROM entity_field_history`),
+      ...all(`SELECT queued_at AS t FROM pending_search_pings`),
+    ].map((r) => r.t as number);
+    expect(stamps).toHaveLength(4);
+    for (const t of stamps) {
+      expect(t).toBeGreaterThanOrEqual(t0);
+      expect(t).toBeLessThanOrEqual(t1);
+    }
+  });
+
+  it("bumps both series' updated_at so their hubs revalidate (OPE-1943)", async () => {
+    raw.exec(`UPDATE event_series SET updated_at = 1`);
+    await move("nov27", "nov", { dry_run: false });
+    const rows = all(`SELECT id, updated_at FROM event_series ORDER BY id`);
+    const t = Math.floor(Date.now() / 1000);
+    for (const r of rows) expect(Math.abs((r.updated_at as number) - t)).toBeLessThan(5);
+  });
+
+  it("a lost race bumps no series stamp", async () => {
+    raw.exec(`UPDATE event_series SET updated_at = 1`);
+    // Another writer moves the row between the tool's read and its batch.
+    const spy = vi.spyOn(db, "batch").mockImplementationOnce(async (stmts) => {
+      raw.prepare(`UPDATE events SET series_id = NULL WHERE id = 'nov27'`).run();
+      spy.mockRestore();
+      return db.batch(stmts as never);
+    });
+    await move("nov27", "nov", { dry_run: false });
+    expect(all(`SELECT updated_at FROM event_series`).map((r) => r.updated_at)).toEqual([1, 1]);
   });
 
   it("reports unknown ids as errors", async () => {

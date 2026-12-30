@@ -1815,6 +1815,27 @@ export const seriesSlugHistory = sqliteTable(
   ]
 );
 
+// OPE-1943 (drizzle/0470) — an edition's former URL under a series it was moved
+// out of (`move_event_to_series`). The middleware 301s
+// /events/<series>/<segment> to the edition's current URL while the series has
+// no public edition at that segment. Keyed by (series, segment): a later move
+// that vacates the same URL replaces the row.
+export const seriesEditionRedirects = sqliteTable(
+  "series_edition_redirects",
+  {
+    seriesId: text("series_id")
+      .notNull()
+      .references(() => eventSeries.id, { onDelete: "cascade" }),
+    /** A 4-digit year (annual series) or an edition key (multi-edition). */
+    segment: text("segment").notNull(),
+    eventId: text("event_id")
+      .notNull()
+      .references(() => events.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at", { mode: "timestamp" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.seriesId, t.segment] })]
+);
+
 // Venue slug history — mirrors eventSlugHistory for /venues/[slug].
 // drizzle/0109 (E remainder, Dev backlog 2026-06-05). Populated by
 // merge_venue so the merged-away slug 301-redirects to the keeper via
