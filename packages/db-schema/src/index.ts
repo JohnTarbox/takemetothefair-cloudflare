@@ -511,6 +511,12 @@ export const events = sqliteTable(
      */
     datesConfirmed: integer("dates_confirmed", { mode: "boolean" }).default(false),
     recurrenceRule: text("recurrence_rule"),
+    /**
+     * OPE-1893 — the recurring schedule in the source's own words, never
+     * resolved into dates ("Sundays June 14 – September 27"). Shown on the
+     * event page beside the hours. `recurrenceRule` is the machine RRULE.
+     */
+    scheduleText: text("schedule_text"),
     categories: text("categories").default("[]"),
     tags: text("tags").default("[]"),
     ticketUrl: text("ticket_url"),

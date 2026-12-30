@@ -122,6 +122,7 @@ export function registerAdminEventReadTools(server: McpServer, db: Db, auth: Aut
           vendorFeeMinCents: events.vendorFeeMinCents,
           vendorFeeMaxCents: events.vendorFeeMaxCents,
           vendorFeeNotes: events.vendorFeeNotes,
+          scheduleText: events.scheduleText,
           applicationUrl: events.applicationUrl,
           applicationInstructions: events.applicationInstructions,
           applicationDeadline: events.applicationDeadline,
@@ -381,6 +382,8 @@ export function registerAdminEventReadTools(server: McpServer, db: Db, auth: Aut
             vendor_fee_min: centsToDollars(event.vendorFeeMinCents),
             vendor_fee_max: centsToDollars(event.vendorFeeMaxCents),
             vendor_fee_notes: event.vendorFeeNotes,
+            // OPE-1893 — the stated recurring schedule, verbatim.
+            schedule_text: event.scheduleText ?? null,
             /**
              * OPE-794 — what the event's OWN PROSE says about vendor capacity.
              *

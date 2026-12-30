@@ -33,6 +33,12 @@ export interface ExtractedEventData {
   hoursVaryByDay: boolean; // AI detected varying hours
   hoursNotes: string | null; // Free text (e.g., "Fri 5-9pm, Sat-Sun 10am-6pm")
   /**
+   * OPE-1893 — a recurring schedule in the source's own words ("Sundays June 14 –
+   * September 27"). Never resolved into dates here: a year-less weekly pattern is
+   * a rule, not a date range. Stored as `events.schedule_text`.
+   */
+  scheduleText?: string | null;
+  /**
    * OPE-479 — per-day hours lifted from a published "Fair Hours" block.
    *
    * Written to `event_days` (2026-12-23) by both creation paths, admin

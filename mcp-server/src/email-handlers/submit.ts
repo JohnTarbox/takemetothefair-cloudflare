@@ -319,6 +319,9 @@ interface ExtractedEvent {
   // `discontinuousDates=true` to mark the resulting event row.
   specificDates?: string[] | null;
   discontinuousDates?: boolean;
+  // OPE-1893 — the stated recurring schedule in the source's own words
+  // ("Sundays June 14 – September 27"); stored as events.schedule_text.
+  scheduleText?: string | null;
   // OPE-198 — vendor-application fields. These flow from the main-app extract
   // endpoint and are forwarded verbatim via the `...extracted.event` spread in
   // submitEvent, so the submit endpoint (schema.ts) persists them. Typed here so
@@ -972,6 +975,9 @@ export async function recordCandidateRefusal(
         reason,
         name: extracted.event.name ?? null,
         extractedStartDate: extracted.event.startDate ?? null,
+        // OPE-1893 — a refused year-less recurring candidate keeps its stated
+        // schedule on the record, so the reviewer sees what the organizer said.
+        scheduleText: extracted.event.scheduleText ?? null,
         sourceUrl: extracted.url || null,
         droppedFields: grounding.dropFields,
         verdicts: grounding.results.map((r) => ({

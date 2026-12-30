@@ -901,6 +901,8 @@ export async function POST(request: NextRequest) {
       submittedByUserId: data.submittedByUserId || null,
       vendorFeeMinCents: storedVendorFeeMinCents,
       vendorFeeMaxCents: storedVendorFeeMaxCents,
+      // OPE-1893 — the stated recurring schedule, in the source's words.
+      scheduleText: data.scheduleText?.trim() || null,
       vendorFeeNotes: data.vendorFeeNotes ?? null,
       indoorOutdoor: data.indoorOutdoor ?? null,
       estimatedAttendance: data.estimatedAttendance ?? null,

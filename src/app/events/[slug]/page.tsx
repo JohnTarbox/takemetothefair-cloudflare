@@ -1430,6 +1430,18 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
                         eventDays={event.eventDays}
                       />
                     </div>
+                    {/* OPE-1893 — the organizer's recurring schedule in their own
+                        words ("Sundays June 14 – September 27"). Never turned
+                        into dates; shown as stated. */}
+                    {event.scheduleText ? (
+                      <p
+                        className="text-sm text-foreground flex items-start gap-1 mt-1"
+                        data-testid="event-schedule-text"
+                      >
+                        <Clock className="w-4 h-4 mt-0.5 shrink-0" />
+                        {event.scheduleText}
+                      </p>
+                    ) : null}
                     {event.eventDays && event.eventDays.length > 0 ? (
                       <>
                         {/* E.2a (F2 public consumer, 2026-06-09) — per-
@@ -1446,7 +1458,7 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
                           showVendorDays={isAdmin ? "all" : isVendor ? "badge" : "hide"}
                         />
                       </>
-                    ) : event.discontinuousDates ? (
+                    ) : event.scheduleText ? null : event.discontinuousDates ? (
                       // Season-span case (analyst P7b sub-case): discontinuousDates
                       // is set but no event_days back it (e.g., "every Saturday
                       // May–October" stored as just a start/end range with the

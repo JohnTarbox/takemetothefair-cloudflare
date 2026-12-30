@@ -103,6 +103,8 @@ export const publicEventColumns = {
   publicEndDate: events.publicEndDate,
   datesConfirmed: events.datesConfirmed,
   recurrenceRule: events.recurrenceRule,
+  // OPE-1893 — the organizer's stated recurring schedule; public by nature.
+  scheduleText: events.scheduleText,
   categories: events.categories,
   tags: events.tags,
   ticketUrl: events.ticketUrl,

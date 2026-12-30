@@ -1366,6 +1366,14 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
           "Maximum vendor/booth fee (dollars). Requires `citation` with the source's wording in citation.notes (OPE-1673)."
         ),
       vendor_fee_notes: z.string().optional().describe("Details about vendor/booth fees"),
+      schedule_text: z
+        .string()
+        .max(500)
+        .transform(decodeHtmlEntities)
+        .optional()
+        .describe(
+          "OPE-1893 — the event's recurring schedule in the organizer's own words (e.g. 'Sundays June 14 – September 27, 10am–2pm'). Shown on the event page beside the hours. Copy it as stated; never resolve it into dates."
+        ),
       indoor_outdoor: z
         .enum(["INDOOR", "OUTDOOR", "MIXED"])
         .optional()
@@ -1646,6 +1654,7 @@ export function registerAdminTools(server: McpServer, db: Db, auth: AuthContext,
         { param: "vendor_fee_min", column: "vendorFeeMinCents", transform: dollarsToCents },
         { param: "vendor_fee_max", column: "vendorFeeMaxCents", transform: dollarsToCents },
         { param: "vendor_fee_notes", column: "vendorFeeNotes" },
+        { param: "schedule_text", column: "scheduleText" },
         { param: "indoor_outdoor", column: "indoorOutdoor" },
         // OPE-1564 — cited through the generic `citation` arg (DENORM_FIELD_MAP).
         { param: "vendor_eligibility", column: "vendorEligibility" },
