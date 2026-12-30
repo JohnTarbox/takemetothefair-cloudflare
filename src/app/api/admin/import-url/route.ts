@@ -330,6 +330,8 @@ export const POST = withAuth({ role: "ADMIN" }, async ({ request, db, session })
       vendorFeeMinCents: dollarsToCents(event.vendorFeeMin),
       vendorFeeMaxCents: dollarsToCents(event.vendorFeeMax),
       vendorFeeNotes: event.vendorFeeNotes || null,
+      // OPE-1893 — the stated recurring schedule, verbatim.
+      scheduleText: event.scheduleText?.trim() || null,
       indoorOutdoor: event.indoorOutdoor ?? null,
       estimatedAttendance: event.estimatedAttendance ?? null,
       applicationUrl: gatedApplicationUrl,

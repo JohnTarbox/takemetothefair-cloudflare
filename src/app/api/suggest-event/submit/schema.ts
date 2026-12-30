@@ -25,6 +25,8 @@ export const submitEventSchema = z.object({
   endTime: z.string().nullable().optional(), // HH:MM format
   hoursVaryByDay: z.boolean().optional(),
   hoursNotes: z.string().transform(decodeHtmlEntities).nullable().optional(),
+  // OPE-1893 — the stated recurring schedule, verbatim; never turned into dates.
+  scheduleText: z.string().max(500).transform(decodeHtmlEntities).nullable().optional(),
   venueId: z.string().uuid().nullable().optional(), // Link to existing venue if confirmed
   venueName: z.string().transform(decodeHtmlEntities).nullable().optional(),
   venueAddress: z.string().nullable().optional(),
