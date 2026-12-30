@@ -235,6 +235,12 @@ import { findVisitorFacts, isAiAnswerLink } from "@takemetothefair/utils";
 import { detectRosterEntries, type RosterEntry } from "../email-handlers/roster-detect.js";
 import { isShareRedirectHost, resolveShareRedirect } from "../email-handlers/share-redirect.js";
 import { toMarkdownWithRetry } from "../email-handlers/ocr-retry.js";
+import {
+  OCR_DEFERRED_RETRY_DELAY,
+  mergeOcrRecords,
+  refsJsonForKeys,
+  transientOcrKeys,
+} from "../email-handlers/ocr-deferred.js";
 import { detectRosterTells, hasRosterSuspicion } from "../email-handlers/roster-tells.js";
 import { detectForwardedMachineNotification } from "../email-handlers/forwarded-machine-notification.js";
 import { recordWorkflowStep } from "../workflow-run-log.js";
@@ -3217,6 +3223,12 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         },
         durationMs: Date.now() - ocrStartedAt,
       });
+      if (!ocrError) {
+        attachmentSources = [
+          ...attachmentSources,
+          ...(await this.deferredOcrRetry(step, instanceId, messageRowId, refsJson)),
+        ];
+      }
     } else {
       // The other half of the same question, and the reason this table exists:
       // a SKIP recorded as deliberately as a run.
@@ -4838,7 +4850,121 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
    * refs blob, a missing object, or a per-attachment toMarkdown error each
    * skip that attachment (or all) and contribute no source. Worst case: [].
    */
-  private async ocrAttachments(refsJson: string, emailId: string): Promise<SubmitSource[]> {
+  /**
+   * OPE-1954 — one deferred retry for attachments whose OCR failed on a
+   * TRANSIENT Workers AI error. The in-place retries run back to back, so a
+   * capacity blip lasting minutes beat all three (inbound f67a2509, 12-23).
+   * The attachments are still in R2: wait (a durable `step.sleep`, no CPU
+   * held), read just those again, and if any still yields nothing, flag the
+   * email for review so a human can salvage it (`replay_inbound_attachment`).
+   *
+   * Only the rare transient case waits; every other email pays one D1 read.
+   * Writes a `ocr-attachments/deferred-check` row on every evaluation and a
+   * `ocr-attachments/deferred-retry` row whenever it retries — the heartbeat
+   * probe `ocr-deferred-retry` holds the second to the first.
+   */
+  private async deferredOcrRetry(
+    step: WorkflowStep,
+    instanceId: string,
+    messageRowId: string,
+    refsJson: string
+  ): Promise<SubmitSource[]> {
+    let keys: string[] = [];
+    try {
+      keys = await step.do(
+        "ocr-attachments/deferred-check",
+        { retries: { limit: 2, delay: "5 seconds", backoff: "constant" }, timeout: "10 seconds" },
+        async () => {
+          const [row] = await getDb(this.env.DB)
+            .select({ ocr: inboundEmails.attachmentOcr })
+            .from(inboundEmails)
+            .where(eq(inboundEmails.id, messageRowId))
+            .limit(1);
+          return transientOcrKeys(row?.ocr ?? null);
+        }
+      );
+    } catch (err) {
+      await logError(getDb(this.env.DB), {
+        level: "warn",
+        source: "mcp:workflow:ocr-attachments",
+        message: "deferred OCR check failed; continuing without it",
+        error: err,
+      }).catch(() => {});
+    }
+    await recordWorkflowStep(getDb(this.env.DB), {
+      instanceId,
+      workflowName: "inbound-email",
+      inboundEmailId: messageRowId,
+      stepName: "ocr-attachments/deferred-check",
+      status: keys.length > 0 ? "ok" : "skipped",
+      detail: { transient_keys: keys.length },
+    }).catch(() => {});
+    if (keys.length === 0) return [];
+
+    await step.sleep("ocr-attachments/deferred-wait", OCR_DEFERRED_RETRY_DELAY);
+    let recovered: SubmitSource[] = [];
+    let retryError: string | null = null;
+    try {
+      recovered = await step.do(
+        "ocr-attachments/deferred-retry",
+        { retries: { limit: 1, delay: "10 seconds", backoff: "constant" }, timeout: "200 seconds" },
+        () =>
+          this.ocrAttachments(refsJsonForKeys(refsJson, keys), messageRowId, {
+            mergeRecords: true,
+          })
+      );
+    } catch (err) {
+      retryError = err instanceof Error ? err.message : String(err);
+    }
+    const unread = Math.max(0, keys.length - recovered.length);
+    let flagged = false;
+    if (unread > 0) {
+      try {
+        await step.do(
+          "ocr-attachments/deferred-flag",
+          { retries: { limit: 2, delay: "5 seconds", backoff: "constant" } },
+          async () => {
+            // SET only — never clears an operator's own flag.
+            await getDb(this.env.DB)
+              .update(inboundEmails)
+              .set({ flaggedForReview: 1 })
+              .where(eq(inboundEmails.id, messageRowId));
+            return { flagged: true };
+          }
+        );
+        flagged = true;
+      } catch (err) {
+        await logError(getDb(this.env.DB), {
+          source: "mcp:workflow:ocr-attachments",
+          message: "deferred OCR review flag failed",
+          error: err,
+        }).catch(() => {});
+      }
+    }
+    await recordWorkflowStep(getDb(this.env.DB), {
+      instanceId,
+      workflowName: "inbound-email",
+      inboundEmailId: messageRowId,
+      stepName: "ocr-attachments/deferred-retry",
+      status: retryError ? "failed" : recovered.length > 0 ? "ok" : "skipped",
+      detail: {
+        retried: keys.length,
+        recovered: recovered.length,
+        unread,
+        flagged_for_review: flagged,
+        ...(retryError ? { error: retryError.slice(0, 300) } : {}),
+      },
+    }).catch(() => {});
+    return recovered;
+  }
+
+  private async ocrAttachments(
+    refsJson: string,
+    emailId: string,
+    // OPE-1954 — the deferred retry reads a SUBSET of the attachments, so it
+    // must swap its records into the stored list rather than overwrite it.
+    opts: { mergeRecords?: boolean } = {}
+  ): Promise<SubmitSource[]> {
     const bucket = this.env.VENDOR_ASSETS;
     const ai = this.env.AI;
     if (!bucket || !ai) {
@@ -4986,9 +5112,18 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     }
     if (ocrRecords.length > 0) {
       try {
+        let toStore: unknown[] = ocrRecords;
+        if (opts.mergeRecords) {
+          const [cur] = await getDb(this.env.DB)
+            .select({ ocr: inboundEmails.attachmentOcr })
+            .from(inboundEmails)
+            .where(eq(inboundEmails.id, emailId))
+            .limit(1);
+          toStore = mergeOcrRecords(cur?.ocr ?? null, ocrRecords);
+        }
         await getDb(this.env.DB)
           .update(inboundEmails)
-          .set({ attachmentOcr: JSON.stringify(ocrRecords) })
+          .set({ attachmentOcr: JSON.stringify(toStore) })
           .where(eq(inboundEmails.id, emailId));
       } catch (err) {
         await logError(getDb(this.env.DB), {

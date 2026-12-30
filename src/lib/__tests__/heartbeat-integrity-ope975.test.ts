@@ -334,6 +334,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "venue-geocode-outcome": 7 * 24,
       // OPE-1952 — per-email demand, 24h per owed email.
       "inbound-citation-writer": 24,
+      // OPE-1954 — demand-conditional: a 10-minute sleep + retry step owes its row within 2h.
+      "ocr-deferred-retry": 2,
       "email-defect-candidate-detector": 240,
       "newsletter-list-balance-canary": 48,
       "burst-cap-selftest": 48,
