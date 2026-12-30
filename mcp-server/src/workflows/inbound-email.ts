@@ -3687,14 +3687,18 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             [rowSnapshot.bodyText ?? rowSnapshot.bodyTextExcerpt ?? ""],
             senderTrust
           );
-          return await this.selfAnnounceAfterSubmit(
+          return await this.provenanceAfterSubmit(
             step,
             "submit/free-text",
             instanceId,
             messageRowId,
             extracted,
             res,
-            bodyProseText
+            bodyProseText,
+            {
+              source: { kind: "body", text: proseForExtract },
+              fromAddress: rowSnapshot.fromAddress,
+            }
           );
         }
         // Not enough to draft — fall through to the prose-failed reply (closes
@@ -3918,14 +3922,15 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
                 [rawBody], // OPE-465 — the body IS the source on this path
                 senderTrust
               );
-              return await this.selfAnnounceAfterSubmit(
+              return await this.provenanceAfterSubmit(
                 step,
                 "submit/fetch-fail-body",
                 instanceId,
                 messageRowId,
                 extracted,
                 res,
-                bodyProseText
+                bodyProseText,
+                { source: { kind: "body", text: rawBody }, fromAddress: rowSnapshot.fromAddress }
               );
             }
             // Prose present but not enough to draft — record the reason, then bounce.
@@ -3971,6 +3976,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // template date). bodyTextExcerpt can be null on some intent paths
     // — coerce to empty string for older-deploy-compat.
     let extracted;
+    // OPE-1952 — set when the zero-events fallback read the body instead.
+    let fallbackBodyText: string | null = null;
     try {
       extracted = await step.do(
         "submit/ai-extract",
@@ -4023,6 +4030,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         },
         () => submitFreeTextExtract(this.env, bodyText)
       );
+      fallbackBodyText = bodyText;
     }
 
     await this.flagIfInsecureTransport(
@@ -4046,14 +4054,22 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       [fetched.content, rowSnapshot.bodyText ?? rowSnapshot.bodyTextExcerpt ?? ""],
       senderTrust
     );
-    return await this.selfAnnounceAfterSubmit(
+    return await this.provenanceAfterSubmit(
       step,
       "submit/url-single",
       instanceId,
       messageRowId,
       extracted,
       res,
-      bodyProseText
+      bodyProseText,
+      // OPE-1952 — the body fallback read the body, not the page: cite that.
+      fallbackBodyText !== null
+        ? { source: { kind: "body", text: fallbackBodyText }, fromAddress: rowSnapshot.fromAddress }
+        : {
+            source: { kind: "url", url },
+            fromAddress: rowSnapshot.fromAddress,
+            snapshot: { title: fetched.title, text: fetched.content, fetchedAt: new Date() },
+          }
     );
   }
 
@@ -5282,7 +5298,8 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
   }
 
   /**
-   * OPE-1951 — the self-announcement lane for the `runSubmitPipeline` callers
+   * OPE-1951 / OPE-1952 — per-source provenance (the OPE-540 citation writer)
+   * and the self-announcement lane for the `runSubmitPipeline` callers
    * of `submitExtractedEvent` that the fan-out does not cover: the free-text
    * body draft, the fetch-fail body draft and the single-URL tail. OPE-1139
    * wired the lane only into the multi-source fan-out, so a body-only
@@ -5290,20 +5307,42 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
    * lane never ran: email f67a2509 (2026-12-23) created event 9caa41d1 with
    * no `self-announced-exhibitor` row.
    *
+   * The citation writer had the same gap: these paths wrote no `citations` step
+   * row, so the OPE-540 probe sat red from 12-15 (OPE-1952).
+   *
    * Same rule as the fan-out's single-candidate site: any resulting event,
    * created or deduped. A multi-event draft is skipped, because a booth
    * announcement cannot be pinned to one of several events.
    */
-  private async selfAnnounceAfterSubmit(
+  private async provenanceAfterSubmit(
     step: WorkflowStep,
     labelPrefix: string,
     instanceId: string,
     messageRowId: string,
     extracted: import("../email-handlers/submit.js").SubmitExtractResult,
     result: HandlerResult,
-    emailBody: string | null
+    emailBody: string | null,
+    // OPE-1952 — the source the fields were read from, cited the same way the
+    // fan-out's N=1 collapse cites its candidate (`submit/single/cite`).
+    cite: {
+      source: SubmitSource;
+      fromAddress: string;
+      snapshot?: import("../email-handlers/pipeline-citations.js").SourceSnapshot;
+    }
   ): Promise<HandlerResult> {
     if (result.resultingEventId && extracted.events.length <= 1) {
+      await this.recordCitationsBestEffort(
+        step,
+        `${labelPrefix}/cite`,
+        instanceId,
+        messageRowId,
+        result.resultingEventId,
+        extracted,
+        cite.source,
+        cite.fromAddress,
+        emailBody ?? undefined,
+        cite.snapshot
+      );
       await this.recordSelfAnnouncementBestEffort(
         step,
         labelPrefix,

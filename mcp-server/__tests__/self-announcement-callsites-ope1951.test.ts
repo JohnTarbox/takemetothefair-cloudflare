@@ -16,7 +16,7 @@
  * Same reason as crawl-citation-callsites-ope840: the recurring defect is a fix
  * wired into some call sites and not others, and a behavioural test exercises
  * one path. The rule pinned here: no caller may RETURN `submitExtractedEvent`'s
- * result directly; it goes through `selfAnnounceAfterSubmit` or the fan-out's
+ * result directly; it goes through `provenanceAfterSubmit` or the fan-out's
  * own explicit call. Anchored on CALL syntax, with a positive landmark count.
  */
 import { describe, it, expect } from "vitest";
@@ -27,7 +27,7 @@ const SRC = readFileSync(join(__dirname, "../src/workflows/inbound-email.ts"), "
 
 describe("OPE-1951 self-announcement call sites", () => {
   const submitCalls = [...SRC.matchAll(/this\.submitExtractedEvent\(/g)];
-  const afterCalls = [...SRC.matchAll(/this\.selfAnnounceAfterSubmit\(/g)];
+  const afterCalls = [...SRC.matchAll(/this\.provenanceAfterSubmit\(/g)];
   const laneCalls = [...SRC.matchAll(/this\.recordSelfAnnouncementBestEffort\(/g)];
 
   it("landmark: four submitExtractedEvent callers (free-text, fetch-fail body, url-single, fan-out N=1)", () => {
@@ -38,11 +38,11 @@ describe("OPE-1951 self-announcement call sites", () => {
     expect(SRC).not.toMatch(/return await this\.submitExtractedEvent\(/);
   });
 
-  it("the three runSubmitPipeline callers each hand their result to selfAnnounceAfterSubmit", () => {
+  it("the three runSubmitPipeline callers each hand their result to provenanceAfterSubmit", () => {
     expect(afterCalls).toHaveLength(3);
     for (const label of ["submit/free-text", "submit/fetch-fail-body", "submit/url-single"]) {
       expect(SRC).toMatch(
-        new RegExp(`this\\.selfAnnounceAfterSubmit\\(\\s*step,\\s*"${label.replace(/\//g, "\\/")}"`)
+        new RegExp(`this\\.provenanceAfterSubmit\\(\\s*step,\\s*"${label.replace(/\//g, "\\/")}"`)
       );
     }
   });
@@ -51,9 +51,17 @@ describe("OPE-1951 self-announcement call sites", () => {
     expect(laneCalls).toHaveLength(4);
   });
 
-  it("the helper runs the lane on any resulting event of a single-event draft", () => {
+  it("OPE-1952: the helper cites the source before the lane, and every site passes one", () => {
     expect(SRC).toMatch(
-      /if \(result\.resultingEventId && extracted\.events\.length <= 1\) \{\s*await this\.recordSelfAnnouncementBestEffort\(/
+      /if \(result\.resultingEventId && extracted\.events\.length <= 1\) \{\s*await this\.recordCitationsBestEffort\(\s*step,\s*`\$\{labelPrefix\}\/cite`/
     );
+    const sites = [...SRC.matchAll(/this\.provenanceAfterSubmit\([\s\S]*?\n\s*\);/g)];
+    expect(sites).toHaveLength(3);
+    for (const m of sites)
+      expect(m[0]).toMatch(/source: (\{ kind: "(body|url)"|fallbackBodyText)|kind: "body"/);
+  });
+
+  it("the helper runs the lane on any resulting event of a single-event draft", () => {
+    expect(SRC).toMatch(/cite\.snapshot\s*\);\s*await this\.recordSelfAnnouncementBestEffort\(/);
   });
 });
