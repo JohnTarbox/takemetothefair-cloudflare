@@ -53,6 +53,16 @@ describe("inheritSeriesDefaults", () => {
     expect(v.startDate).toEqual(new Date(Date.UTC(2027, 8, 11)));
   });
 
+  // OPE-1956 — schedule_text is per-edition source wording: an explicit
+  // override lands, and nothing (a rollover, a bare create) inherits one.
+  it("takes scheduleText only from an explicit override, never by default", () => {
+    expect(inheritSeriesDefaults(series).scheduleText).toBeNull();
+    expect(
+      inheritSeriesDefaults(series, {}, { rolledFromEventId: "prev" }).scheduleText
+    ).toBeNull();
+    expect(inheritSeriesDefaults(series, { scheduleText: "Sundays" }).scheduleText).toBe("Sundays");
+  });
+
   it("threads the rolled_from provenance pointer (K27 absorption)", () => {
     const v = inheritSeriesDefaults(series, {}, { rolledFromEventId: "src-event" });
     expect(v.rolledFromEventId).toBe("src-event");

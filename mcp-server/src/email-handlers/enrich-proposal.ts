@@ -89,6 +89,8 @@ export interface ExistingEnrichFields {
   parkingNotes?: string | null;
   accessibilityNotes?: string | null;
   petFriendly?: string | null;
+  /** OPE-1956 — the stored recurrence wording (`events.schedule_text`). */
+  scheduleText?: string | null;
 }
 
 /** OPE-1484 — one verbatim page sentence, and (pets) the rule it states. */
@@ -123,6 +125,8 @@ export interface IncomingEnrichFields {
   parkingNotes?: IncomingVisitorFact | null;
   accessibilityNotes?: IncomingVisitorFact | null;
   petFriendly?: IncomingVisitorFact | null;
+  /** OPE-1956 — the source's own recurrence wording ("Sundays June 14 – Sept 27"). */
+  scheduleText?: string | null;
 }
 
 const toCents = (dollars: number | null | undefined): number | null =>
@@ -233,6 +237,10 @@ function fieldChecks(existing: ExistingEnrichFields, incoming: IncomingEnrichFie
       existing.applicationInstructions,
       incoming.applicationInstructions
     ),
+    // OPE-1956 — staged for a human like any other text field; deliberately NOT
+    // in enrich-auto-apply's AUTO_APPLY_FIELDS. The wording is year-less, so a
+    // human confirms it describes THIS edition before it lands on the page.
+    text("schedule_text", existing.scheduleText, incoming.scheduleText),
   ];
 
   const io =
@@ -400,6 +408,7 @@ export function incomingFromExtracted(
     startTime: s("startTime"),
     endTime: s("endTime"),
     hoursNotes: s("hoursNotes"),
+    scheduleText: s("scheduleText"),
     dayHours: Array.isArray(event.dayHours) ? (event.dayHours as unknown[]) : null,
     ...visitorFactsFromExtracted(event.visitorFacts),
   };
@@ -496,6 +505,7 @@ export async function stageEnrichOnMatch(
       parkingNotes: events.parkingNotes,
       accessibilityNotes: events.accessibilityNotes,
       petFriendly: events.petFriendly,
+      scheduleText: events.scheduleText,
       promoterId: events.promoterId,
       promoterWebsite: promoters.website,
       venueId: events.venueId,

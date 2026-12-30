@@ -702,6 +702,7 @@ export async function POST(request: NextRequest) {
       venueCity: data.venueCity ?? null,
       venueState: data.venueState ?? null,
       actorUserId: data.submittedByUserId ?? null,
+      scheduleText: data.scheduleText?.trim() || null,
     });
     if (occRoute.routed) {
       const r = occRoute.result;

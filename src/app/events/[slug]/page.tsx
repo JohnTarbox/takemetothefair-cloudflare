@@ -60,6 +60,7 @@ import { upcomingEndPredicate } from "@/lib/event-dates";
 import { loadNextEdition, pastEventNotice, showsPastNotice } from "@/lib/events/past-event-notice";
 import { eventJoinProjection } from "@/lib/db/event-join-projection";
 import { DailyScheduleDisplay } from "@/components/events/DailyScheduleDisplay";
+import { EventScheduleText } from "@/components/events/EventScheduleText";
 import { EventDayImageStrip } from "@/components/events/EventDayImageStrip";
 import { parseJsonArray } from "@/types";
 import { filterPublicTags } from "@/lib/events/public-tags";
@@ -1433,15 +1434,7 @@ export default async function EventDetailPage({ params }: Props, asOccurrence = 
                     {/* OPE-1893 — the organizer's recurring schedule in their own
                         words ("Sundays June 14 – September 27"). Never turned
                         into dates; shown as stated. */}
-                    {event.scheduleText ? (
-                      <p
-                        className="text-sm text-foreground flex items-start gap-1 mt-1"
-                        data-testid="event-schedule-text"
-                      >
-                        <Clock className="w-4 h-4 mt-0.5 shrink-0" />
-                        {event.scheduleText}
-                      </p>
-                    ) : null}
+                    <EventScheduleText scheduleText={event.scheduleText} />
                     {event.eventDays && event.eventDays.length > 0 ? (
                       <>
                         {/* E.2a (F2 public consumer, 2026-06-09) — per-

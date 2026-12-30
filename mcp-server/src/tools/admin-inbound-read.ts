@@ -35,6 +35,11 @@ import {
   workflowRunSteps,
   containsCI,
 } from "../schema.js";
+import {
+  CANDIDATE_REFUSED_ACTION,
+  presentCandidateRefusal,
+  type CandidateRefusalView,
+} from "../email-handlers/candidate-refusal-read.js";
 import { normalizeEmailAddress } from "@takemetothefair/db-schema";
 import { presentPromoterContact } from "./admin-promoter-contacts.js";
 import {
@@ -284,6 +289,30 @@ export function registerInboundReadTools(
         enrichOnMatch = null;
       }
 
+      // OPE-1956 — candidates the email lane REFUSED to create (OPE-1253
+      // `no-date` etc.), with the stated schedule, venue and times the refusal
+      // recorded. Written since OPE-1893 / OPE-1956 and read by nothing until
+      // now. Fail-soft like the block above: null = the read failed.
+      let refusedCandidates: CandidateRefusalView[] | null = null;
+      try {
+        const refusals = await db
+          .select({ payloadJson: adminActions.payloadJson, createdAt: adminActions.createdAt })
+          .from(adminActions)
+          .where(
+            and(
+              eq(adminActions.action, CANDIDATE_REFUSED_ACTION),
+              eq(adminActions.targetType, "inbound_email"),
+              eq(adminActions.targetId, row.id)
+            )
+          )
+          .orderBy(adminActions.createdAt);
+        refusedCandidates = refusals.map((r) =>
+          presentCandidateRefusal(r.payloadJson, r.createdAt)
+        );
+      } catch {
+        refusedCandidates = null;
+      }
+
       // OPE-1265 — mail to lists@: attribution, and a double-opt-in's confirm
       // link (opened BY HAND — nothing fetches it). Null for every other row.
       const [listArrival] = await db
@@ -499,6 +528,9 @@ export function registerInboundReadTools(
             enrich_on_match: enrichOnMatch,
             enrich_on_match_note:
               "OPE-1152 — one row per match against an EXISTING event: `dedup.enrich_proposed` (fill-empty proposals still STAGED for a human) or `dedup.enrich_nothing_staged` (`unstaged_fields` = carried by the email but the event already holds a different value; compare by hand). OPE-1506 — a `dedup.enrich_applied` row means fields WERE written (`applied_fields`, old → new, with citations). Each staged row's `auto_apply` is the auto-apply verdict: `basis` null + `reason` = declined and why (e.g. the sender is not `trusted` — see `sender_trust_status`); `auto_apply: null` = the rule never ran (no eligible field). `auto_apply.held` = fields a safety check kept staged, with the reason (John 2026-12-22: parking/accessibility text cut off mid-sentence; `vendor_fee_notes` is never auto-applied, so it is never eligible). `null` means the read failed. Empty = no match was staged from this email (or it predates OPE-1152).",
+            refused_candidates: refusedCandidates,
+            refused_candidates_note:
+              "OPE-1956 — events the email lane REFUSED to create from this email (`reason`, e.g. `no-date` for a year-less recurring market), with the organizer's stated `schedule_text`, venue and times as extracted. Nothing was written for these; create one by hand if it is real. `venue`/`start_time`/`end_time` are null on refusals recorded before 2026-12-30. `null` means the read failed; empty = nothing was refused.",
             // OPE-1660 — the trust annotation the OPE-1506 `trusted` basis (and
             // the trusted fast-path) actually read. `unknown` covers "no row":
             // a sender the analyst regards as trusted is not trusted to the

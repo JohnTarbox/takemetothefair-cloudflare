@@ -47,6 +47,13 @@ export interface OccurrenceOverrides {
    */
   categories?: string | null;
   tags?: string | null;
+  /**
+   * OPE-1956 — the submission's own recurrence wording (`events.schedule_text`).
+   * Never inherited: a series has no schedule column, and a rollover must NOT
+   * copy last year's year-less weekday pattern onto the new edition. Only a
+   * caller that read this edition's source (occurrence routing) passes it.
+   */
+  scheduleText?: string | null;
 }
 
 export interface OccurrenceInsertValues {
@@ -57,6 +64,7 @@ export interface OccurrenceInsertValues {
   startDate: Date | null;
   endDate: Date | null;
   recurrenceRule: string | null;
+  scheduleText: string | null;
   description: string | null;
   imageUrl: string | null;
   categories: string | null;
@@ -89,6 +97,7 @@ export function inheritSeriesDefaults(
     startDate: pick(overrides.startDate, null), // skeleton: null unless given
     endDate: pick(overrides.endDate, null),
     recurrenceRule: series.recurrenceRule,
+    scheduleText: pick(overrides.scheduleText, null),
     description: pick(overrides.description, series.description),
     imageUrl: pick(overrides.imageUrl, series.imageUrl),
     categories: pick(overrides.categories, series.categories),
