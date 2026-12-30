@@ -349,8 +349,8 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "vendor-self-reported-events": 30 * 24,
       "performer-enrichment-producer": 7 * 24,
       "request-sample-retention": 48,
-      // OPE-1258 — measured: 17 evaluated emails in 58 days, largest gap 223.0h.
-      "self-announced-exhibitor": 336,
+      // OPE-1951 — per-email demand: an owed email gets 24h (was OPE-1258's 336h global window).
+      "self-announced-exhibitor": 24,
       "gemba-observation": 720,
       "event-document-post": 2160,
       // OPE-1613 — armed by OPE-1626 (0413); still a placeholder window.

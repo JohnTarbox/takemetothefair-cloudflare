@@ -185,6 +185,36 @@ async function maxTs(
   return r?.t != null ? new Date(Number(r.t) * 1000) : null;
 }
 
+/** OPE-1951 — submit@ emails before the free-text wiring shipped never owed a lane row. */
+export const SELF_ANNOUNCE_OWED_SINCE = new Date("2026-12-30T03:00:00Z");
+/** OPE-1951 — how far back the self-announced-exhibitor probe looks for an owed row. */
+export const SELF_ANNOUNCE_LOOKBACK_DAYS = 30;
+
+/**
+ * OPE-1951 — the received time of the OLDEST submit-pipeline email that
+ * resolved to an event and has no `self-announced-exhibitor` step row of its
+ * own, or `now` when none is owed (healthy).
+ */
+export async function oldestEmailOwedSelfAnnouncement(db: Db, now: Date): Promise<Date> {
+  const lookback = new Date(now.getTime() - SELF_ANNOUNCE_LOOKBACK_DAYS * 24 * MS_PER_HOUR);
+  const since = lookback > SELF_ANNOUNCE_OWED_SINCE ? lookback : SELF_ANNOUNCE_OWED_SINCE;
+  const [owed] = await db
+    .select({ t: inboundEmails.receivedAt })
+    .from(inboundEmails)
+    .where(
+      and(
+        eq(inboundEmails.routedToWorkflow, "submit-pipeline"),
+        isNotNull(inboundEmails.resultingEventId),
+        sql`coalesce(${inboundEmails.replyKind}, '') <> 'ok-multi'`,
+        gte(inboundEmails.receivedAt, since),
+        sql`NOT EXISTS (SELECT 1 FROM ${workflowRunSteps} WHERE ${workflowRunSteps.inboundEmailId} = ${inboundEmails.id} AND ${workflowRunSteps.stepName} = 'self-announced-exhibitor')`
+      )
+    )
+    .orderBy(inboundEmails.receivedAt)
+    .limit(1);
+  return owed ? owed.t : now;
+}
+
 /**
  * The probe registry. Each entry's evidence query mirrors the write it guards.
  * Windows: high-traffic paths (email, detection) short; low-traffic (photos,
@@ -666,26 +696,34 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     // live, or stage a new one in exhibitor_proposals). Evidence: its step
     // record, written on EVERY evaluation, declines included.
     //
-    // Seeded dormant (drizzle/0343); ARMED by OPE-1258 (drizzle/0444) from a
-    // measurement, 2026-12-01: 17 distinct submit@ emails reached the step in
-    // 58 days (2026-10-04 → 11-27; 39 rows, because the record is written
-    // outside step.do and repeats on workflow replay). Gaps between evaluated
-    // emails (16): median ≈ 49h, p95 ≈ 218h, max 223.0h (9.3 days). Window = 336h,
-    // ~1.5× the observed max, the same headroom rule as newsletter-classify.
-    // Evidence is ANY status: every row to date is a decline (`skipped`), and
-    // that still proves the lane ran.
+    // OPE-1951 — now DEMAND-CONDITIONAL, per email. Armed by OPE-1258 as "newest
+    // step row within 336h", it went red on 2026-12-15 and stayed red for two
+    // weeks for two different reasons that one number could not tell apart:
+    //   - a quiet fortnight: no URL-path submit@ email resolved an event, so the
+    //     lane had nothing to evaluate (organic silence, not a fault);
+    //   - a real gap: the lane ran only on the multi-source fan-out, so every
+    //     free-text body submission skipped it. Prod 11-01 → 12-29: all 4
+    //     free-text emails that resolved an event (f67a2509, 2556de2e,
+    //     aa2b1675, 7a971e99) have 0 lane rows; every fan-out one has >= 1.
+    // A global "newest row" also lets a URL-path row hide a free-text miss.
+    //
+    // So the owed unit is one email: a submit-pipeline email that resolved to
+    // an event (`resulting_event_id` set) owes a `self-announced-exhibitor` row
+    // for THAT email. The probe returns the OLDEST owed email with none, so one
+    // miss stays red; nothing owed reads healthy now. `ok-multi` is excluded:
+    // a multi-event draft records one `resulting_event_id` for many events and
+    // the lane deliberately skips it (selfAnnounceAfterSubmit).
+    //
+    // Floor: emails before the OPE-1951 fix shipped are unlinked on purpose
+    // (the four above) and must not hold it red forever. Lookback 30 days, the
+    // inbound-email-event-links bound. The row is written in the same workflow
+    // run, minutes after arrival, so 24h only has to outlast a stuck run.
     name: "self-announced-exhibitor",
     ownerOpe: "OPE-1139",
     label: "submit@ self-announcement → exhibitor link / proposal",
     priority: "P1",
-    expectedWindowHours: 336,
-    lastEvidenceAt: (db) =>
-      maxTs(
-        db,
-        workflowRunSteps,
-        workflowRunSteps.recordedAt,
-        eq(workflowRunSteps.stepName, "self-announced-exhibitor")
-      ),
+    expectedWindowHours: 24,
+    lastEvidenceAt: (db) => oldestEmailOwedSelfAnnouncement(db, new Date()),
   },
   {
     // OPE-837 — proof the same-site nav crawl is still executing.
