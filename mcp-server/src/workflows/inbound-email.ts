@@ -3674,7 +3674,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
           },
         }).catch(() => {});
         if (extracted && hasMinFields) {
-          return await this.submitExtractedEvent(
+          const res = await this.submitExtractedEvent(
             step,
             extracted,
             subject,
@@ -3686,6 +3686,15 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
             // OPE-465 — the body IS the source on this path.
             [rowSnapshot.bodyText ?? rowSnapshot.bodyTextExcerpt ?? ""],
             senderTrust
+          );
+          return await this.selfAnnounceAfterSubmit(
+            step,
+            "submit/free-text",
+            instanceId,
+            messageRowId,
+            extracted,
+            res,
+            bodyProseText
           );
         }
         // Not enough to draft — fall through to the prose-failed reply (closes
@@ -3897,7 +3906,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
               !!extracted.event.name &&
               (!!extracted.event.startDate || !!extracted.event.venueName);
             if (hasMinFields) {
-              return await this.submitExtractedEvent(
+              const res = await this.submitExtractedEvent(
                 step,
                 extracted,
                 subject,
@@ -3908,6 +3917,15 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
                 true, // OPE-185 — drafted from body prose → ok-low-body-extract reply
                 [rawBody], // OPE-465 — the body IS the source on this path
                 senderTrust
+              );
+              return await this.selfAnnounceAfterSubmit(
+                step,
+                "submit/fetch-fail-body",
+                instanceId,
+                messageRowId,
+                extracted,
+                res,
+                bodyProseText
               );
             }
             // Prose present but not enough to draft — record the reason, then bounce.
@@ -4014,7 +4032,7 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       "submit/flag-insecure-transport"
     );
 
-    return await this.submitExtractedEvent(
+    const res = await this.submitExtractedEvent(
       step,
       extracted,
       subject,
@@ -4027,6 +4045,15 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
       // extractor was given, so a value stated in either is grounded.
       [fetched.content, rowSnapshot.bodyText ?? rowSnapshot.bodyTextExcerpt ?? ""],
       senderTrust
+    );
+    return await this.selfAnnounceAfterSubmit(
+      step,
+      "submit/url-single",
+      instanceId,
+      messageRowId,
+      extracted,
+      res,
+      bodyProseText
     );
   }
 
@@ -5252,6 +5279,41 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     }).catch(() => {
       // Cosmetic-failsoft, like every other observability write here.
     });
+  }
+
+  /**
+   * OPE-1951 — the self-announcement lane for the `runSubmitPipeline` callers
+   * of `submitExtractedEvent` that the fan-out does not cover: the free-text
+   * body draft, the fetch-fail body draft and the single-URL tail. OPE-1139
+   * wired the lane only into the multi-source fan-out, so a body-only
+   * submission ("visit us at Booth 12", no link) created its event and the
+   * lane never ran: email f67a2509 (2026-12-23) created event 9caa41d1 with
+   * no `self-announced-exhibitor` row.
+   *
+   * Same rule as the fan-out's single-candidate site: any resulting event,
+   * created or deduped. A multi-event draft is skipped, because a booth
+   * announcement cannot be pinned to one of several events.
+   */
+  private async selfAnnounceAfterSubmit(
+    step: WorkflowStep,
+    labelPrefix: string,
+    instanceId: string,
+    messageRowId: string,
+    extracted: import("../email-handlers/submit.js").SubmitExtractResult,
+    result: HandlerResult,
+    emailBody: string | null
+  ): Promise<HandlerResult> {
+    if (result.resultingEventId && extracted.events.length <= 1) {
+      await this.recordSelfAnnouncementBestEffort(
+        step,
+        labelPrefix,
+        instanceId,
+        messageRowId,
+        result.resultingEventId,
+        emailBody
+      );
+    }
+    return result;
   }
 
   /**
