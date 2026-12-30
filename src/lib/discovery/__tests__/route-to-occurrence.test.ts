@@ -133,6 +133,23 @@ describe("maybeRouteToOccurrence", () => {
     );
   });
 
+  // OPE-1956 — the submission's stated schedule reaches the new edition; before
+  // this the occurrence was built without it and the wording was lost.
+  it("carries the submission's scheduleText onto the routed occurrence", async () => {
+    seedMatched({ id: "evt1", seriesId: "series-mv", startIso: "2026-06-14T00:00:00Z" });
+    mockFindDup.mockResolvedValue(dupHit("evt1"));
+    mockCreate.mockResolvedValue({ created: true, occurrenceId: "o", slug: "s", year: 2027 });
+    await maybeRouteToOccurrence(db as never, {
+      startDate: new Date("2027-06-13T00:00:00Z"),
+      name: "Oak Bluffs Open Market",
+      scheduleText: "Sundays 9am–1pm",
+    });
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+    expect(mockCreate.mock.calls[0][1].overrides).toMatchObject({
+      scheduleText: "Sundays 9am–1pm",
+    });
+  });
+
   it("does NOT route when the match has no series (today's standalone behaviour)", async () => {
     seedMatched({ id: "evt1", seriesId: null, startIso: "2026-08-01T00:00:00Z" });
     mockFindDup.mockResolvedValue(dupHit("evt1"));

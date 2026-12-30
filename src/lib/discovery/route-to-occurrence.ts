@@ -46,6 +46,8 @@ export interface RouteToOccurrenceInput {
   venueCity?: string | null;
   venueState?: string | null;
   actorUserId?: string | null;
+  /** OPE-1956 — the submission's stated recurrence wording, carried onto a routed edition. */
+  scheduleText?: string | null;
 }
 
 export type RouteToOccurrenceResult =
@@ -162,7 +164,11 @@ export async function maybeRouteToOccurrence(
       const result = await createOccurrenceForSeries(db, {
         seriesId,
         year: incomingYear,
-        overrides: { startDate: input.startDate, endDate: input.endDate ?? null },
+        overrides: {
+          startDate: input.startDate,
+          endDate: input.endDate ?? null,
+          scheduleText: input.scheduleText ?? null,
+        },
         actorUserId: input.actorUserId ?? null,
         sourceName: "discovery-occurrence",
         ingestionMethod: "community_suggestion",
@@ -223,7 +229,11 @@ export async function maybeRouteToOccurrence(
     const result = await createOccurrenceForSeries(db, {
       seriesId: matched.seriesId!,
       year: incomingYear,
-      overrides: { startDate: input.startDate, endDate: input.endDate ?? null },
+      overrides: {
+        startDate: input.startDate,
+        endDate: input.endDate ?? null,
+        scheduleText: input.scheduleText ?? null,
+      },
       actorUserId: input.actorUserId ?? null,
       sourceName: "discovery-occurrence",
       ingestionMethod: "community_suggestion",
@@ -249,7 +259,11 @@ export async function maybeRouteToOccurrence(
   const result = await createOccurrenceForSeries(db, {
     seriesId: routing.seriesId,
     year: routing.year,
-    overrides: { startDate: input.startDate, endDate: input.endDate ?? null },
+    overrides: {
+      startDate: input.startDate,
+      endDate: input.endDate ?? null,
+      scheduleText: input.scheduleText ?? null,
+    },
     actorUserId: input.actorUserId ?? null,
     sourceName: "discovery-occurrence",
     ingestionMethod: "community_suggestion",

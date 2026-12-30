@@ -17,6 +17,7 @@ vi.mock("@/lib/duplicates/find-duplicate", () => ({
 }));
 
 import { createTestDb } from "../../../../mcp-server/__tests__/setup-db";
+import { findDuplicate } from "@/lib/duplicates/find-duplicate";
 import { maybeRouteToOccurrence } from "../route-to-occurrence";
 
 let raw: Database.Database;
@@ -111,5 +112,59 @@ describe("annual series — unchanged", () => {
       routed: true,
       result: { created: false, reason: "occurrence_exists" },
     });
+  });
+});
+
+// OPE-1956 — the stated schedule reaches the STORED edition row through path 1
+// and the real createOccurrenceForSeries insert (not just the call arguments).
+describe("schedule_text on a routed edition", () => {
+  it("is written to the new occurrence row", async () => {
+    seedSeries("a", "annual");
+    seedMember("y26", "a", "2026-08-01T16:00:00Z", null);
+    const r = await maybeRouteToOccurrence(db as never, {
+      name: "NEAR-Fest",
+      venueId: "v1",
+      startDate: new Date("2027-08-01T16:00:00Z"),
+      endDate: new Date("2027-08-01T16:00:00Z"),
+      scheduleText: "Saturdays in August, 10am–4pm",
+    });
+    expect(r).toMatchObject({ routed: true, result: { created: true } });
+    const id = (r as { result: { occurrenceId: string } }).result.occurrenceId;
+    const row = raw.prepare("SELECT schedule_text FROM events WHERE id = ?").get(id) as {
+      schedule_text: string | null;
+    };
+    expect(row.schedule_text).toBe("Saturdays in August, 10am–4pm");
+  });
+
+  it("is written through path 2 (findDuplicate hit → multi-edition create)", async () => {
+    seedSeries("s", "multi");
+    seedMember("may", "s", "2027-05-15T16:00:00Z", "2027-05");
+    vi.mocked(findDuplicate).mockResolvedValueOnce({
+      isDuplicate: true,
+      stagesSkipped: [],
+      matchType: "exact_url",
+      identifiesSameEvent: true,
+      existingEvent: {
+        id: "may",
+        slug: "may",
+        name: "NEAR-Fest",
+        startDate: null,
+        status: "APPROVED",
+        sourceUrl: null,
+      },
+    } as never);
+    // No venueId → path 1 (name + venue) cannot run; path 2 places it.
+    const r = await maybeRouteToOccurrence(db as never, {
+      name: "NEAR-Fest",
+      startDate: new Date("2027-10-01T16:00:00Z"),
+      endDate: new Date("2027-10-01T16:00:00Z"),
+      scheduleText: "First Saturday of October",
+    });
+    expect(r).toMatchObject({ routed: true, result: { created: true, editionKey: "2027-10" } });
+    const id = (r as { result: { occurrenceId: string } }).result.occurrenceId;
+    const row = raw.prepare("SELECT schedule_text FROM events WHERE id = ?").get(id) as {
+      schedule_text: string | null;
+    };
+    expect(row.schedule_text).toBe("First Saturday of October");
   });
 });

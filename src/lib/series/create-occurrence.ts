@@ -344,6 +344,8 @@ export async function createOccurrenceForSeries(
     endDate: values.endDate,
     datesConfirmed: values.datesConfirmed,
     recurrenceRule: values.recurrenceRule,
+    // OPE-1956 — only ever an explicit override (occurrence routing); null otherwise.
+    scheduleText: values.scheduleText,
     // OPE-1058 — a copy path, filtered rather than trusted. The series row was
     // validated when it was written, but this is a WRITE to events.categories
     // and the guard is keyed on the act, not on where the value came from: a

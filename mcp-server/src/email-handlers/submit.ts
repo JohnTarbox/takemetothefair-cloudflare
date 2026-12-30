@@ -25,6 +25,7 @@
  * submitFetch (no throw, just early return with replyKind: "no-url").
  */
 
+import { CANDIDATE_REFUSED_ACTION } from "./candidate-refusal-read.js";
 import { NonRetryableError } from "cloudflare:workflows";
 import { eq } from "drizzle-orm";
 import type { HandlerEnv } from "./types.js";
@@ -967,7 +968,7 @@ export async function recordCandidateRefusal(
       });
     }
     await db.insert(adminActions).values({
-      action: "email.candidate_refused",
+      action: CANDIDATE_REFUSED_ACTION,
       actorUserId: null,
       targetType: "inbound_email",
       targetId: inboundEmailId,
@@ -978,6 +979,14 @@ export async function recordCandidateRefusal(
         // OPE-1893 — a refused year-less recurring candidate keeps its stated
         // schedule on the record, so the reviewer sees what the organizer said.
         scheduleText: extracted.event.scheduleText ?? null,
+        // OPE-1956 — where and when, so a reviewer reading the refusal in
+        // get_inbound_email can place the event without re-reading the email.
+        venueName: extracted.event.venueName ?? null,
+        venueAddress: extracted.event.venueAddress ?? null,
+        venueCity: extracted.event.venueCity ?? null,
+        venueState: extracted.event.venueState ?? null,
+        startTime: extracted.event.startTime ?? null,
+        endTime: extracted.event.endTime ?? null,
         sourceUrl: extracted.url || null,
         droppedFields: grounding.dropFields,
         verdicts: grounding.results.map((r) => ({
