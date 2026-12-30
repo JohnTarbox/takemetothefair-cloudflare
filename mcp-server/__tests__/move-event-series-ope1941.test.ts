@@ -125,7 +125,11 @@ describe("move_event_to_series", () => {
       all(`SELECT entity_slug FROM pending_search_pings ORDER BY entity_slug`).map(
         (p) => p.entity_slug
       )
-    ).toEqual(["concord-shriners-gun-show", "concord-shriners-gun-show-january"]);
+    ).toEqual([
+      "concord-shriners-gun-show",
+      "concord-shriners-gun-show-january",
+      "concord-shriners-gun-show/2027", // OPE-1943 — the edition's new URL
+    ]);
     expect(purgePages).toHaveBeenCalledWith({
       paths: [],
       pathPrefixes: [
@@ -200,20 +204,27 @@ describe("move_event_to_series", () => {
     expect(snapshot()).toBe(before);
   });
 
-  it("names the old year URL it will keep as a redirect", async () => {
+  it("misfiled case: the source's year URL shows its OWN edition, so no redirect is kept", async () => {
+    // jan27 (January) is what /events/<january-series>/2027 shows, not nov27.
     const r = await move("nov27", "nov");
-    expect(r.old_url_redirect).toBe("/events/concord-shriners-gun-show-january/2027");
+    expect(r.old_url_redirect).toBeNull();
+    expect(r.new_url).toBe("/events/concord-shriners-gun-show/2027");
     expect(r.warnings).toEqual([]);
+    await move("nov27", "nov", { dry_run: false });
+    expect(all(`SELECT * FROM series_edition_redirects`)).toEqual([]);
   });
 
-  it("applying records the old URL as a redirect row (OPE-1943)", async () => {
-    await move("nov27", "nov", { dry_run: false });
+  it("keeps the old URL as a redirect row when it showed this edition (OPE-1943)", async () => {
+    seedSeries("solo", "harvest-show");
+    seedEvent("h27", "solo", "2027-09-18");
+    const r = await move("h27", "nov");
+    expect(r.old_url_redirect).toBe("/events/harvest-show/2027");
+    await move("h27", "nov", { dry_run: false });
     expect(all(`SELECT series_id, segment, event_id FROM series_edition_redirects`)).toEqual([
-      { series_id: "jan", segment: "2027", event_id: "nov27" },
+      { series_id: "solo", segment: "2027", event_id: "h27" },
     ]);
   });
 
-  // OPE-1943 item 4 — the dry-run warning on the other two source shapes.
   it("names the edition-key URL when the source is multi-edition", async () => {
     seedSeries("multi", "concord-market", "multi");
     seedEvent("m1", "multi", "2027-03-06", { key: "2027-03-06" });
@@ -282,7 +293,7 @@ describe("move_event_to_series", () => {
       ...all(`SELECT changed_at AS t FROM entity_field_history`),
       ...all(`SELECT queued_at AS t FROM pending_search_pings`),
     ].map((r) => r.t as number);
-    expect(stamps).toHaveLength(4);
+    expect(stamps).toHaveLength(5); // audit, history, 3 pings
     for (const t of stamps) {
       expect(t).toBeGreaterThanOrEqual(t0);
       expect(t).toBeLessThanOrEqual(t1);

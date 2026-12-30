@@ -47,7 +47,8 @@ import {
 } from "../schema.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
-import { occurrencePath } from "@takemetothefair/utils";
+import { occurrencePath, parseOccurrenceSegment, resolveOccurrence } from "@takemetothefair/utils";
+import { PUBLIC_EVENT_STATUSES } from "@takemetothefair/constants";
 import { jsonContent } from "../helpers.js";
 import { clashingEditions } from "./admin-merge-series.js";
 import { purgeEdgePages, purgeInputFor, type PagePurgeBinding } from "../edge-purge.js";
@@ -183,7 +184,27 @@ export async function handleMoveEventToSeries(
     : null;
   // OPE-1943 — the move records that URL, and the middleware 301s it to the
   // edition's new home while the source series has no edition there.
-  const oldSegment = oldPath ? oldPath.slice(oldPath.lastIndexOf("/") + 1) : null;
+  // Only when that URL actually showed THIS edition before the move: in the
+  // misfiling case the source's year URL resolves to its own (earliest) edition
+  // of that year, and a row pointing elsewhere would hijack it the day that
+  // edition stops being public.
+  const lastSegment = oldPath ? oldPath.slice(oldPath.lastIndexOf("/") + 1) : null;
+  const parsedOld = lastSegment ? parseOccurrenceSegment(lastSegment) : null;
+  const publicSource = sourceEvents.filter(
+    (e) => (PUBLIC_EVENT_STATUSES as readonly string[]).includes(e.status) && !e.mergedInto
+  );
+  const oldSegment =
+    source &&
+    parsedOld &&
+    resolveOccurrence(source.canonicalSlug, source.editionMode, publicSource, parsedOld)?.occurrence
+      .id === event.id
+      ? lastSegment
+      : null;
+  // OPE-1943 — the edition's URL under the target, pinged once the move lands.
+  const newPath = occurrencePath(target.canonicalSlug, event.startDate, {
+    editionMode: target.editionMode,
+    editionKey: event.editionKey,
+  });
   const warnings: string[] = [];
   const summary = {
     event: eventInfo,
@@ -196,7 +217,8 @@ export async function handleMoveEventToSeries(
     source_left_empty: sourceId ? sourceAfter.length === 0 : false,
     ...(clashSlugs.length ? { clashing_editions: clashSlugs } : {}),
     // OPE-1943 — the edition's former URL; the move keeps it as a 301.
-    old_url_redirect: oldPath,
+    old_url_redirect: oldSegment ? oldPath : null,
+    new_url: newPath,
     warnings,
     problems,
   };
@@ -250,12 +272,14 @@ export async function handleMoveEventToSeries(
       })
     )
   );
-  const ping = (seriesId: string, slug: string) =>
+  // `slug` is the path under /events/: a hub slug, or `<series>/<year|key>`
+  // (the flush builds https://…/events/<slug> verbatim).
+  const ping = (entityId: string, slug: string) =>
     db.insert(pendingSearchPings).select(
       guardedFrom({
         id: v(crypto.randomUUID(), "id"),
         entityType: v("event", "entity_type"), // hubs live at /events/<slug>
-        entityId: v(seriesId, "entity_id"),
+        entityId: v(entityId, "entity_id"),
         entitySlug: v(slug, "entity_slug"),
         action: v("update", "action"),
         queuedAt: v(nowSecs, "queued_at"),
@@ -287,6 +311,7 @@ export async function handleMoveEventToSeries(
     ),
     ping(target.id, target.canonicalSlug),
     ...(source ? [ping(source.id, source.canonicalSlug)] : []),
+    ...(newPath ? [ping(event.id, newPath.slice("/events/".length))] : []),
     ...(source && oldSegment
       ? [
           db

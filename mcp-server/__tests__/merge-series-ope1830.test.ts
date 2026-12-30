@@ -159,6 +159,24 @@ describe("merge_series", () => {
     expect(await merge({ duplicate_series_id: "keep" })).toMatchObject({ error: "same_series" });
   });
 
+  // OPE-1943 — a moved edition's old URL survives its series being merged away.
+  it("carries the duplicate's edition redirects to the keeper; the keeper's own row wins", async () => {
+    raw.prepare(`INSERT INTO series_edition_redirects VALUES ('dup', '2025', 'e26', 1)`).run();
+    raw.prepare(`INSERT INTO series_edition_redirects VALUES ('dup', '2024', 'e26', 1)`).run();
+    raw.prepare(`INSERT INTO series_edition_redirects VALUES ('keep', '2024', 'e27', 2)`).run();
+    await merge({ dry_run: false });
+    expect(
+      raw
+        .prepare(
+          `SELECT series_id, segment, event_id FROM series_edition_redirects ORDER BY segment`
+        )
+        .all()
+    ).toEqual([
+      { series_id: "keep", segment: "2024", event_id: "e27" },
+      { series_id: "keep", segment: "2025", event_id: "e26" },
+    ]);
+  });
+
   it("handles every table with a foreign key to event_series", () => {
     const refs = Object.values(schema)
       .filter((t): t is SQLiteTable => is(t, SQLiteTable))
