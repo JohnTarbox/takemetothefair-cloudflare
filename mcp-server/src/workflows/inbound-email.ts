@@ -3223,7 +3223,28 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
         },
         durationMs: Date.now() - ocrStartedAt,
       });
-      if (!ocrError) {
+      if (ocrError) {
+        // OPE-1954 review — the whole step failed (e.g. two attachments each
+        // timing out past the step budget), so no per-attachment record was
+        // stored and the deferred retry cannot select anything. Flag the email
+        // so a human can salvage the stored attachments instead.
+        try {
+          await step.do(
+            "ocr-attachments/failed-flag",
+            { retries: { limit: 2, delay: "5 seconds", backoff: "constant" } },
+            async () => {
+              // SET only — never clears an operator's own flag.
+              await getDb(this.env.DB)
+                .update(inboundEmails)
+                .set({ flaggedForReview: 1 })
+                .where(eq(inboundEmails.id, messageRowId));
+              return { flagged: true };
+            }
+          );
+        } catch {
+          // The step failure is already logged above; the flag is best-effort.
+        }
+      } else {
         attachmentSources = [
           ...attachmentSources,
           ...(await this.deferredOcrRetry(step, instanceId, messageRowId, refsJson)),

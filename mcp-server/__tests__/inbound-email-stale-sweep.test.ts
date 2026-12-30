@@ -76,6 +76,7 @@ function insertInbound(opts: {
   receivedAtSecondsAgo?: number;
   intent?: EmailIntent;
   recoveryAttemptN?: number;
+  attachmentCount?: number;
 }) {
   const id = opts.id ?? crypto.randomUUID();
   const receivedAtSec = Math.floor(Date.now() / 1000) - (opts.receivedAtSecondsAgo ?? 900);
@@ -89,7 +90,7 @@ function insertInbound(opts: {
       opts.intent ?? "submit",
       opts.status ?? "received",
       opts.workflowInstanceId ?? null,
-      0,
+      opts.attachmentCount ?? 0,
       opts.recoveryAttemptN ?? 0,
       receivedAtSec
     );
@@ -292,6 +293,44 @@ describe("runInboundEmailStaleSweep", () => {
 
     expect(result.foundCount).toBe(0);
     expect(createFn).not.toHaveBeenCalled();
+  });
+
+  it("OPE-1954: a processing row WITH attachments gets the deferred-OCR window before recovery", async () => {
+    const { runInboundEmailStaleSweep } = await import("../src/inbound-email-stale-sweep.js");
+    // 25 min: past the plain 15-min threshold, inside 15 + 20 (a live run may be
+    // sleeping through the deferred OCR retry — re-running it double-replies).
+    insertInbound({
+      id: "attach-sleeping",
+      status: "processing",
+      workflowInstanceId: "wf-sleeping",
+      receivedAtSecondsAgo: 25 * 60,
+      attachmentCount: 2,
+    });
+    // Same age, no attachments: still recovered at the normal threshold.
+    insertInbound({
+      id: "plain-dead",
+      status: "processing",
+      workflowInstanceId: "wf-dead",
+      receivedAtSecondsAgo: 25 * 60,
+    });
+    // 36 min with attachments: past the extended window, recovered.
+    insertInbound({
+      id: "attach-dead",
+      status: "processing",
+      workflowInstanceId: "wf-attach-dead",
+      receivedAtSecondsAgo: 36 * 60,
+      attachmentCount: 1,
+    });
+    const createFn = vi.fn(async () => ({ id: "wf-recovery" }));
+    const result = await runInboundEmailStaleSweep(
+      db as unknown as Parameters<typeof runInboundEmailStaleSweep>[0],
+      makeMockEnv(createFn)
+    );
+    const picked = (createFn.mock.calls as unknown as Array<[{ params: { messageRowId: string } }]>)
+      .map((c) => c[0].params.messageRowId)
+      .sort();
+    expect(picked).toEqual(["attach-dead", "plain-dead"]);
+    expect(result.foundCount).toBe(2);
   });
 
   it("skips status='processing' rows with NULL workflow_instance_id (ambiguous state)", async () => {

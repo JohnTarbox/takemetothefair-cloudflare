@@ -16,6 +16,15 @@ import { isTransientAiError } from "./ocr-retry.js";
 /** How long the workflow waits before the one deferred retry. */
 export const OCR_DEFERRED_RETRY_DELAY = "10 minutes";
 
+/**
+ * How much longer a live run can take because of the deferred retry: the
+ * 10-minute sleep, plus the retry step (200s timeout, one 10s-delayed step
+ * retry → ~410s), rounded up. The stale sweep (inbound-email-stale-sweep.ts)
+ * adds this to its `processing` threshold for emails with attachments, so it
+ * never re-runs — and re-replies to — a workflow that is only waiting.
+ */
+export const OCR_DEFERRED_WINDOW_SEC = 20 * 60;
+
 /** Outcome prefix for an attachment record rewritten by the deferred retry. */
 export const OCR_DEFERRED_OUTCOME_PREFIX = "deferred-retry:";
 

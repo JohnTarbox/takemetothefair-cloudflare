@@ -84,7 +84,11 @@ describe("OPE-1954 workflow wiring", () => {
   it("runs the deferred retry after a successful ocr-attachments step", () => {
     expect([...SRC.matchAll(/this\.deferredOcrRetry\(/g)]).toHaveLength(1);
     expect(SRC).toMatch(
-      /if \(!ocrError\) \{\s*attachmentSources = \[\s*\.\.\.attachmentSources,\s*\.\.\.\(await this\.deferredOcrRetry\(/
+      /\} else \{\s*attachmentSources = \[\s*\.\.\.attachmentSources,\s*\.\.\.\(await this\.deferredOcrRetry\(/
+    );
+    // ...and a whole-step failure is flagged for human salvage instead.
+    expect(SRC).toMatch(
+      /if \(ocrError\) \{[\s\S]{0,900}"ocr-attachments\/failed-flag"[\s\S]{0,400}flaggedForReview: 1/
     );
   });
 
