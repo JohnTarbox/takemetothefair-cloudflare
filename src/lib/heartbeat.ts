@@ -190,14 +190,40 @@ export const SELF_ANNOUNCE_OWED_SINCE = new Date("2026-12-30T03:00:00Z");
 /** OPE-1951 — how far back the self-announced-exhibitor probe looks for an owed row. */
 export const SELF_ANNOUNCE_LOOKBACK_DAYS = 30;
 
+/** OPE-1952 — submit@ emails before the free-text citation wiring shipped never owed a `citations` row. */
+export const CITATION_STEP_OWED_SINCE = new Date("2026-12-30T03:00:00Z");
+
 /**
  * OPE-1951 — the received time of the OLDEST submit-pipeline email that
  * resolved to an event and has no `self-announced-exhibitor` step row of its
  * own, or `now` when none is owed (healthy).
  */
-export async function oldestEmailOwedSelfAnnouncement(db: Db, now: Date): Promise<Date> {
+export function oldestEmailOwedSelfAnnouncement(db: Db, now: Date): Promise<Date> {
+  return oldestEmailOwedStep(db, now, "self-announced-exhibitor", SELF_ANNOUNCE_OWED_SINCE);
+}
+
+/**
+ * OPE-1952 — the same per-email demand for the OPE-540 citation writer: every
+ * single-event path that resolves an email to an event writes one `citations`
+ * step row per source it cites, declines included.
+ */
+export function oldestEmailOwedCitationStep(db: Db, now: Date): Promise<Date> {
+  return oldestEmailOwedStep(db, now, "citations", CITATION_STEP_OWED_SINCE);
+}
+
+/**
+ * The received time of the OLDEST submit-pipeline email (last 30 days, not
+ * before `owedSince`) that resolved to one event — `resulting_event_id` set,
+ * not `ok-multi` — and has no `stepName` row of its own; `now` if none.
+ */
+async function oldestEmailOwedStep(
+  db: Db,
+  now: Date,
+  stepName: string,
+  owedSince: Date
+): Promise<Date> {
   const lookback = new Date(now.getTime() - SELF_ANNOUNCE_LOOKBACK_DAYS * 24 * MS_PER_HOUR);
-  const since = lookback > SELF_ANNOUNCE_OWED_SINCE ? lookback : SELF_ANNOUNCE_OWED_SINCE;
+  const since = lookback > owedSince ? lookback : owedSince;
   const [owed] = await db
     .select({ t: inboundEmails.receivedAt })
     .from(inboundEmails)
@@ -207,7 +233,7 @@ export async function oldestEmailOwedSelfAnnouncement(db: Db, now: Date): Promis
         isNotNull(inboundEmails.resultingEventId),
         sql`coalesce(${inboundEmails.replyKind}, '') <> 'ok-multi'`,
         gte(inboundEmails.receivedAt, since),
-        sql`NOT EXISTS (SELECT 1 FROM ${workflowRunSteps} WHERE ${workflowRunSteps.inboundEmailId} = ${inboundEmails.id} AND ${workflowRunSteps.stepName} = 'self-announced-exhibitor')`
+        sql`NOT EXISTS (SELECT 1 FROM ${workflowRunSteps} WHERE ${workflowRunSteps.inboundEmailId} = ${inboundEmails.id} AND ${workflowRunSteps.stepName} = ${stepName})`
       )
     )
     .orderBy(inboundEmails.receivedAt)
@@ -712,7 +738,7 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     // for THAT email. The probe returns the OLDEST owed email with none, so one
     // miss stays red; nothing owed reads healthy now. `ok-multi` is excluded:
     // a multi-event draft records one `resulting_event_id` for many events and
-    // the lane deliberately skips it (selfAnnounceAfterSubmit).
+    // the lane deliberately skips it (provenanceAfterSubmit).
     //
     // Floor: emails before the OPE-1951 fix shipped are unlinked on purpose
     // (the four above) and must not hold it red forever. Lookback 30 days, the
@@ -2822,33 +2848,25 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
   {
     // OPE-540 — the inbound pipeline's citation writer RAN.
     //
-    // This is the probe whose absence made the defect undiagnosable. The writer
-    // stopped producing rows and nothing said so; it surfaced only because an
-    // unrelated acceptance test happened to check citation counts, six weeks in.
+    // Watches the STEP RECORD, not the citation rows: the `citations` row is
+    // written on every attempt whatever the outcome, `skipped` with its reason
+    // included, so its absence means the path stopped executing.
     //
-    // Watches the STEP RECORD, not the citation rows. A citation-row probe is a
-    // yield probe, and this yield legitimately reaches zero: the writer only
-    // fires when an email submission creates or dedups an event, and inbound is
-    // roughly four new-event emails a week. The step row is written on every
-    // attempt whatever the outcome — including `skipped` WITH the reason — so
-    // its absence means the path stopped executing.
-    //
-    // 336h for the same reason `venue-decision-writer` uses it: at this volume
-    // a quiet fortnight is ordinary and anything shorter cries wolf. The cost is
-    // honest — a dead writer takes up to 14 days to surface — and it is the most
-    // this traffic level supports without the probe being muted.
+    // OPE-1952 — now DEMAND-CONDITIONAL, per email (the OPE-1951 shape). As
+    // "newest row within 336h" it sat red from 2026-12-15: the writer ran only
+    // inside the multi-source fan-out, the free-text body path never cited, and
+    // the only event-resolving submit@ email since then was free-text
+    // (f67a2509, 12-23). Prod 11-01 → 12-29: all 4 free-text emails that
+    // resolved an event had 0 `citations` rows; every fan-out one had >= 1.
+    // Each submit-pipeline email that resolved to one event now owes its own
+    // row; red 24h after the oldest owed email with none. See
+    // oldestEmailOwedStep for the population and its floor.
     name: "inbound-citation-writer",
     ownerOpe: "OPE-540",
     label: "Inbound pipeline citation writer (per-source provenance)",
     priority: "P1",
-    expectedWindowHours: 336,
-    lastEvidenceAt: (db) =>
-      maxTs(
-        db,
-        workflowRunSteps,
-        workflowRunSteps.recordedAt,
-        eq(workflowRunSteps.stepName, "citations")
-      ),
+    expectedWindowHours: 24,
+    lastEvidenceAt: (db) => oldestEmailOwedCitationStep(db, new Date()),
   },
   {
     // OPE-832 — proof the email defect-CANDIDATE detector is still executing.
