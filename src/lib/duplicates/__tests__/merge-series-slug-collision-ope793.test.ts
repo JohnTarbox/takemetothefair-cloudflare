@@ -145,6 +145,7 @@ const SCHEMA_SQL = `
     public_end_date integer,
     dates_confirmed integer,
     recurrence_rule text,
+    schedule_text text,
     categories text,
     tags text,
     ticket_url text,

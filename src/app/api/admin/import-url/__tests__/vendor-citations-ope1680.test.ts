@@ -141,3 +141,19 @@ describe("POST /api/admin/import-url — OPE-1680 vendor citations", () => {
     expect(r.cites[0].sourceUrl).toBe(`submission://admin-ui/${r.body.event!.id}`);
   });
 });
+
+// OPE-1893 — the stated recurring schedule reaches the stored row (the review
+// of #2054 showed the insert line could be deleted with every test green).
+describe("POST /api/admin/import-url — OPE-1893 schedule text", () => {
+  it("stores scheduleText as stated, trimmed", async () => {
+    const r = await importEvent({ scheduleText: "  Sundays June 14 – September 27  " });
+    expect(r.body.success).toBe(true);
+    expect(r.row?.scheduleText).toBe("Sundays June 14 – September 27");
+  });
+
+  it("stores NULL when none was extracted (landmark: the event exists)", async () => {
+    const r = await importEvent({});
+    expect(r.row).toBeDefined();
+    expect(r.row?.scheduleText).toBeNull();
+  });
+});
