@@ -10,7 +10,11 @@
  * throws into the cron that runs it.
  */
 import { beforeEach, describe, it, expect, vi } from "vitest";
-import { CPI_SCAN_STALE_HOURS, runScheduledCpiScanWatchdog } from "../src/cpi-scan-watchdog.js";
+import {
+  CPI_SCAN_STALE_HOURS,
+  SAME_RUN_WINDOW_S,
+  runScheduledCpiScanWatchdog,
+} from "../src/cpi-scan-watchdog.js";
 import { logError } from "../src/logger.js";
 
 vi.mock("../src/logger.js", () => ({ logError: vi.fn(async () => {}) }));
@@ -388,6 +392,40 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     expect(String(sent[0].text)).toContain(
       "Newest row it logged: steady-state write failed; digest unaffected"
     );
+  });
+
+  // OPE-1976 — today's run was killed after a side row, before its own summary.
+  it("does not quote an earlier run's summary when today's run logged only a side row", async () => {
+    const side = "queue-drain load failed; degrading to KPI + fault + integration reds";
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [
+        {
+          message: "scan degraded (heartbeat); held back resolve, count and digest",
+          at: hoursAgo(6),
+        },
+        { message: side, at: hoursAgo(0.4) },
+      ],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].subject)).toContain("running but FAILING");
+    expect(String(sent[0].text)).toContain(`Newest row it logged: ${side}`);
+    expect(String(sent[0].text)).not.toContain("scan degraded (heartbeat)");
+  });
+
+  it("a summary row just inside the same-run window is still preferred", async () => {
+    const side = "stale-red signal persistence failed — resolution state did NOT advance";
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [
+        { message: QUEUE_DEGRADED, at: hoursAgo(0.5) },
+        { message: side, at: hoursAgo(0.5) + SAME_RUN_WINDOW_S },
+      ],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].text)).toContain(`Newest row it logged: ${QUEUE_DEGRADED}`);
   });
 
   it("with no summary row, still quotes the newest row (it proves the scan ran)", async () => {

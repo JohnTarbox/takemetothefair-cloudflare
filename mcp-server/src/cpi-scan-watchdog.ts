@@ -48,6 +48,14 @@ export const CPI_SCAN_STALE_HOURS = 30;
 /** OPE-1970 — how recent a scan-route row must be to prove the scan ran today. */
 export const SCAN_RAN_TODAY_HOURS = 12;
 
+/**
+ * OPE-1976 — rows written by one scan run land within this many seconds of
+ * each other (a run is bounded by the Worker's CPU limit; observed runs log
+ * their rows under a minute apart). A summary row older than the newest row by
+ * more than this is from a different run.
+ */
+export const SAME_RUN_WINDOW_S = 10 * 60;
+
 interface WatchdogEnv {
   DB: D1Database;
   EMAIL_JOBS?: { send: (msg: Record<string, unknown>) => Promise<unknown> };
@@ -412,14 +420,20 @@ async function readNewestScanRow(
   )
     .bind(sinceS)
     .first<{ message: string; timestamp: number }>();
-  if (cause) return toRow(cause);
   const any = await env.DB.prepare(
     "SELECT message, timestamp FROM error_logs WHERE source = 'cpi:stale-red-scan' " +
       "AND timestamp > ? ORDER BY timestamp DESC LIMIT 1"
   )
     .bind(sinceS)
     .first<{ message: string; timestamp: number }>();
-  return toRow(any);
+  // OPE-1976 — the summary row explains the run only if it came from the SAME
+  // run as the newest row. When today's run was killed before writing its own
+  // summary, the newest summary in the window is an earlier (hand-)run's, and
+  // it names the wrong failing check. Rows from one run are seconds apart.
+  if (cause && any && Number(any.timestamp) - Number(cause.timestamp) > SAME_RUN_WINDOW_S) {
+    return toRow(any);
+  }
+  return toRow(cause ?? any);
 }
 
 /**
