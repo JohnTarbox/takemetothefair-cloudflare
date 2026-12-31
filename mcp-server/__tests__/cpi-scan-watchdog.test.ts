@@ -9,13 +9,21 @@
  * it fires on a real miss, it does NOT fire on ordinary jitter, and it never
  * throws into the cron that runs it.
  */
-import { describe, it, expect, vi } from "vitest";
+import { beforeEach, describe, it, expect, vi } from "vitest";
 import { CPI_SCAN_STALE_HOURS, runScheduledCpiScanWatchdog } from "../src/cpi-scan-watchdog.js";
 import { logError } from "../src/logger.js";
 
 vi.mock("../src/logger.js", () => ({ logError: vi.fn(async () => {}) }));
 
 const NOW = new Date("2026-07-21T08:00:00Z");
+
+// OPE-1970 — several tests read `vi.mocked(logError).mock.calls`. Vitest 5
+// already clears mocks between tests by default (`clearMocks: true`), so this
+// is explicit rather than load-bearing today: it keeps these assertions honest
+// if that default or this package's vitest config ever changes.
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 /** env whose snapshot table reports `lastAtSeconds` (or null / a thrown error). */
 function envWith(
@@ -47,6 +55,36 @@ function envWith(
 
 /** seconds-epoch for `hours` before NOW */
 const hoursAgo = (hours: number) => Math.floor((NOW.getTime() - hours * 3_600_000) / 1000);
+
+type LogRow = { message: string; at: number; source?: string };
+
+/**
+ * Applies an error_logs query's own filters to `logs` — the `source = '…'`
+ * literal, the bound `timestamp <op> ?`, and any `message LIKE '<prefix>%'`
+ * literals (none = every message) — so a query that widens or narrows a filter
+ * changes what the tests see. OPE-1970: SQL it cannot parse THROWS. It used to
+ * fall back silently (operator → `<=`, source → matches nothing), so a changed
+ * query could pass for the wrong reason.
+ */
+function answerErrorLogs(sql: string, args: unknown[], logs: LogRow[]) {
+  const prefixes = [...sql.matchAll(/LIKE '([^']*)%'/g)].map((m) => m[1]);
+  const source = /source = '([^']*)'/.exec(sql)?.[1];
+  if (source === undefined) throw new Error(`error_logs fake: no source literal in: ${sql}`);
+  const op = /timestamp (>=?|<=?) \?/.exec(sql)?.[1];
+  if (op === undefined) throw new Error(`error_logs fake: unparsed timestamp operator in: ${sql}`);
+  const since = Number(args[0]);
+  const inWindow = (at: number) =>
+    op === ">" ? at > since : op === ">=" ? at >= since : op === "<" ? at < since : at <= since;
+  const hit = logs
+    .filter(
+      (l) =>
+        (l.source ?? "cpi:stale-red-scan") === source &&
+        inWindow(l.at) &&
+        (prefixes.length === 0 || prefixes.some((p) => l.message.startsWith(p)))
+    )
+    .sort((a, b) => b.at - a.at)[0];
+  return hit ? { message: hit.message, timestamp: hit.at } : null;
+}
 
 describe("runScheduledCpiScanWatchdog", () => {
   it("stays quiet on a normal daily gap (~24h)", async () => {
@@ -125,8 +163,9 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     snapshotAt: number | null;
     completeAt: number | null;
     reason?: string | null;
-    logs?: Array<{ message: string; at: number; source?: string }>;
+    logs?: LogRow[];
     completeReadThrows?: boolean;
+    logsReadThrows?: boolean;
   }) {
     const sent: Array<Record<string, unknown>> = [];
     const queries: string[] = [];
@@ -139,27 +178,8 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
         return { complete_at: o.completeAt };
       }
       if (sql.includes("error_logs")) {
-        const prefixes = [...sql.matchAll(/LIKE '([^']*)%'/g)].map((m) => m[1]);
-        const source = /source = '([^']*)'/.exec(sql)?.[1];
-        const op = /timestamp (>=?|<=?) \?/.exec(sql)?.[1];
-        const since = Number(args[0]);
-        const inWindow = (at: number) =>
-          op === ">"
-            ? at > since
-            : op === ">="
-              ? at >= since
-              : op === "<"
-                ? at < since
-                : at <= since;
-        const hit = logs
-          .filter(
-            (l) =>
-              (l.source ?? "cpi:stale-red-scan") === source &&
-              inWindow(l.at) &&
-              prefixes.some((p) => l.message.startsWith(p))
-          )
-          .sort((a, b) => b.at - a.at)[0];
-        return hit ? { message: hit.message } : null;
+        if (o.logsReadThrows) throw new Error("D1 unavailable");
+        return answerErrorLogs(sql, args, logs);
       }
       throw new Error(`unexpected query: ${sql}`);
     };
@@ -179,6 +199,30 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     };
     return { env: env as never, sent, queries };
   }
+
+  it("the error_logs fake refuses SQL it cannot parse instead of guessing", () => {
+    // OPE-1970 — it used to fall back to `<=` for an unknown operator and to
+    // "matches nothing" for an unknown source, so a changed query could pass.
+    const logs = [{ message: REASON, at: hoursAgo(1) }];
+    expect(() =>
+      answerErrorLogs("SELECT message FROM error_logs WHERE timestamp > ?", [0], logs)
+    ).toThrow(/source/);
+    expect(() =>
+      answerErrorLogs(
+        "SELECT message FROM error_logs WHERE source = 'cpi:stale-red-scan' AND timestamp BETWEEN ? AND ?",
+        [0, 1],
+        logs
+      )
+    ).toThrow(/operator/);
+    // ...and still answers the shapes the watchdog does send (positive landmark).
+    expect(
+      answerErrorLogs(
+        "SELECT message FROM error_logs WHERE source = 'cpi:stale-red-scan' AND timestamp > ?",
+        [hoursAgo(2)],
+        logs
+      )
+    ).toMatchObject({ message: REASON });
+  });
 
   it("stays quiet after ONE degraded morning (~24h since the last complete run)", async () => {
     const { env, sent } = sqlEnv({ snapshotAt: hoursAgo(0.5), completeAt: hoursAgo(24.4) });
@@ -275,7 +319,96 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     expect(out.stale).toBe(true);
     expect(sent).toHaveLength(1);
     expect(String(sent[0].subject)).toContain("appears DEAD");
-    expect(queries.some((q) => q.includes("error_logs"))).toBe(false);
+    // The completeness leg's reason query never runs on a stale scan.
+    expect(queries.some((q) => q.includes("scan degraded"))).toBe(false);
+  });
+
+  // OPE-1970 — a gatherQueueFlows throw every morning: no snapshot AND no
+  // complete run, so both clocks are stale, but the cron is firing.
+  const QUEUE_DEGRADED = "scan degraded (queue-drain); held back resolve, count and digest";
+
+  it("both clocks stale but the scan logged this morning: 'running but FAILING', not DEAD", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [
+        {
+          message: "queue-drain load failed; degrading to KPI + fault + integration reds",
+          at: hoursAgo(0.42),
+        },
+        { message: QUEUE_DEGRADED, at: hoursAgo(0.41) },
+      ],
+    });
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.stale).toBe(true);
+    expect(out.alerted).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(String(sent[0].subject)).not.toContain("DEAD");
+    expect(String(sent[0].subject)).toContain("running but FAILING");
+    expect(String(sent[0].text)).toContain(`Newest row it logged: ${QUEUE_DEGRADED}`);
+    expect(String(sent[0].text)).toContain(new Date(hoursAgo(0.41) * 1000).toISOString());
+  });
+
+  it("a row the LAST real run wrote just after its snapshot does not make a dead scan look alive", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(74),
+      logs: [{ message: QUEUE_DEGRADED, at: hoursAgo(49.99) }],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].subject)).toContain("appears DEAD");
+  });
+
+  it("yesterday's failing run does not make a cron that has since died look alive", async () => {
+    // Day N 07:35: the scan logs and fails. Then the cron stops. At 08:00 on
+    // day N+1 that row is ~24.4h old: inside the 30h staleness threshold, but
+    // not today's run.
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(48.4),
+      completeAt: hoursAgo(72.4),
+      logs: [{ message: QUEUE_DEGRADED, at: hoursAgo(24.4) }],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].subject)).toContain("appears DEAD");
+  });
+
+  it("another source's recent row is not evidence the scan ran", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [{ message: "anything", at: hoursAgo(0.4), source: "mcp:schedule:cpi-scan-watchdog" }],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].subject)).toContain("appears DEAD");
+  });
+
+  it("if the liveness read fails, the DEAD alarm still goes out", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [{ message: QUEUE_DEGRADED, at: hoursAgo(0.4) }],
+      logsReadThrows: true,
+    });
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.alerted).toBe(true);
+    expect(String(sent[0].subject)).toContain("appears DEAD");
+  });
+
+  it("running-but-failing with email unconfigured: logged as not configured, not emailed", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [{ message: QUEUE_DEGRADED, at: hoursAgo(0.4) }],
+    });
+    (env as { ALERT_EMAIL_TECHNICAL?: string }).ALERT_EMAIL_TECHNICAL = undefined;
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.alerted).toBe(false);
+    expect(sent).toHaveLength(0);
+    const messages = vi.mocked(logError).mock.calls.map(([, e]) => String(e.message));
+    expect(messages.some((m) => /failing but ALERT_EMAIL_TECHNICAL/.test(m))).toBe(true);
+    expect(messages.some((m) => /^CPI scan running but failing/.test(m))).toBe(true);
+    // Exactly this run's two rows: earlier tests' calls must not leak in.
+    expect(messages).toHaveLength(2);
   });
 
   // OPE-1969 — since OPE-1968 a failed snapshot write no longer stops a run

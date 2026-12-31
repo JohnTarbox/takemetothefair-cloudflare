@@ -45,6 +45,9 @@ import { sendEmailJob } from "./email-jobs.js";
  */
 export const CPI_SCAN_STALE_HOURS = 30;
 
+/** OPE-1970 — how recent a scan-route row must be to prove the scan ran today. */
+export const SCAN_RAN_TODAY_HOURS = 12;
+
 interface WatchdogEnv {
   DB: D1Database;
   EMAIL_JOBS?: { send: (msg: Record<string, unknown>) => Promise<unknown> };
@@ -134,6 +137,38 @@ export async function runScheduledCpiScanWatchdog(
       (now.getTime() - completeAt.getTime()) / 3_600_000 <= CPI_SCAN_STALE_HOURS
     ) {
       await alertSnapshotsOnly(env, result, ageH, lastIso, completeAt, SOURCE, sessionId);
+      return result;
+    }
+
+    // OPE-1970 — neither snapshots nor a complete run, but that is not proof
+    // the scan is dead: if `gatherQueueFlows` throws every morning, no snapshot
+    // is written AND the run is degraded, so both clocks go stale while the
+    // cron fires on time. Any row the route logged in the last
+    // SCAN_RAN_TODAY_HOURS proves it ran today (the internal-key gate logs nothing on a
+    // refused call, so only a real run can write one). Quote it instead of
+    // sending the operator to debug a cron that is fine. A failed read stays
+    // "unknown" → DEAD.
+    // The window, not "since the last snapshot": the snapshot is already older
+    // than the window here, and the last real run can log a few seconds after
+    // its own snapshot — if the cron then died, that row is newer than the
+    // snapshot while proving nothing about the days since.
+    // 12h, not the 30h staleness threshold: the scan runs at 07:35 and this at
+    // 08:00, so TODAY's run logs < 1h before we look. A 30h window would still
+    // hold yesterday's 07:35 row (~24.4h old) the morning after the cron died,
+    // and call a dead cron "firing" for a day (#2062 review).
+    const windowStart = new Date(now.getTime() - SCAN_RAN_TODAY_HOURS * 3_600_000);
+    const ranRow = await readNewestScanRow(env, windowStart).catch(() => null);
+    if (ranRow) {
+      await alertRunningButFailing(
+        env,
+        result,
+        ageH,
+        lastIso,
+        completeAt,
+        ranRow,
+        SOURCE,
+        sessionId
+      );
       return result;
     }
 
@@ -344,6 +379,90 @@ async function alertSnapshotsOnly(
       ageHours: result.ageHours,
       lastSnapshotAt: lastIso,
       lastCompleteAt: completeIso,
+      alerted: result.alerted,
+    },
+  });
+}
+
+/** Newest error_logs row the stale-red scan route wrote after `since`, if any. */
+async function readNewestScanRow(
+  env: WatchdogEnv,
+  since: Date
+): Promise<{ message: string; at: Date } | null> {
+  const row = await env.DB.prepare(
+    "SELECT message, timestamp FROM error_logs WHERE source = 'cpi:stale-red-scan' " +
+      "AND timestamp > ? ORDER BY timestamp DESC LIMIT 1"
+  )
+    .bind(Math.floor(since.getTime() / 1000))
+    .first<{ message: string; timestamp: number }>();
+  if (!row) return null;
+  return { message: row.message, at: new Date(Number(row.timestamp) * 1000) };
+}
+
+/**
+ * OPE-1970 — no snapshot and no complete run for > threshold, but the route
+ * has logged within SCAN_RAN_TODAY_HOURS: the scan RUNS and fails every time.
+ * Still 🔴 (nothing is being measured or announced), but pointing at the
+ * failure the route logged, not at the cron.
+ */
+async function alertRunningButFailing(
+  env: WatchdogEnv,
+  result: WatchdogResult,
+  ageH: string,
+  lastIso: string,
+  completeAt: Date | null,
+  row: { message: string; at: Date },
+  source: string,
+  sessionId: string
+): Promise<void> {
+  const completeIso = completeAt?.toISOString() ?? "unknown";
+  const rowIso = row.at.toISOString();
+  const subject = `🔴 CPI scan running but FAILING — no snapshot or complete run for ${ageH}h`;
+  const text =
+    `The daily (07:35 UTC) CPI stale-red scan is running (it logged at ${rowIso}) but has written ` +
+    `no queue_drain_snapshots row in ${ageH}h (last: ${lastIso}; threshold ${CPI_SCAN_STALE_HOURS}h) ` +
+    `and has not completed since ${completeIso}.\n\n` +
+    `Newest row it logged: ${row.message}\n\n` +
+    `The cron is firing; a check inside the scan fails every run. While it does, the scan sends no ` +
+    `stale-red digest and resolves nothing (OPE-1967), so new reds from EVERY check are held back. ` +
+    `Look at the error_logs rows with source cpi:stale-red-scan (a "queue-drain load failed" row ` +
+    `means gatherQueueFlows is throwing).\n` +
+    `Admin: https://meetmeatthefair.com/admin/analytics\n`;
+  const html =
+    `<p><strong>🔴 CPI scan running but FAILING</strong>: it logged at ${rowIso}, but no <code>queue_drain_snapshots</code> row in <strong>${ageH}h</strong> (last: ${lastIso}, threshold ${CPI_SCAN_STALE_HOURS}h) and no complete run since ${completeIso}.</p>` +
+    `<p>Newest row it logged: <code>${escapeHtml(row.message)}</code></p>` +
+    `<p>The cron is firing; a check inside the scan fails every run. While it does, the scan sends no stale-red digest and resolves nothing (OPE-1967), so new reds from <em>every</em> check are held back. Look at the <code>error_logs</code> rows with source <code>cpi:stale-red-scan</code>.<br>` +
+    `<a href="https://meetmeatthefair.com/admin/analytics">Open admin analytics</a></p>`;
+
+  if (env.ALERT_EMAIL_TECHNICAL && env.EMAIL_JOBS) {
+    await sendEmailJob(env.EMAIL_JOBS, env.DB, {
+      to: env.ALERT_EMAIL_TECHNICAL,
+      subject,
+      text,
+      html,
+      source: "cpi-scan-watchdog",
+    });
+    result.alerted = true;
+  } else {
+    await logError(env.DB, {
+      level: "warn",
+      source,
+      message: "CPI scan failing but ALERT_EMAIL_TECHNICAL/EMAIL_JOBS not configured",
+      sessionId,
+      context: { ageHours: result.ageHours },
+    });
+  }
+  await logError(env.DB, {
+    level: "error",
+    source,
+    message: `CPI scan running but failing: no snapshot or complete run in ${ageH}h`,
+    sessionId,
+    context: {
+      ageHours: result.ageHours,
+      lastSnapshotAt: lastIso,
+      lastCompleteAt: completeIso,
+      newestRow: row.message,
+      newestRowAt: rowIso,
       alerted: result.alerted,
     },
   });

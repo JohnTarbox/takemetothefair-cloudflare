@@ -522,8 +522,27 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     let sent = false;
     if (complete && allReds.length > 0 && changed) {
       const to = getRuntimeEnv("ALERT_EMAIL_TECHNICAL");
+      // OPE-1970 — formatting gets its own try. It runs after the steady-state
+      // write, so a throw falling through to the outer catch would log
+      // "stale-red scan failed" with a timestamp later than
+      // `stale_red_current_at`, and cpi-scan-watchdog would quote that row as
+      // the reason for a later, unrelated outage. This run DID complete; only
+      // the digest is lost, and that is the alert going missing, so `error`.
+      let digest: ReturnType<typeof formatStaleRedDigest> | null = null;
       if (to) {
-        const digest = formatStaleRedDigest(allReds, SITE_URL);
+        try {
+          digest = formatStaleRedDigest(allReds, SITE_URL);
+        } catch (err) {
+          await logError(db, {
+            level: "error",
+            source: "cpi:stale-red-scan",
+            message: "stale-red digest formatting failed; scan completed, digest not sent",
+            error: err,
+            context: { count: allReds.length },
+          });
+        }
+      }
+      if (to && digest) {
         try {
           // Recipient is the OPERATOR only (ALERT_EMAIL_TECHNICAL) — never a customer.
           await enqueueEmail({
