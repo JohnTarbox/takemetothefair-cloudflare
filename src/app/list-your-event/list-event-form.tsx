@@ -154,18 +154,27 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
     setTurnstileToken("");
     setCheckFailed(false);
     // OPE-173 — no explicit `size`; the sitekey's dashboard mode decides.
-    widgetId.current = window.turnstile.render(widgetRef.current, {
-      sitekey: siteKey,
-      callback: (t: string) => {
-        setTurnstileToken(t);
-        setCheckFailed(false);
-      },
-      "expired-callback": () => setTurnstileToken(""),
-      "error-callback": () => {
-        setTurnstileToken("");
-        setCheckFailed(true);
-      },
-    });
+    // Caught, as in register/page.tsx (OPE-361 §4): this runs from an effect,
+    // where a throw would blank the page via the error boundary. A failed
+    // render is reported as a failed check, so a press says so.
+    try {
+      widgetId.current = window.turnstile.render(widgetRef.current, {
+        sitekey: siteKey,
+        callback: (t: string) => {
+          setTurnstileToken(t);
+          setCheckFailed(false);
+        },
+        "expired-callback": () => setTurnstileToken(""),
+        "error-callback": () => {
+          setTurnstileToken("");
+          setCheckFailed(true);
+        },
+      });
+    } catch (err) {
+      console.error("Turnstile render failed; form stays usable", err);
+      widgetId.current = null;
+      setCheckFailed(true);
+    }
   }, [siteKey, removeTurnstile]);
 
   const resetTurnstile = useCallback(() => {

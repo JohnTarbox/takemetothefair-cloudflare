@@ -299,6 +299,27 @@ describe("OPE-1977 — a press made before the check finishes", () => {
   });
 });
 
+describe("OPE-1977 — a check that cannot render", () => {
+  it("keeps the form on screen and tells a press the check didn't load", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    (window as { turnstile?: unknown }).turnstile = {
+      render: () => {
+        throw new Error("bad param");
+      },
+      reset: vi.fn(),
+      remove: vi.fn(),
+      getResponse: vi.fn(),
+    };
+    const { container } = render(<ListEventForm />);
+    fill(container);
+    press();
+    expect(await screen.findByText(/didn't load/)).toBeTruthy();
+    expect(outcomes()).toEqual([{ attempt: 1, outcome: "check_incomplete", check: "failed" }]);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    err.mockRestore();
+  });
+});
+
 describe("OPE-1977 — declarations", () => {
   it("list_submit_held is on the beacon allow-list", async () => {
     const { findTrackedEvent, BEACON_EVENT_NAMES } = await import("@/lib/analytics/event-sinks");
