@@ -319,8 +319,9 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     expect(out.stale).toBe(true);
     expect(sent).toHaveLength(1);
     expect(String(sent[0].subject)).toContain("appears DEAD");
-    // The completeness leg's reason query never runs on a stale scan.
-    expect(queries.some((q) => q.includes("scan degraded"))).toBe(false);
+    // The completeness leg's reason query (the only one naming the
+    // steady-state write) never runs on a stale scan.
+    expect(queries.some((q) => q.includes("steady-state write failed"))).toBe(false);
   });
 
   // OPE-1970 — a gatherQueueFlows throw every morning: no snapshot AND no
@@ -347,6 +348,49 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     expect(String(sent[0].subject)).toContain("running but FAILING");
     expect(String(sent[0].text)).toContain(`Newest row it logged: ${QUEUE_DEGRADED}`);
     expect(String(sent[0].text)).toContain(new Date(hoursAgo(0.41) * 1000).toISOString());
+  });
+
+  // OPE-1974 — quote the row that explains the run, not whatever came last.
+  it("quotes the run's summary row over a later side failure from the same run", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [
+        { message: QUEUE_DEGRADED, at: hoursAgo(0.42) },
+        {
+          message:
+            "stale-red signal persistence failed — resolution state did NOT advance (digest delivery unaffected)",
+          at: hoursAgo(0.41),
+        },
+      ],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].text)).toContain(`Newest row it logged: ${QUEUE_DEGRADED}`);
+  });
+
+  it("with no summary row, still quotes the newest row (it proves the scan ran)", async () => {
+    const side = "queue-drain load failed; degrading to KPI + fault + integration reds";
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [{ message: side, at: hoursAgo(0.4) }],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].subject)).toContain("running but FAILING");
+    expect(String(sent[0].text)).toContain(`Newest row it logged: ${side}`);
+  });
+
+  it("does not claim the cron is firing: a hand-run looks the same", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [{ message: QUEUE_DEGRADED, at: hoursAgo(0.4) }],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    for (const body of [String(sent[0].text), String(sent[0].html)]) {
+      expect(body).not.toMatch(/cron is firing/i);
+      expect(body).toContain("by hand");
+    }
   });
 
   it("a row the LAST real run wrote just after its snapshot does not make a dead scan look alive", async () => {
