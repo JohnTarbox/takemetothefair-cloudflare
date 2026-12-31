@@ -11,6 +11,7 @@
  */
 import { describe, it, expect, vi } from "vitest";
 import { CPI_SCAN_STALE_HOURS, runScheduledCpiScanWatchdog } from "../src/cpi-scan-watchdog.js";
+import { logError } from "../src/logger.js";
 
 vi.mock("../src/logger.js", () => ({ logError: vi.fn(async () => {}) }));
 
@@ -124,7 +125,7 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     snapshotAt: number | null;
     completeAt: number | null;
     reason?: string | null;
-    logs?: Array<{ message: string; at: number }>;
+    logs?: Array<{ message: string; at: number; source?: string }>;
     completeReadThrows?: boolean;
   }) {
     const sent: Array<Record<string, unknown>> = [];
@@ -139,9 +140,24 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
       }
       if (sql.includes("error_logs")) {
         const prefixes = [...sql.matchAll(/LIKE '([^']*)%'/g)].map((m) => m[1]);
+        const source = /source = '([^']*)'/.exec(sql)?.[1];
+        const op = /timestamp (>=?|<=?) \?/.exec(sql)?.[1];
         const since = Number(args[0]);
+        const inWindow = (at: number) =>
+          op === ">"
+            ? at > since
+            : op === ">="
+              ? at >= since
+              : op === "<"
+                ? at < since
+                : at <= since;
         const hit = logs
-          .filter((l) => l.at > since && prefixes.some((p) => l.message.startsWith(p)))
+          .filter(
+            (l) =>
+              (l.source ?? "cpi:stale-red-scan") === source &&
+              inWindow(l.at) &&
+              prefixes.some((p) => l.message.startsWith(p))
+          )
           .sort((a, b) => b.at - a.at)[0];
         return hit ? { message: hit.message } : null;
       }
@@ -206,6 +222,8 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
         { message: "stale-red scan failed", at: hoursAgo(0.4) },
         // newer, but not a reason the run is incomplete
         { message: "queue-drain snapshot write failed; reds unaffected", at: hoursAgo(0.3) },
+        // newer and matching, but another source's row
+        { message: "stale-red scan failed", at: hoursAgo(0.2), source: "mcp:other" },
       ],
     });
     await runScheduledCpiScanWatchdog(env, NOW);
@@ -221,6 +239,16 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     await runScheduledCpiScanWatchdog(env, NOW);
     expect(String(sent[0].text)).not.toContain(REASON);
     expect(String(sent[0].text)).toContain("no failure row logged since the last complete run");
+  });
+
+  it("a row logged in the same second as the last complete write is not quoted", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(0.5),
+      completeAt: hoursAgo(48.4),
+      logs: [{ message: REASON, at: hoursAgo(48.4) }],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].text)).not.toContain(REASON);
   });
 
   it("names the completing write when it is what failed", async () => {
@@ -270,6 +298,21 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     });
     await runScheduledCpiScanWatchdog(env, NOW);
     expect(String(sent[0].subject)).toContain("queue snapshots not written");
+  });
+
+  it("snapshot-only alarm with email unconfigured: logged as not configured, not emailed", async () => {
+    const { env, sent } = sqlEnv({ snapshotAt: hoursAgo(50), completeAt: hoursAgo(0.4) });
+    (env as { ALERT_EMAIL_TECHNICAL?: string }).ALERT_EMAIL_TECHNICAL = undefined;
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.alerted).toBe(false);
+    expect(sent).toHaveLength(0);
+    expect(
+      vi
+        .mocked(logError)
+        .mock.calls.some(([, e]) =>
+          /snapshots stale but ALERT_EMAIL_TECHNICAL/.test(String(e.message))
+        )
+    ).toBe(true);
   });
 
   it("if the completeness read fails, the DEAD alarm still goes out", async () => {

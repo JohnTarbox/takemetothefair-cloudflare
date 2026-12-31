@@ -326,6 +326,14 @@ async function alertSnapshotsOnly(
       source: "cpi-scan-watchdog",
     });
     result.alerted = true;
+  } else {
+    await logError(env.DB, {
+      level: "warn",
+      source,
+      message: "CPI queue snapshots stale but ALERT_EMAIL_TECHNICAL/EMAIL_JOBS not configured",
+      sessionId,
+      context: { ageHours: result.ageHours },
+    });
   }
   await logError(env.DB, {
     level: "error",
