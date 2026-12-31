@@ -24,11 +24,16 @@ type Db = ReturnType<typeof getCloudflareDb>;
  *
  * Throws on a DB error; the caller logs it as best-effort (the scan's job is
  * the digest).
+ *
+ * `resolve: false` (OPE-1967) upserts only. The scan passes it when a check
+ * failed this run: that check's reds are missing from `allReds` because they
+ * were not measured, and resolving them would report them as recovered.
  */
 export async function persistStaleRedSignals(
   db: Db,
   allReds: readonly StaleRed[],
-  seenAt: Date
+  seenAt: Date,
+  opts: { resolve?: boolean } = {}
 ): Promise<void> {
   for (const red of allReds) {
     await db
@@ -58,6 +63,8 @@ export async function persistStaleRedSignals(
         },
       });
   }
+
+  if (opts.resolve === false) return;
 
   // Anything still open but not seen this run has recovered.
   //
