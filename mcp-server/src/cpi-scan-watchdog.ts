@@ -56,6 +56,11 @@ export interface WatchdogResult {
   ageHours: number | null;
   stale: boolean;
   alerted: boolean;
+  /** OPE-1968 — last COMPLETE scan (weekly_inventory_state.stale_red_current_at). */
+  lastCompleteAt?: Date | null;
+  /** OPE-1968 — the scan is running but has not completed for > CPI_SCAN_STALE_HOURS. */
+  degraded?: boolean;
+  degradedAlerted?: boolean;
 }
 
 /**
@@ -109,6 +114,8 @@ export async function runScheduledCpiScanWatchdog(
     result.stale = result.ageHours > CPI_SCAN_STALE_HOURS;
     if (!result.stale) {
       console.log(`[cron] cpi-scan-watchdog ok age=${result.ageHours.toFixed(1)}h`);
+      // Alive is not the same as complete — see checkScanCompleteness.
+      await checkScanCompleteness(env, now, result, SOURCE, sessionId);
       return result;
     }
 
@@ -167,4 +174,92 @@ export async function runScheduledCpiScanWatchdog(
   }
 
   return result;
+}
+
+/**
+ * OPE-1968 — the second leg: the scan is RUNNING but not COMPLETING.
+ *
+ * Since OPE-1967, a scan run in which any check fails ("degraded") still writes
+ * its queue snapshots — so the leg above stays green — but sends no digest,
+ * resolves nothing and keeps the previous `weekly_inventory_state` count. That
+ * is right for one bad morning. A check that fails EVERY morning would hold
+ * back every digest indefinitely, with only a daily warn row to show for it.
+ *
+ * `stale_red_current_at` is written only by a complete run, so its age is the
+ * time since the scan last told the truth. Same threshold as above: the scan
+ * runs at 07:35 and this at 08:00, so one degraded morning reads ~24h (quiet)
+ * and two in a row ~48h (alarm). Not a heartbeat probe, for the same reason as
+ * the leg above: probes are evaluated by the scan itself.
+ */
+async function checkScanCompleteness(
+  env: WatchdogEnv,
+  now: Date,
+  result: WatchdogResult,
+  source: string,
+  sessionId: string
+): Promise<void> {
+  const row = await env.DB.prepare(
+    "SELECT stale_red_current_at AS complete_at FROM weekly_inventory_state WHERE id = 'default'"
+  ).first<{ complete_at: number | null }>();
+  const completeAt = row?.complete_at ?? null;
+  // Never written: the count columns predate nothing we rely on, but an empty
+  // row means "not started", not "degraded" — same reasoning as the leg above.
+  if (completeAt == null) {
+    result.lastCompleteAt = null;
+    return;
+  }
+  result.lastCompleteAt = new Date(Number(completeAt) * 1000);
+  const ageHours = (now.getTime() - result.lastCompleteAt.getTime()) / 3_600_000;
+  result.degraded = ageHours > CPI_SCAN_STALE_HOURS;
+  if (!result.degraded) return;
+
+  // Name what failed: the scan logs one row per degraded run (OPE-1967).
+  // Bounded to 3 days so the read stays on idx_error_logs_timestamp.
+  const why = await env.DB.prepare(
+    "SELECT message FROM error_logs WHERE source = 'cpi:stale-red-scan' " +
+      "AND message LIKE 'scan degraded (%' AND timestamp >= ? ORDER BY timestamp DESC LIMIT 1"
+  )
+    .bind(Math.floor(now.getTime() / 1000) - 3 * 86_400)
+    .first<{ message: string }>();
+  const reason =
+    why?.message ?? "no 'scan degraded' row in the last 3 days (a final write may have failed)";
+
+  const ageH = ageHours.toFixed(1);
+  const lastIso = result.lastCompleteAt.toISOString();
+  const subject = `🟠 CPI scan DEGRADED — no complete run for ${ageH}h, digests held back`;
+  const text =
+    `The daily (07:35 UTC) CPI stale-red scan is running but has not COMPLETED in ${ageH}h ` +
+    `(last complete: ${lastIso}; threshold ${CPI_SCAN_STALE_HOURS}h).\n\n` +
+    `Newest reason: ${reason}\n\n` +
+    `While any check fails, the scan deliberately sends no stale-red digest and resolves nothing ` +
+    `(OPE-1967), so new reds from EVERY check are being held back, not only the failing one's. ` +
+    `Fix the failing check; the next complete run sends the digest.\n` +
+    `Admin: https://meetmeatthefair.com/admin/analytics\n`;
+  const html =
+    `<p><strong>🟠 CPI scan DEGRADED</strong>: running, but no <em>complete</em> run in <strong>${ageH}h</strong> (last complete: ${lastIso}, threshold ${CPI_SCAN_STALE_HOURS}h).</p>` +
+    `<p>Newest reason: <code>${escapeHtml(reason)}</code></p>` +
+    `<p>While any check fails the scan sends no stale-red digest and resolves nothing (OPE-1967), so new reds from <em>every</em> check are held back. Fix the failing check; the next complete run sends the digest.</p>` +
+    `<p><a href="https://meetmeatthefair.com/admin/analytics">Open admin analytics</a></p>`;
+
+  if (env.ALERT_EMAIL_TECHNICAL && env.EMAIL_JOBS) {
+    await sendEmailJob(env.EMAIL_JOBS, env.DB, {
+      to: env.ALERT_EMAIL_TECHNICAL,
+      subject,
+      text,
+      html,
+      source: "cpi-scan-watchdog",
+    });
+    result.degradedAlerted = true;
+  }
+  await logError(env.DB, {
+    level: "error",
+    source,
+    message: `CPI scan degraded: no complete run in ${ageH}h`,
+    sessionId,
+    context: { ageHours, lastCompleteAt: lastIso, reason, alerted: !!result.degradedAlerted },
+  });
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }

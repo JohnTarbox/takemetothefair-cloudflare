@@ -122,6 +122,7 @@ import { POST } from "../route";
 import { persistStaleRedSignals } from "@/lib/cpi/stale-red-persistence";
 import { enqueueEmail } from "@/lib/queues/producers";
 import { assessAllHeartbeat } from "@/lib/heartbeat";
+import { persistQueueSnapshots } from "@/lib/analytics-overview/queue-drain";
 import { assessAllUncitedConfirmedDates } from "@/lib/uncited-confirmed-dates";
 import { assessAllProjectedDateAttestation } from "@/lib/events/projected-date-attestation";
 import { assessAllDuplicateFlagDeadlines } from "@/lib/duplicates/flag-queue";
@@ -225,5 +226,24 @@ describe("OPE-1690 each of the five lost steps retries an overload", () => {
     expect(body.degraded).toEqual([]);
     expect(body.count).toBe(4);
     expect(h.inserts).toEqual(["weekly_inventory_state"]);
+  });
+});
+
+describe("OPE-1968 a failed queue-snapshot write is not a failed check", () => {
+  it("the queue reds were measured, so the run stays complete and the digest goes out", async () => {
+    vi.mocked(persistQueueSnapshots).mockRejectedValue(
+      new Error("no such table: queue_drain_snapshots")
+    );
+    try {
+      const body = await run();
+      expect(body.degraded).toEqual([]);
+      expect(persistOpts()).toEqual({ resolve: true });
+      expect(enqueueEmail).toHaveBeenCalledTimes(1);
+      expect(h.logs.some((l) => /snapshot write failed; reds unaffected/.test(l.message))).toBe(
+        true
+      );
+    } finally {
+      vi.mocked(persistQueueSnapshots).mockReset().mockResolvedValue(undefined);
+    }
   });
 });
