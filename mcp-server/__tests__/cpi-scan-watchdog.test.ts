@@ -319,9 +319,13 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     expect(out.stale).toBe(true);
     expect(sent).toHaveLength(1);
     expect(String(sent[0].subject)).toContain("appears DEAD");
-    // The completeness leg's reason query (the only one naming the
-    // steady-state write) never runs on a stale scan.
-    expect(queries.some((q) => q.includes("steady-state write failed"))).toBe(false);
+    // The completeness leg's reason query (`SELECT message FROM`, where the
+    // liveness reads select `message, timestamp`) never runs on a stale scan...
+    expect(queries.some((q) => q.startsWith("SELECT message FROM error_logs"))).toBe(false);
+    // ...while the liveness read did run (positive landmark).
+    expect(queries.some((q) => q.startsWith("SELECT message, timestamp FROM error_logs"))).toBe(
+      true
+    );
   });
 
   // OPE-1970 — a gatherQueueFlows throw every morning: no snapshot AND no
