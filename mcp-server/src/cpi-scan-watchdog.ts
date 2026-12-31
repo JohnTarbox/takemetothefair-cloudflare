@@ -384,19 +384,42 @@ async function alertSnapshotsOnly(
   });
 }
 
-/** Newest error_logs row the stale-red scan route wrote after `since`, if any. */
+/**
+ * The error_logs row that best explains why the stale-red scan route is
+ * failing, among those it wrote after `since`; null if it wrote none.
+ *
+ * OPE-1974 — prefers a row that says why the run did not complete, the same
+ * three the completeness leg quotes: `scan degraded (…)` (names every failed
+ * check), `steady-state write failed` (checks passed, the completing write
+ * failed) and `stale-red scan failed` (the route threw). Plain
+ * "newest row" could quote a side failure logged later in the same run, e.g.
+ * `stale-red signal persistence failed`, and same-second rows have no defined
+ * order. Falls back to the newest row of any kind, which still proves the
+ * route ran.
+ */
 async function readNewestScanRow(
   env: WatchdogEnv,
   since: Date
 ): Promise<{ message: string; at: Date } | null> {
-  const row = await env.DB.prepare(
+  const sinceS = Math.floor(since.getTime() / 1000);
+  const toRow = (r: { message: string; timestamp: number } | null) =>
+    r ? { message: r.message, at: new Date(Number(r.timestamp) * 1000) } : null;
+  const cause = await env.DB.prepare(
+    "SELECT message, timestamp FROM error_logs WHERE source = 'cpi:stale-red-scan' " +
+      "AND (message LIKE 'scan degraded (%' OR message LIKE 'steady-state write failed%' " +
+      "OR message LIKE 'stale-red scan failed%') " +
+      "AND timestamp > ? ORDER BY timestamp DESC LIMIT 1"
+  )
+    .bind(sinceS)
+    .first<{ message: string; timestamp: number }>();
+  if (cause) return toRow(cause);
+  const any = await env.DB.prepare(
     "SELECT message, timestamp FROM error_logs WHERE source = 'cpi:stale-red-scan' " +
       "AND timestamp > ? ORDER BY timestamp DESC LIMIT 1"
   )
-    .bind(Math.floor(since.getTime() / 1000))
+    .bind(sinceS)
     .first<{ message: string; timestamp: number }>();
-  if (!row) return null;
-  return { message: row.message, at: new Date(Number(row.timestamp) * 1000) };
+  return toRow(any);
 }
 
 /**
@@ -419,19 +442,19 @@ async function alertRunningButFailing(
   const rowIso = row.at.toISOString();
   const subject = `🔴 CPI scan running but FAILING — no snapshot or complete run for ${ageH}h`;
   const text =
-    `The daily (07:35 UTC) CPI stale-red scan is running (it logged at ${rowIso}) but has written ` +
+    `The CPI stale-red scan ran (it logged at ${rowIso}) but has written ` +
     `no queue_drain_snapshots row in ${ageH}h (last: ${lastIso}; threshold ${CPI_SCAN_STALE_HOURS}h) ` +
     `and has not completed since ${completeIso}.\n\n` +
     `Newest row it logged: ${row.message}\n\n` +
-    `The cron is firing; a check inside the scan fails every run. While it does, the scan sends no ` +
+    `It ran, by its daily 07:35 UTC cron or by hand (this alarm cannot tell which; a hand-run with a dead cron looks the same), and a check inside it fails. While it does, the scan sends no ` +
     `stale-red digest and resolves nothing (OPE-1967), so new reds from EVERY check are held back. ` +
     `Look at the error_logs rows with source cpi:stale-red-scan (a "queue-drain load failed" row ` +
     `means gatherQueueFlows is throwing).\n` +
     `Admin: https://meetmeatthefair.com/admin/analytics\n`;
   const html =
-    `<p><strong>🔴 CPI scan running but FAILING</strong>: it logged at ${rowIso}, but no <code>queue_drain_snapshots</code> row in <strong>${ageH}h</strong> (last: ${lastIso}, threshold ${CPI_SCAN_STALE_HOURS}h) and no complete run since ${completeIso}.</p>` +
+    `<p><strong>🔴 CPI scan running but FAILING</strong>: it ran (logged at ${rowIso}), but no <code>queue_drain_snapshots</code> row in <strong>${ageH}h</strong> (last: ${lastIso}, threshold ${CPI_SCAN_STALE_HOURS}h) and no complete run since ${completeIso}.</p>` +
     `<p>Newest row it logged: <code>${escapeHtml(row.message)}</code></p>` +
-    `<p>The cron is firing; a check inside the scan fails every run. While it does, the scan sends no stale-red digest and resolves nothing (OPE-1967), so new reds from <em>every</em> check are held back. Look at the <code>error_logs</code> rows with source <code>cpi:stale-red-scan</code>.<br>` +
+    `<p>It ran, by its daily 07:35 UTC cron or by hand (this alarm cannot tell which), and a check inside it fails. While it does, the scan sends no stale-red digest and resolves nothing (OPE-1967), so new reds from <em>every</em> check are held back. Look at the <code>error_logs</code> rows with source <code>cpi:stale-red-scan</code>.<br>` +
     `<a href="https://meetmeatthefair.com/admin/analytics">Open admin analytics</a></p>`;
 
   if (env.ALERT_EMAIL_TECHNICAL && env.EMAIL_JOBS) {
