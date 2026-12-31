@@ -112,11 +112,15 @@ vi.mock("@/lib/events/projected-date-attestation", () => ({
   assessAllProjectedDateAttestation: vi.fn(),
 }));
 vi.mock("@/lib/duplicates/flag-queue", () => ({ assessAllDuplicateFlagDeadlines: vi.fn() }));
-vi.mock("@/lib/cpi/stale-reds", async (orig) => ({
-  ...(await orig<typeof import("@/lib/cpi/stale-reds")>()),
-  selectStaleReds: vi.fn(() => []),
-  selectStaleFaultReds: vi.fn(() => []),
-}));
+vi.mock("@/lib/cpi/stale-reds", async (orig) => {
+  const real = await orig<typeof import("@/lib/cpi/stale-reds")>();
+  return {
+    ...real,
+    formatStaleRedDigest: vi.fn(real.formatStaleRedDigest),
+    selectStaleReds: vi.fn(() => []),
+    selectStaleFaultReds: vi.fn(() => []),
+  };
+});
 
 import { POST } from "../route";
 import { persistStaleRedSignals } from "@/lib/cpi/stale-red-persistence";
@@ -127,6 +131,7 @@ import { assessAllQueueFreeze } from "@/lib/queue-freeze";
 import { assessAllUncitedConfirmedDates } from "@/lib/uncited-confirmed-dates";
 import { assessAllProjectedDateAttestation } from "@/lib/events/projected-date-attestation";
 import { assessAllDuplicateFlagDeadlines } from "@/lib/duplicates/flag-queue";
+import { formatStaleRedDigest } from "@/lib/cpi/stale-reds";
 
 const FP_KEY = "cpi:stale-red:last-fingerprint";
 const overload = () => new Error("D1_ERROR: D1 DB is overloaded. Too many resources consumed");
@@ -269,5 +274,27 @@ describe("OPE-1969 freeze assessment throws after the flows were measured", () =
     const body = await run();
     expect(body.degraded).toEqual(["queue-drain"]);
     expect(persistQueueSnapshots).not.toHaveBeenCalled();
+  });
+});
+
+describe("OPE-1970 a digest formatting throw after a complete run", () => {
+  it("is logged as its own failure, never as 'stale-red scan failed'", async () => {
+    // cpi-scan-watchdog quotes the newest 'stale-red scan failed' row written
+    // after stale_red_current_at as an outage's reason. This run completed, so
+    // it must not leave one behind.
+    vi.mocked(formatStaleRedDigest).mockImplementationOnce(() => {
+      throw new Error("template bug");
+    });
+    const body = await run();
+    expect(body.degraded).toEqual([]);
+    expect(body.count).toBe(4);
+    expect(body.sent).toBe(false);
+    expect(h.inserts).toEqual(["weekly_inventory_state"]); // the run did complete
+    expect(enqueueEmail).not.toHaveBeenCalled();
+    expect(h.kv.get(FP_KEY)).toBeUndefined(); // not announced, so the next run retries
+    expect(h.logs.some((l) => /^stale-red scan failed/.test(l.message))).toBe(false);
+    expect(h.logs.find((l) => /digest formatting failed/.test(l.message))).toMatchObject({
+      level: "error",
+    });
   });
 });
