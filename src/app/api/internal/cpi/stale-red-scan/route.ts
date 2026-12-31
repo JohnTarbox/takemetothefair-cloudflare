@@ -142,6 +142,10 @@ async function gatherIntegrationActivity(
 export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ db }) => {
   try {
     const now = new Date();
+    // OPE-1967 — the checks below that fell into their catch this run. A check
+    // that failed contributes no reds, so its signals are ABSENT, not cleared:
+    // while this is non-empty the scan must not resolve, recount or announce.
+    const degraded: string[] = [];
     const kpiStates = await getLatestKpiStates(db);
     const actionQueue = await loadActionQueue(db, kpiStates);
     const reds = selectStaleReds(actionQueue, now);
@@ -178,6 +182,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
         now
       );
     } catch (err) {
+      degraded.push("fault-reds");
       await logError(db, {
         level: "warn",
         source: "cpi:stale-red-scan",
@@ -196,6 +201,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
       const integrations = await gatherIntegrationActivity(db);
       integrationReds = assessAllIntegrationSilence(integrations, now);
     } catch (err) {
+      degraded.push("integration-silence");
       await logError(db, {
         level: "warn",
         source: "cpi:stale-red-scan",
@@ -222,6 +228,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
       // prior day's row, not today's.
       await persistQueueSnapshots(db, flows, now);
     } catch (err) {
+      degraded.push("queue-drain");
       await logError(db, {
         level: "warn",
         source: "cpi:stale-red-scan",
@@ -238,6 +245,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     try {
       heartbeatReds = await assessAllHeartbeat(db, now);
     } catch (err) {
+      degraded.push("heartbeat");
       await logError(db, {
         level: "warn",
         source: "cpi:stale-red-scan",
@@ -257,6 +265,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     try {
       photoReds = await assessPhotoEffectiveness(db, now);
     } catch (err) {
+      degraded.push("photo-effectiveness");
       await logError(db, {
         level: "warn",
         source: "cpi:stale-red-scan",
@@ -276,6 +285,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     try {
       photoIntakeReds = await assessPhotoIntakeStorage(db, now);
     } catch (err) {
+      degraded.push("photo-intake");
       await logError(db, {
         level: "warn",
         source: "cpi:stale-red-scan",
@@ -298,6 +308,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
         SCAN_OVERLOAD_RETRY_MS
       );
     } catch (err) {
+      degraded.push("uncited-confirmed-dates");
       await logError(db, {
         level: "warn",
         source: "cpi:stale-red-scan",
@@ -325,6 +336,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
         SCAN_OVERLOAD_RETRY_MS
       );
     } catch (err) {
+      degraded.push("projected-date-attestation");
       await logError(db, {
         level: "warn",
         source: "cpi:stale-red-scan",
@@ -344,6 +356,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
         SCAN_OVERLOAD_RETRY_MS
       );
     } catch (err) {
+      degraded.push("duplicate-flag-deadlines");
       await logError(db, {
         level: "warn",
         source: "cpi:stale-red-scan",
@@ -389,9 +402,24 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     const lastFingerprint = kv ? await kv.get(STALE_RED_FINGERPRINT_KEY) : null;
     const changed = fingerprint !== (lastFingerprint ?? "");
 
+    // OPE-1967 — a degraded run sees only part of the red set. Absence there
+    // means "not measured", not "cleared", so this run must not resolve
+    // signals, overwrite the count, forget the fingerprint or send a digest:
+    // each of those would report a missing red as recovered (and the next full
+    // run would re-announce it as new). Seen reds are still upserted below.
+    const complete = degraded.length === 0;
+    if (!complete) {
+      await logError(db, {
+        level: "warn",
+        source: "cpi:stale-red-scan",
+        message: `scan degraded (${degraded.join(", ")}); held back resolve, count and digest`,
+        context: { degraded, seen: allReds.length },
+      });
+    }
+
     // When everything clears, forget the fingerprint — the next red to appear
     // is genuinely new and must page, not be suppressed as "same as last time".
-    if (allReds.length === 0 && kv && lastFingerprint) {
+    if (complete && allReds.length === 0 && kv && lastFingerprint) {
       await kv.delete(STALE_RED_FINGERPRINT_KEY);
     }
 
@@ -403,29 +431,33 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     // every snapshot column on this same row; writing outside our own set would
     // clobber its Δ baseline on the next scan. Best-effort — the scan's job is
     // the digest, and a bookkeeping failure must not fail it.
-    try {
-      await retryOnD1Overload(
-        () =>
-          db
-            .insert(weeklyInventoryState)
-            .values({
-              id: "default",
-              staleRedCurrent: allReds.length,
-              staleRedCurrentAt: new Date(),
-            })
-            .onConflictDoUpdate({
-              target: weeklyInventoryState.id,
-              set: { staleRedCurrent: allReds.length, staleRedCurrentAt: new Date() },
-            }),
-        SCAN_OVERLOAD_RETRY_MS
-      );
-    } catch (err) {
-      await logError(db, {
-        level: "warn",
-        source: "cpi:stale-red-scan",
-        message: "steady-state write failed; digest unaffected",
-        error: err,
-      });
+    // OPE-1967 — skipped on a degraded run: a partial count is an undercount,
+    // and the Monday inventory would print it as a real drop.
+    if (complete) {
+      try {
+        await retryOnD1Overload(
+          () =>
+            db
+              .insert(weeklyInventoryState)
+              .values({
+                id: "default",
+                staleRedCurrent: allReds.length,
+                staleRedCurrentAt: new Date(),
+              })
+              .onConflictDoUpdate({
+                target: weeklyInventoryState.id,
+                set: { staleRedCurrent: allReds.length, staleRedCurrentAt: new Date() },
+              }),
+          SCAN_OVERLOAD_RETRY_MS
+        );
+      } catch (err) {
+        await logError(db, {
+          level: "warn",
+          source: "cpi:stale-red-scan",
+          message: "steady-state write failed; digest unaffected",
+          error: err,
+        });
+      }
     }
 
     // OPE-497 — persist WHICH signals are red, not only how many.
@@ -445,7 +477,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
       // keyed on it, so a retry repeats the same writes rather than adding any.
       const seenAt = new Date();
       await retryOnD1Overload(
-        () => persistStaleRedSignals(db, allReds, seenAt),
+        () => persistStaleRedSignals(db, allReds, seenAt, { resolve: complete }),
         SCAN_OVERLOAD_RETRY_MS
       );
     } catch (err) {
@@ -462,7 +494,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     }
 
     let sent = false;
-    if (allReds.length > 0 && changed) {
+    if (complete && allReds.length > 0 && changed) {
       const to = getRuntimeEnv("ALERT_EMAIL_TECHNICAL");
       if (to) {
         const digest = formatStaleRedDigest(allReds, SITE_URL);
@@ -502,6 +534,7 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
       ok: true,
       count: allReds.length,
       sent,
+      degraded,
       // No PII — priority, title, and age only.
       signals: allReds.map((r) => ({
         title: r.title,

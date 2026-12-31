@@ -100,4 +100,17 @@ describe("persistStaleRedSignals", () => {
     await persistStaleRedSignals(db as never, [red(1)], new Date("2026-09-16T06:00:00Z"));
     expect(openKeys()).toEqual(["cpi:kpi:k1"]);
   });
+
+  it("OPE-1967: resolve:false upserts what it saw and resolves nothing it did not", async () => {
+    await persistStaleRedSignals(db as never, [red(1), red(2)], new Date("2026-12-30T07:35:00Z"));
+    // A degraded run: red(2)'s check failed, so it is absent, not cleared.
+    await persistStaleRedSignals(db as never, [red(1)], new Date("2026-12-31T07:35:00Z"), {
+      resolve: false,
+    });
+    expect(openKeys()).toEqual(["cpi:kpi:k1", "cpi:kpi:k2"]);
+    const seen = raw
+      .prepare("SELECT last_seen_at FROM stale_red_signals WHERE ref_key='cpi:kpi:k1'")
+      .get() as { last_seen_at: number };
+    expect(seen.last_seen_at).toBe(Math.floor(new Date("2026-12-31T07:35:00Z").getTime() / 1000));
+  });
 });
