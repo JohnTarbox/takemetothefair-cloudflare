@@ -36,6 +36,7 @@ import {
   normalizeString,
 } from "./similarity";
 import type { DuplicateEntityType } from "./types";
+import { isD1OverloadError } from "@/lib/d1-overload";
 
 /** The lowest threshold the page offers; pairs below it can never be shown. */
 const STORED_MIN_SIMILARITY = 0.6;
@@ -56,16 +57,8 @@ export const INSERT_YIELD_MS = 100;
 /** OPE-1690 — backoff before retrying one chunk that hit a D1 overload. */
 export const INSERT_OVERLOAD_RETRY_MS = [2000, 5000];
 
-/** True when an error (or any `cause` beneath it) is D1 refusing for load. */
-export function isD1OverloadError(error: unknown): boolean {
-  for (let e: unknown = error, depth = 0; e && depth < 5; depth++) {
-    const msg = e instanceof Error ? e.message : String(e);
-    if (/D1 DB is overloaded|too many resources consumed|queued for too long/i.test(msg))
-      return true;
-    e = e instanceof Error ? (e as Error & { cause?: unknown }).cause : undefined;
-  }
-  return false;
-}
+/** Re-exported: the detector now lives in `@/lib/d1-overload` (shared with the stale-red scan). */
+export { isD1OverloadError };
 
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 

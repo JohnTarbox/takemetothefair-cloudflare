@@ -605,12 +605,16 @@ describe("wiring — the consumer is only a consumer if something calls it", () 
 
   it("the daily stale-red scan computes the deadline red AND puts it in the digest", () => {
     const src = read("src/app/api/internal/cpi/stale-red-scan/route.ts");
-    expect(src).toMatch(/duplicateFlagReds = await assessAllDuplicateFlagDeadlines\(db, now\)/);
+    // OPE-1690: the call is wrapped in an overload retry; it is still awaited into duplicateFlagReds.
+    expect(src).toMatch(
+      /duplicateFlagReds = await retryOnD1Overload\(\s*\(\) => assessAllDuplicateFlagDeadlines\(db, now\),/
+    );
     expect(src).toMatch(/const allReds = \[[^\]]*\.\.\.duplicateFlagReds,/);
   });
 
   it("the drain tile registers the queue (which also writes the heartbeat's evidence row)", () => {
     const src = read("src/lib/analytics-overview/queue-drain.ts");
-    expect(src).toMatch(/\n\s+duplicateFlagsFlow\(db, now\),/);
+    // OPE-1690: specs are thunks run with bounded concurrency.
+    expect(src).toMatch(/\n\s+\(\) => duplicateFlagsFlow\(db, now\),/);
   });
 });
