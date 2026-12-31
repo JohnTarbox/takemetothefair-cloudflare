@@ -105,3 +105,91 @@ describe("runScheduledCpiScanWatchdog", () => {
     await expect(runScheduledCpiScanWatchdog(env, NOW)).resolves.toMatchObject({ stale: false });
   });
 });
+
+/**
+ * OPE-1968 — the second leg: the scan RUNS (fresh snapshots) but has not
+ * COMPLETED. Since OPE-1967 a degraded run holds back every digest, so a check
+ * that fails every morning would silence the whole scan with no alarm.
+ */
+describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
+  const REASON = "scan degraded (heartbeat); held back resolve, count and digest";
+
+  function sqlEnv(o: {
+    snapshotAt: number | null;
+    completeAt: number | null;
+    reason?: string | null;
+  }) {
+    const sent: Array<Record<string, unknown>> = [];
+    const queries: string[] = [];
+    const answer = (sql: string) => {
+      queries.push(sql);
+      if (sql.includes("queue_drain_snapshots")) return { last_at: o.snapshotAt };
+      if (sql.includes("weekly_inventory_state")) return { complete_at: o.completeAt };
+      if (sql.includes("error_logs")) return o.reason ? { message: o.reason } : null;
+      throw new Error(`unexpected query: ${sql}`);
+    };
+    const env = {
+      DB: {
+        prepare: (sql: string) => ({
+          first: async () => answer(sql),
+          bind: () => ({ first: async () => answer(sql) }),
+        }),
+      },
+      ALERT_EMAIL_TECHNICAL: "alert@x.com",
+      EMAIL_JOBS: {
+        send: async (m: Record<string, unknown>) => {
+          sent.push(m);
+        },
+      },
+    };
+    return { env: env as never, sent, queries };
+  }
+
+  it("stays quiet after ONE degraded morning (~24h since the last complete run)", async () => {
+    const { env, sent } = sqlEnv({ snapshotAt: hoursAgo(0.5), completeAt: hoursAgo(24.4) });
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.degraded).toBe(false);
+    expect(sent).toHaveLength(0);
+  });
+
+  it("alarms after two degraded mornings, naming what failed", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(0.5),
+      completeAt: hoursAgo(48.4),
+      reason: REASON,
+    });
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+
+    expect(out.stale).toBe(false); // the scan is alive...
+    expect(out.degraded).toBe(true); // ...but not completing
+    expect(out.degradedAlerted).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(String(sent[0].subject)).toContain("CPI scan DEGRADED");
+    expect(String(sent[0].text)).toContain(REASON);
+    expect(String(sent[0].text)).toContain("held back");
+  });
+
+  it("still alarms when no 'scan degraded' row explains it", async () => {
+    const { env, sent } = sqlEnv({ snapshotAt: hoursAgo(0.5), completeAt: hoursAgo(72) });
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.degradedAlerted).toBe(true);
+    expect(String(sent[0].text)).toContain("no 'scan degraded' row");
+  });
+
+  it("is idle when the count has never been written", async () => {
+    const { env, sent } = sqlEnv({ snapshotAt: hoursAgo(0.5), completeAt: null });
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.degraded).toBeUndefined();
+    expect(out.lastCompleteAt).toBeNull();
+    expect(sent).toHaveLength(0);
+  });
+
+  it("does not double-alarm a DEAD scan: only the dead alert goes out", async () => {
+    const { env, sent, queries } = sqlEnv({ snapshotAt: hoursAgo(50), completeAt: hoursAgo(50) });
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.stale).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(String(sent[0].subject)).toContain("appears DEAD");
+    expect(queries.some((q) => q.includes("weekly_inventory_state"))).toBe(false);
+  });
+});

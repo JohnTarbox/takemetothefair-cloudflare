@@ -217,16 +217,14 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     // resolutions and no tile showed it. Defensive: any failure degrades to the
     // prior reds, never breaking the scan.
     let queueReds: StaleRed[] = [];
+    let flows: Awaited<ReturnType<typeof gatherQueueFlows>> | null = null;
     try {
-      const flows = await gatherQueueFlows(db, now);
+      flows = await gatherQueueFlows(db, now);
       // OPE-497 scope 5 — the frozen/slow-drain gates were code constants, so an
       // operator inspecting the database could not see what the alert checked.
       // Absent rows fall back to the same constants, so a missing threshold
       // degrades to today's behaviour rather than to silence.
       queueReds = assessAllQueueFreeze(flows, now, await loadQueueFreezeThresholds(db));
-      // Persist AFTER assessing so the inbound queue's outflow delta reads the
-      // prior day's row, not today's.
-      await persistQueueSnapshots(db, flows, now);
     } catch (err) {
       degraded.push("queue-drain");
       await logError(db, {
@@ -235,6 +233,29 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
         message: "queue-drain load failed; degrading to KPI + fault + integration reds",
         error: err,
       });
+    }
+    // Persist AFTER assessing so the inbound queue's outflow delta reads the
+    // prior day's row, not today's.
+    //
+    // OPE-1968 — its own try, outside the degraded set: a failed snapshot write
+    // happens after the queue reds were measured, so the red set is complete and
+    // holding back the digest for it would be wrong. A snapshot write that keeps
+    // failing is still caught: it is the evidence cpi-scan-watchdog reads.
+    if (flows) {
+      const measured = flows;
+      try {
+        await retryOnD1Overload(
+          () => persistQueueSnapshots(db, measured, now),
+          SCAN_OVERLOAD_RETRY_MS
+        );
+      } catch (err) {
+        await logError(db, {
+          level: "warn",
+          source: "cpi:stale-red-scan",
+          message: "queue-drain snapshot write failed; reds unaffected",
+          error: err,
+        });
+      }
     }
 
     // OPE-246 — merge post-ship first-evidence heartbeat reds: a shipped write/
