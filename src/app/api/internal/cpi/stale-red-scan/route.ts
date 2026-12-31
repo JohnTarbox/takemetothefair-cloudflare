@@ -12,6 +12,7 @@ import { loadActionQueue } from "@/lib/analytics-overview/activity";
 import { enqueueEmail } from "@/lib/queues/producers";
 import { logError } from "@/lib/logger";
 import { persistStaleRedSignals } from "@/lib/cpi/stale-red-persistence";
+import { retryOnD1Overload } from "@/lib/d1-overload";
 import {
   faultSignatures,
   indexnowSubmissions,
@@ -42,6 +43,15 @@ import {
 /** OPE-308 — KV key holding the last-announced red set, so a persistent red
  *  stops re-mailing daily. See the change-detection block below. */
 const STALE_RED_FINGERPRINT_KEY = "cpi:stale-red:last-fingerprint";
+
+/**
+ * OPE-1690 — how long a step waits before retrying after D1 refuses it for
+ * load. On 12-30 and 12-31 the scan's last five steps (three checks, two writes)
+ * all failed inside one ~3 s overload at 07:35:34–38Z and their work was lost.
+ * D1's budget is a rolling 10-second window, so 3 s then 8 s lands the last try
+ * after the window that refused the first. Worst case adds ~55 s to a cron run.
+ */
+const SCAN_OVERLOAD_RETRY_MS = [3000, 8000] as const;
 
 /**
  * POST /api/internal/cpi/stale-red-scan  (OPE-75 — CPI Move 1)
@@ -283,7 +293,10 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     // condition, not one per event. Defensive, like every block above.
     let uncitedDateReds: StaleRed[] = [];
     try {
-      uncitedDateReds = await assessAllUncitedConfirmedDates(db, now);
+      uncitedDateReds = await retryOnD1Overload(
+        () => assessAllUncitedConfirmedDates(db, now),
+        SCAN_OVERLOAD_RETRY_MS
+      );
     } catch (err) {
       await logError(db, {
         level: "warn",
@@ -307,7 +320,10 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     // above: a failure here degrades to the prior reds rather than the scan.
     let projectedDateReds: StaleRed[] = [];
     try {
-      projectedDateReds = await assessAllProjectedDateAttestation(db, now);
+      projectedDateReds = await retryOnD1Overload(
+        () => assessAllProjectedDateAttestation(db, now),
+        SCAN_OVERLOAD_RETRY_MS
+      );
     } catch (err) {
       await logError(db, {
         level: "warn",
@@ -323,7 +339,10 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     // them flagged the day before its fair. Defensive, like every block above.
     let duplicateFlagReds: StaleRed[] = [];
     try {
-      duplicateFlagReds = await assessAllDuplicateFlagDeadlines(db, now);
+      duplicateFlagReds = await retryOnD1Overload(
+        () => assessAllDuplicateFlagDeadlines(db, now),
+        SCAN_OVERLOAD_RETRY_MS
+      );
     } catch (err) {
       await logError(db, {
         level: "warn",
@@ -385,17 +404,21 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     // clobber its Δ baseline on the next scan. Best-effort — the scan's job is
     // the digest, and a bookkeeping failure must not fail it.
     try {
-      await db
-        .insert(weeklyInventoryState)
-        .values({
-          id: "default",
-          staleRedCurrent: allReds.length,
-          staleRedCurrentAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: weeklyInventoryState.id,
-          set: { staleRedCurrent: allReds.length, staleRedCurrentAt: new Date() },
-        });
+      await retryOnD1Overload(
+        () =>
+          db
+            .insert(weeklyInventoryState)
+            .values({
+              id: "default",
+              staleRedCurrent: allReds.length,
+              staleRedCurrentAt: new Date(),
+            })
+            .onConflictDoUpdate({
+              target: weeklyInventoryState.id,
+              set: { staleRedCurrent: allReds.length, staleRedCurrentAt: new Date() },
+            }),
+        SCAN_OVERLOAD_RETRY_MS
+      );
     } catch (err) {
       await logError(db, {
         level: "warn",
@@ -418,7 +441,13 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     // so `resolved_at IS NULL` is the answer to "what is red right now".
     // Best-effort, like the count write: the scan's job is the digest.
     try {
-      await persistStaleRedSignals(db, allReds, new Date());
+      // Same `seenAt` on every attempt: the upserts and the resolve pass are
+      // keyed on it, so a retry repeats the same writes rather than adding any.
+      const seenAt = new Date();
+      await retryOnD1Overload(
+        () => persistStaleRedSignals(db, allReds, seenAt),
+        SCAN_OVERLOAD_RETRY_MS
+      );
     } catch (err) {
       await logError(db, {
         level: "warn",

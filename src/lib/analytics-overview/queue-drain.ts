@@ -48,6 +48,10 @@ import { NEEDS_HAND_FIX, SWEEPABLE_MISSING } from "@/lib/venues/geocode-sweep-pa
 import { DUPLICATE_FLAGS_HREF, loadDuplicateFlagFlow } from "@/lib/duplicates/flag-queue";
 import type { Db } from "./shared";
 import type { QueueDrainCard } from "./types";
+import { mapWithConcurrency } from "@/lib/concurrency";
+
+/** Max queue-flow specs in flight at once (OPE-1690). */
+export const QUEUE_FLOW_CONCURRENCY = 3;
 
 const DAY_MS = 86_400_000;
 /** Deep-link the frozen-queue RED + tile share. */
@@ -1136,33 +1140,36 @@ export async function gatherQueueFlows(db: Db, now: Date): Promise<QueueDrainRow
       openWhere: eq(decisionCol, "pending"),
     });
 
-  const specs: Array<Promise<QueueDrainRow>> = [
-    timestampQueueFlow(db, now, {
-      queueName: "event_discrepancies",
-      label: "Event discrepancies",
-      table: eventDiscrepancies,
-      createdCol: eventDiscrepancies.detectedAt,
-      decidedCol: eventDiscrepancies.resolvedAt,
-      openWhere: eq(eventDiscrepancies.resolutionStatus, "open"),
-    }),
-    enrichment(
-      "vendor_enrichment",
-      "Vendor enrichment review",
-      vendorEnrichmentCandidates,
-      vendorEnrichmentCandidates.createdAt,
-      vendorEnrichmentCandidates.reviewedAt,
-      vendorEnrichmentCandidates.decision
-    ),
-    inboundHeldSubmissionFlow(db, now),
-    promoterNeedsEnrichmentFlow(db),
-    enrichment(
-      "promoter_enrichment",
-      "Promoter enrichment review",
-      promoterEnrichmentCandidates,
-      promoterEnrichmentCandidates.createdAt,
-      promoterEnrichmentCandidates.reviewedAt,
-      promoterEnrichmentCandidates.decision
-    ),
+  const specs: Array<() => Promise<QueueDrainRow>> = [
+    () =>
+      timestampQueueFlow(db, now, {
+        queueName: "event_discrepancies",
+        label: "Event discrepancies",
+        table: eventDiscrepancies,
+        createdCol: eventDiscrepancies.detectedAt,
+        decidedCol: eventDiscrepancies.resolvedAt,
+        openWhere: eq(eventDiscrepancies.resolutionStatus, "open"),
+      }),
+    () =>
+      enrichment(
+        "vendor_enrichment",
+        "Vendor enrichment review",
+        vendorEnrichmentCandidates,
+        vendorEnrichmentCandidates.createdAt,
+        vendorEnrichmentCandidates.reviewedAt,
+        vendorEnrichmentCandidates.decision
+      ),
+    () => inboundHeldSubmissionFlow(db, now),
+    () => promoterNeedsEnrichmentFlow(db),
+    () =>
+      enrichment(
+        "promoter_enrichment",
+        "Promoter enrichment review",
+        promoterEnrichmentCandidates,
+        promoterEnrichmentCandidates.createdAt,
+        promoterEnrichmentCandidates.reviewedAt,
+        promoterEnrichmentCandidates.decision
+      ),
     // OPE-375 — the zero here is BY DESIGN, and the label has to say so.
     //
     // Its two neighbours are fed by scheduled selectors (select-candidates.ts,
@@ -1175,57 +1182,63 @@ export async function gatherQueueFlows(db: Db, now: Date): Promise<QueueDrainRow
     // healthy" when it actually meant "nothing has ever produced into this".
     // That ambiguity IS the defect — an absence reported as health. The label
     // now carries the distinction the number cannot.
-    enrichment(
-      "performer_enrichment",
-      "Performer enrichment review (manual only — no scheduled producer)",
-      performerEnrichmentCandidates,
-      performerEnrichmentCandidates.createdAt,
-      performerEnrichmentCandidates.reviewedAt,
-      performerEnrichmentCandidates.decision
-    ),
-    siteHealthFlow(db, now),
-    inboundExceptionFlow(db, now),
+    () =>
+      enrichment(
+        "performer_enrichment",
+        "Performer enrichment review (manual only — no scheduled producer)",
+        performerEnrichmentCandidates,
+        performerEnrichmentCandidates.createdAt,
+        performerEnrichmentCandidates.reviewedAt,
+        performerEnrichmentCandidates.decision
+      ),
+    () => siteHealthFlow(db, now),
+    () => inboundExceptionFlow(db, now),
     // OPE-387 — inbound emails paused on `waitForEvent("admin-decision")`.
     // Distinct from BOTH neighbours: inbound_exceptions counts classifier
     // UNCERTAINTY, support_obligations counts a promised human reply. This
     // counts a workflow literally hibernating for a decision — confidently
     // classified, handler ran, and invisible in every existing queue until now.
-    inboundAwaitingDecisionFlow(db, now),
+    () => inboundAwaitingDecisionFlow(db, now),
     // OPE-408 — coverage gap, not a work queue: rows nobody has to action, but
     // whose depth+age is the only visible signal that geocoding has drifted.
-    venuesMissingCoordsFlow(db, now),
+    () => venuesMissingCoordsFlow(db, now),
     // OPE-1741 — the unpinned venues only a person can fix; depth only, no RED.
-    venuesGeocodeParkedFlow(db, now),
+    () => venuesGeocodeParkedFlow(db, now),
     // OPE-413 — the only queue in this list with members of the public waiting
     // on the other end. Reached 138 days unwatched.
-    pendingSubmissionsFlow(db, now),
+    () => pendingSubmissionsFlow(db, now),
     // OPE-1117 — the detector's flags, which nothing read until this row.
-    duplicateFlagsFlow(db, now),
+    () => duplicateFlagsFlow(db, now),
     // OPE-177 — verification mail that provably did not arrive. Reads 0 until
     // the CF Email Sending subscription publishes its first event (the window
     // starts there), so it cannot cry wolf on historical NULLs.
-    undeliveredAuthEmailFlow(db, now),
+    () => undeliveredAuthEmailFlow(db, now),
     // OPE-177 — the other half, and the bigger one. Once delivery events made
     // "did not arrive" measurable, the first week's data said it is NOT the
     // dominant cause of a stuck signup: 14 delivered vs 1 bounced on
     // auth.register. Counting only undelivered mail would have reported 1 while
     // ~19 people sat unverified.
-    unconfirmedAuthEmailFlow(db, now, await loadVerificationGraceHours(db)),
+    async () => unconfirmedAuthEmailFlow(db, now, await loadVerificationGraceHours(db)),
     // OPE-365 (R1) — people owed a human response. Distinct from
     // inbound_exceptions, which counts classifier UNCERTAINTY: that queue has
     // held depth 33 with outflow_1d=0 while a real customer's blocker passed
     // through unrecorded because the classifier was confident about it.
-    timestampQueueFlow(db, now, {
-      queueName: "support_obligations",
-      label: "Support obligations (human owes a reply)",
-      table: supportObligations,
-      createdCol: supportObligations.openedAt,
-      decidedCol: supportObligations.closedAt,
-      openWhere: eq(supportObligations.status, "open"),
-    }),
+    () =>
+      timestampQueueFlow(db, now, {
+        queueName: "support_obligations",
+        label: "Support obligations (human owes a reply)",
+        table: supportObligations,
+        createdCol: supportObligations.openedAt,
+        decidedCol: supportObligations.closedAt,
+        openWhere: eq(supportObligations.status, "open"),
+      }),
   ];
 
-  return Promise.all(specs);
+  // OPE-1690: bounded, not Promise.all. There are 16 specs and several run
+  // 4–6 counts of their own at once: 98 queries per call, measured 76 in flight
+  // together when every spec started at once, 19 with this cap (OPE-1690 test).
+  // That burst landed on D1 on each stale-red scan and Overview render. Results stay in spec order. See src/lib/concurrency.ts.
+  return mapWithConcurrency(specs, QUEUE_FLOW_CONCURRENCY, (run) => run());
 }
 
 /** Tile loader — live per-queue flow + a `frozen` flag (via the same detector
