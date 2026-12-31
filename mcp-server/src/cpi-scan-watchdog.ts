@@ -45,6 +45,9 @@ import { sendEmailJob } from "./email-jobs.js";
  */
 export const CPI_SCAN_STALE_HOURS = 30;
 
+/** OPE-1970 — how recent a scan-route row must be to prove the scan ran today. */
+export const SCAN_RAN_TODAY_HOURS = 12;
+
 interface WatchdogEnv {
   DB: D1Database;
   EMAIL_JOBS?: { send: (msg: Record<string, unknown>) => Promise<unknown> };
@@ -140,8 +143,8 @@ export async function runScheduledCpiScanWatchdog(
     // OPE-1970 — neither snapshots nor a complete run, but that is not proof
     // the scan is dead: if `gatherQueueFlows` throws every morning, no snapshot
     // is written AND the run is degraded, so both clocks go stale while the
-    // cron fires on time. Any row the route logged inside the threshold
-    // window proves it ran recently (the internal-key gate logs nothing on a
+    // cron fires on time. Any row the route logged in the last
+    // SCAN_RAN_TODAY_HOURS proves it ran today (the internal-key gate logs nothing on a
     // refused call, so only a real run can write one). Quote it instead of
     // sending the operator to debug a cron that is fine. A failed read stays
     // "unknown" → DEAD.
@@ -149,7 +152,11 @@ export async function runScheduledCpiScanWatchdog(
     // than the window here, and the last real run can log a few seconds after
     // its own snapshot — if the cron then died, that row is newer than the
     // snapshot while proving nothing about the days since.
-    const windowStart = new Date(now.getTime() - CPI_SCAN_STALE_HOURS * 3_600_000);
+    // 12h, not the 30h staleness threshold: the scan runs at 07:35 and this at
+    // 08:00, so TODAY's run logs < 1h before we look. A 30h window would still
+    // hold yesterday's 07:35 row (~24.4h old) the morning after the cron died,
+    // and call a dead cron "firing" for a day (#2062 review).
+    const windowStart = new Date(now.getTime() - SCAN_RAN_TODAY_HOURS * 3_600_000);
     const ranRow = await readNewestScanRow(env, windowStart).catch(() => null);
     if (ranRow) {
       await alertRunningButFailing(
@@ -394,7 +401,7 @@ async function readNewestScanRow(
 
 /**
  * OPE-1970 — no snapshot and no complete run for > threshold, but the route
- * has logged inside the threshold window: the scan RUNS and fails every time.
+ * has logged within SCAN_RAN_TODAY_HOURS: the scan RUNS and fails every time.
  * Still 🔴 (nothing is being measured or announced), but pointing at the
  * failure the route logged, not at the cron.
  */

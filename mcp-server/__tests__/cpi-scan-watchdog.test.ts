@@ -359,6 +359,19 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     expect(String(sent[0].subject)).toContain("appears DEAD");
   });
 
+  it("yesterday's failing run does not make a cron that has since died look alive", async () => {
+    // Day N 07:35: the scan logs and fails. Then the cron stops. At 08:00 on
+    // day N+1 that row is ~24.4h old: inside the 30h staleness threshold, but
+    // not today's run.
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(48.4),
+      completeAt: hoursAgo(72.4),
+      logs: [{ message: QUEUE_DEGRADED, at: hoursAgo(24.4) }],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].subject)).toContain("appears DEAD");
+  });
+
   it("another source's recent row is not evidence the scan ran", async () => {
     const { env, sent } = sqlEnv({
       snapshotAt: hoursAgo(50),
