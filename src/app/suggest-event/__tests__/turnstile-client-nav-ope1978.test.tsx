@@ -29,7 +29,7 @@ afterEach(() => {
 
 describe("OPE-1978 — the check renders when the script is already loaded", () => {
   it("renders exactly one widget on mount", () => {
-    const render_ = vi.fn(() => "w1");
+    const render_ = vi.fn((_el: HTMLElement, _opts: { sitekey: string }) => "w1");
     (window as { turnstile?: unknown }).turnstile = {
       render: render_,
       reset: vi.fn(),
