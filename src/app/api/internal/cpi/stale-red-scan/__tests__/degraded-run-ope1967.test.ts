@@ -122,7 +122,8 @@ import { POST } from "../route";
 import { persistStaleRedSignals } from "@/lib/cpi/stale-red-persistence";
 import { enqueueEmail } from "@/lib/queues/producers";
 import { assessAllHeartbeat } from "@/lib/heartbeat";
-import { persistQueueSnapshots } from "@/lib/analytics-overview/queue-drain";
+import { gatherQueueFlows, persistQueueSnapshots } from "@/lib/analytics-overview/queue-drain";
+import { assessAllQueueFreeze } from "@/lib/queue-freeze";
 import { assessAllUncitedConfirmedDates } from "@/lib/uncited-confirmed-dates";
 import { assessAllProjectedDateAttestation } from "@/lib/events/projected-date-attestation";
 import { assessAllDuplicateFlagDeadlines } from "@/lib/duplicates/flag-queue";
@@ -245,5 +246,28 @@ describe("OPE-1968 a failed queue-snapshot write is not a failed check", () => {
     } finally {
       vi.mocked(persistQueueSnapshots).mockReset().mockResolvedValue(undefined);
     }
+  });
+});
+
+describe("OPE-1969 freeze assessment throws after the flows were measured", () => {
+  it("the run is degraded, and the measured snapshot is still written (kept on purpose)", async () => {
+    const flows = [{ name: "measured" }] as never;
+    vi.mocked(gatherQueueFlows).mockResolvedValueOnce(flows);
+    vi.mocked(assessAllQueueFreeze).mockImplementationOnce(() => {
+      throw new Error("bad threshold row");
+    });
+    vi.mocked(persistQueueSnapshots).mockClear();
+    const body = await run();
+    expect(body.degraded).toEqual(["queue-drain"]);
+    expect(persistQueueSnapshots).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(persistQueueSnapshots).mock.calls[0][1]).toBe(flows);
+  });
+
+  it("flows never measured: no snapshot is written", async () => {
+    vi.mocked(gatherQueueFlows).mockRejectedValueOnce(new Error("boom"));
+    vi.mocked(persistQueueSnapshots).mockClear();
+    const body = await run();
+    expect(body.degraded).toEqual(["queue-drain"]);
+    expect(persistQueueSnapshots).not.toHaveBeenCalled();
   });
 });

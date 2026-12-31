@@ -121,6 +121,22 @@ export async function runScheduledCpiScanWatchdog(
 
     const ageH = result.ageHours.toFixed(1);
     const lastIso = result.lastSnapshotAt?.toISOString() ?? "never";
+
+    // OPE-1969 — since OPE-1968 a failed snapshot write no longer stops the
+    // scan completing, so stale snapshots alone no longer prove the scan is
+    // dead. If the scan completed recently, only the snapshot write is failing:
+    // say that, instead of sending the operator to debug a cron that is fine.
+    // A failure reading it must not cost the DEAD alarm: treat it as unknown.
+    const completeAt = await readLastCompleteAt(env).catch(() => null);
+    result.lastCompleteAt = completeAt;
+    if (
+      completeAt != null &&
+      (now.getTime() - completeAt.getTime()) / 3_600_000 <= CPI_SCAN_STALE_HOURS
+    ) {
+      await alertSnapshotsOnly(env, result, ageH, lastIso, completeAt, SOURCE, sessionId);
+      return result;
+    }
+
     const subject = `🔴 CPI scan appears DEAD — no evidence for ${ageH}h`;
     const text =
       `The daily (07:35 UTC) CPI stale-red scan has not written a queue_drain_snapshots row in ${ageH}h ` +
@@ -198,34 +214,36 @@ async function checkScanCompleteness(
   source: string,
   sessionId: string
 ): Promise<void> {
-  const row = await env.DB.prepare(
-    "SELECT stale_red_current_at AS complete_at FROM weekly_inventory_state WHERE id = 'default'"
-  ).first<{ complete_at: number | null }>();
-  const completeAt = row?.complete_at ?? null;
-  // Never written: the count columns predate nothing we rely on, but an empty
-  // row means "not started", not "degraded" — same reasoning as the leg above.
-  if (completeAt == null) {
-    result.lastCompleteAt = null;
-    return;
-  }
-  result.lastCompleteAt = new Date(Number(completeAt) * 1000);
-  const ageHours = (now.getTime() - result.lastCompleteAt.getTime()) / 3_600_000;
+  const completeAt = await readLastCompleteAt(env);
+  result.lastCompleteAt = completeAt;
+  // Never written: an empty row means "not started", not "degraded" — same
+  // reasoning as the leg above.
+  if (completeAt == null) return;
+  const ageHours = (now.getTime() - completeAt.getTime()) / 3_600_000;
   result.degraded = ageHours > CPI_SCAN_STALE_HOURS;
   if (!result.degraded) return;
 
-  // Name what failed: the scan logs one row per degraded run (OPE-1967).
-  // Bounded to 3 days so the read stays on idx_error_logs_timestamp.
+  // Name what failed. OPE-1969: only rows written SINCE the last complete run
+  // (an older row describes a run that was followed by a good one), and every
+  // message that leaves a run incomplete, not only the degraded-checks one:
+  //   - `scan degraded (…)`        a check failed (OPE-1967)
+  //   - `steady-state write failed` checks passed, the completing write failed
+  //   - `stale-red scan failed`    the route threw before finishing
+  // The per-check "… load failed" rows are left out on purpose: the
+  // `scan degraded (…)` row from the same run names all of them at once.
   const why = await env.DB.prepare(
     "SELECT message FROM error_logs WHERE source = 'cpi:stale-red-scan' " +
-      "AND message LIKE 'scan degraded (%' AND timestamp >= ? ORDER BY timestamp DESC LIMIT 1"
+      "AND (message LIKE 'scan degraded (%' OR message LIKE 'steady-state write failed%' " +
+      "OR message LIKE 'stale-red scan failed%') " +
+      "AND timestamp > ? ORDER BY timestamp DESC LIMIT 1"
   )
-    .bind(Math.floor(now.getTime() / 1000) - 3 * 86_400)
+    .bind(Math.floor(completeAt.getTime() / 1000))
     .first<{ message: string }>();
   const reason =
-    why?.message ?? "no 'scan degraded' row in the last 3 days (a final write may have failed)";
+    why?.message ?? "no failure row logged since the last complete run (check error_logs)";
 
   const ageH = ageHours.toFixed(1);
-  const lastIso = result.lastCompleteAt.toISOString();
+  const lastIso = completeAt.toISOString();
   const subject = `🟠 CPI scan DEGRADED — no complete run for ${ageH}h, digests held back`;
   const text =
     `The daily (07:35 UTC) CPI stale-red scan is running but has not COMPLETED in ${ageH}h ` +
@@ -257,6 +275,69 @@ async function checkScanCompleteness(
     message: `CPI scan degraded: no complete run in ${ageH}h`,
     sessionId,
     context: { ageHours, lastCompleteAt: lastIso, reason, alerted: !!result.degradedAlerted },
+  });
+}
+
+/** `weekly_inventory_state.stale_red_current_at` — written only by a complete scan run. */
+async function readLastCompleteAt(env: WatchdogEnv): Promise<Date | null> {
+  const row = await env.DB.prepare(
+    "SELECT stale_red_current_at AS complete_at FROM weekly_inventory_state WHERE id = 'default'"
+  ).first<{ complete_at: number | null }>();
+  const at = row?.complete_at ?? null;
+  return at == null ? null : new Date(Number(at) * 1000);
+}
+
+/**
+ * OPE-1969 — snapshots are stale but the scan is completing: the reds, the
+ * digest and the count are all fine. What is lost is the queue-drain history
+ * (the outflow deltas and the admin trend read it), so this still alarms, at
+ * the lower 🟠 level and pointing at the write rather than at the cron.
+ */
+async function alertSnapshotsOnly(
+  env: WatchdogEnv,
+  result: WatchdogResult,
+  ageH: string,
+  lastIso: string,
+  completeAt: Date,
+  source: string,
+  sessionId: string
+): Promise<void> {
+  const completeIso = completeAt.toISOString();
+  const subject = `🟠 CPI queue snapshots not written for ${ageH}h — scan otherwise completing`;
+  const text =
+    `The daily (07:35 UTC) CPI stale-red scan is completing (last complete run: ${completeIso}), ` +
+    `but it has not written a queue_drain_snapshots row in ${ageH}h (last: ${lastIso}; threshold ${CPI_SCAN_STALE_HOURS}h).\n\n` +
+    `The reds, the digest and the count are unaffected. The queue-drain history is not: ` +
+    `outflow deltas and the admin trend read these rows.\n\n` +
+    `Look for "queue-drain snapshot write failed" rows (source cpi:stale-red-scan) in error_logs.\n` +
+    `Admin: https://meetmeatthefair.com/admin/analytics\n`;
+  const html =
+    `<p><strong>🟠 CPI queue snapshots not written</strong> for <strong>${ageH}h</strong> (last: ${lastIso}, threshold ${CPI_SCAN_STALE_HOURS}h), but the scan is completing (last complete run: ${completeIso}).</p>` +
+    `<p>The reds, the digest and the count are unaffected. The queue-drain history is not: outflow deltas and the admin trend read these rows.</p>` +
+    `<p>Look for <code>queue-drain snapshot write failed</code> rows (source <code>cpi:stale-red-scan</code>) in <code>error_logs</code>.<br>` +
+    `<a href="https://meetmeatthefair.com/admin/analytics">Open admin analytics</a></p>`;
+
+  if (env.ALERT_EMAIL_TECHNICAL && env.EMAIL_JOBS) {
+    await sendEmailJob(env.EMAIL_JOBS, env.DB, {
+      to: env.ALERT_EMAIL_TECHNICAL,
+      subject,
+      text,
+      html,
+      source: "cpi-scan-watchdog",
+    });
+    result.alerted = true;
+  }
+  await logError(env.DB, {
+    level: "error",
+    source,
+    message: `CPI queue snapshots stale (${ageH}h) while the scan completes`,
+    sessionId,
+    context: {
+      ageHours: result.ageHours,
+      lastSnapshotAt: lastIso,
+      lastCompleteAt: completeIso,
+      alerted: result.alerted,
+    },
   });
 }
 

@@ -241,6 +241,11 @@ export const POST = withInternalKey({ source: "cpi:stale-red-scan" }, async ({ d
     // happens after the queue reds were measured, so the red set is complete and
     // holding back the digest for it would be wrong. A snapshot write that keeps
     // failing is still caught: it is the evidence cpi-scan-watchdog reads.
+    //
+    // OPE-1969 — kept on purpose: if `gatherQueueFlows` succeeded but the
+    // freeze assessment above threw, the run counts as degraded (`queue-drain`)
+    // AND the snapshot is still written. The flows were measured, so the row is
+    // true; skipping it would only open a gap in the outflow history.
     if (flows) {
       const measured = flows;
       try {

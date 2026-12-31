@@ -114,25 +114,44 @@ describe("runScheduledCpiScanWatchdog", () => {
 describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
   const REASON = "scan degraded (heartbeat); held back resolve, count and digest";
 
+  /**
+   * `logs` are error_logs rows (source cpi:stale-red-scan). The fake applies
+   * the query's own filters — the bound `timestamp > ?` and the
+   * `message LIKE '<prefix>%'` literals it finds in the SQL — so a query that
+   * widens or narrows either filter changes what these tests see.
+   */
   function sqlEnv(o: {
     snapshotAt: number | null;
     completeAt: number | null;
     reason?: string | null;
+    logs?: Array<{ message: string; at: number }>;
+    completeReadThrows?: boolean;
   }) {
     const sent: Array<Record<string, unknown>> = [];
     const queries: string[] = [];
-    const answer = (sql: string) => {
+    const logs = o.logs ?? (o.reason ? [{ message: o.reason, at: hoursAgo(1) }] : []);
+    const answer = (sql: string, args: unknown[]) => {
       queries.push(sql);
       if (sql.includes("queue_drain_snapshots")) return { last_at: o.snapshotAt };
-      if (sql.includes("weekly_inventory_state")) return { complete_at: o.completeAt };
-      if (sql.includes("error_logs")) return o.reason ? { message: o.reason } : null;
+      if (sql.includes("weekly_inventory_state")) {
+        if (o.completeReadThrows) throw new Error("D1 unavailable");
+        return { complete_at: o.completeAt };
+      }
+      if (sql.includes("error_logs")) {
+        const prefixes = [...sql.matchAll(/LIKE '([^']*)%'/g)].map((m) => m[1]);
+        const since = Number(args[0]);
+        const hit = logs
+          .filter((l) => l.at > since && prefixes.some((p) => l.message.startsWith(p)))
+          .sort((a, b) => b.at - a.at)[0];
+        return hit ? { message: hit.message } : null;
+      }
       throw new Error(`unexpected query: ${sql}`);
     };
     const env = {
       DB: {
         prepare: (sql: string) => ({
-          first: async () => answer(sql),
-          bind: () => ({ first: async () => answer(sql) }),
+          first: async () => answer(sql, []),
+          bind: (...args: unknown[]) => ({ first: async () => answer(sql, args) }),
         }),
       },
       ALERT_EMAIL_TECHNICAL: "alert@x.com",
@@ -169,11 +188,49 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     expect(String(sent[0].text)).toContain("held back");
   });
 
-  it("still alarms when no 'scan degraded' row explains it", async () => {
+  it("still alarms when no failure row explains it", async () => {
     const { env, sent } = sqlEnv({ snapshotAt: hoursAgo(0.5), completeAt: hoursAgo(72) });
     const out = await runScheduledCpiScanWatchdog(env, NOW);
     expect(out.degradedAlerted).toBe(true);
-    expect(String(sent[0].text)).toContain("no 'scan degraded' row");
+    expect(String(sent[0].text)).toContain("no failure row logged since the last complete run");
+  });
+
+  // OPE-1969 — the reason must describe THIS outage, not an older one.
+  it("names today's failure even when it is not a 'scan degraded' row", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(0.5),
+      completeAt: hoursAgo(48.4),
+      logs: [
+        { message: REASON, at: hoursAgo(49) }, // before the last complete run
+        { message: "steady-state write failed; digest unaffected", at: hoursAgo(24.4) },
+        { message: "stale-red scan failed", at: hoursAgo(0.4) },
+        // newer, but not a reason the run is incomplete
+        { message: "queue-drain snapshot write failed; reds unaffected", at: hoursAgo(0.3) },
+      ],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].text)).toContain("Newest reason: stale-red scan failed");
+  });
+
+  it("does not quote a reason from before the last complete run", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(0.5),
+      completeAt: hoursAgo(48.4),
+      logs: [{ message: REASON, at: hoursAgo(60) }],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].text)).not.toContain(REASON);
+    expect(String(sent[0].text)).toContain("no failure row logged since the last complete run");
+  });
+
+  it("names the completing write when it is what failed", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(0.5),
+      completeAt: hoursAgo(48.4),
+      logs: [{ message: "steady-state write failed; digest unaffected", at: hoursAgo(0.4) }],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].text)).toContain("Newest reason: steady-state write failed");
   });
 
   it("is idle when the count has never been written", async () => {
@@ -190,6 +247,39 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     expect(out.stale).toBe(true);
     expect(sent).toHaveLength(1);
     expect(String(sent[0].subject)).toContain("appears DEAD");
-    expect(queries.some((q) => q.includes("weekly_inventory_state"))).toBe(false);
+    expect(queries.some((q) => q.includes("error_logs"))).toBe(false);
+  });
+
+  // OPE-1969 — since OPE-1968 a failed snapshot write no longer stops a run
+  // completing, so stale snapshots alone are not a dead scan.
+  it("stale snapshots but a recent complete run: says the WRITE is failing, not DEAD", async () => {
+    const { env, sent } = sqlEnv({ snapshotAt: hoursAgo(50), completeAt: hoursAgo(0.4) });
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.stale).toBe(true);
+    expect(out.alerted).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(String(sent[0].subject)).not.toContain("DEAD");
+    expect(String(sent[0].subject)).toContain("queue snapshots not written");
+    expect(String(sent[0].text)).toContain("queue-drain snapshot write failed");
+  });
+
+  it("a complete run exactly at the threshold still counts as completing", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(CPI_SCAN_STALE_HOURS),
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].subject)).toContain("queue snapshots not written");
+  });
+
+  it("if the completeness read fails, the DEAD alarm still goes out", async () => {
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(0.4),
+      completeReadThrows: true,
+    });
+    const out = await runScheduledCpiScanWatchdog(env, NOW);
+    expect(out.alerted).toBe(true);
+    expect(String(sent[0].subject)).toContain("appears DEAD");
   });
 });
