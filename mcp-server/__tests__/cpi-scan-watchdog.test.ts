@@ -368,6 +368,24 @@ describe("runScheduledCpiScanWatchdog — completeness leg (OPE-1968)", () => {
     expect(String(sent[0].text)).toContain(`Newest row it logged: ${QUEUE_DEGRADED}`);
   });
 
+  it("quotes today's failed completing write over an older hand-run's degraded row", async () => {
+    // #2063 review: a hand-run logged `scan degraded` earlier in the window;
+    // today's cron run passed its checks but both writes failed.
+    const { env, sent } = sqlEnv({
+      snapshotAt: hoursAgo(50),
+      completeAt: hoursAgo(50),
+      logs: [
+        { message: QUEUE_DEGRADED, at: hoursAgo(6) },
+        { message: "queue-drain snapshot write failed; reds unaffected", at: hoursAgo(0.42) },
+        { message: "steady-state write failed; digest unaffected", at: hoursAgo(0.41) },
+      ],
+    });
+    await runScheduledCpiScanWatchdog(env, NOW);
+    expect(String(sent[0].text)).toContain(
+      "Newest row it logged: steady-state write failed; digest unaffected"
+    );
+  });
+
   it("with no summary row, still quotes the newest row (it proves the scan ran)", async () => {
     const side = "queue-drain load failed; degrading to KPI + fault + integration reds";
     const { env, sent } = sqlEnv({

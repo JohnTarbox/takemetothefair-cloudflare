@@ -388,8 +388,10 @@ async function alertSnapshotsOnly(
  * The error_logs row that best explains why the stale-red scan route is
  * failing, among those it wrote after `since`; null if it wrote none.
  *
- * OPE-1974 — prefers a row that summarises the run (`scan degraded (…)` names
- * every failed check; `stale-red scan failed` is the route throwing). Plain
+ * OPE-1974 — prefers a row that says why the run did not complete, the same
+ * three the completeness leg quotes: `scan degraded (…)` (names every failed
+ * check), `steady-state write failed` (checks passed, the completing write
+ * failed) and `stale-red scan failed` (the route threw). Plain
  * "newest row" could quote a side failure logged later in the same run, e.g.
  * `stale-red signal persistence failed`, and same-second rows have no defined
  * order. Falls back to the newest row of any kind, which still proves the
@@ -404,7 +406,8 @@ async function readNewestScanRow(
     r ? { message: r.message, at: new Date(Number(r.timestamp) * 1000) } : null;
   const cause = await env.DB.prepare(
     "SELECT message, timestamp FROM error_logs WHERE source = 'cpi:stale-red-scan' " +
-      "AND (message LIKE 'scan degraded (%' OR message LIKE 'stale-red scan failed%') " +
+      "AND (message LIKE 'scan degraded (%' OR message LIKE 'steady-state write failed%' " +
+      "OR message LIKE 'stale-red scan failed%') " +
       "AND timestamp > ? ORDER BY timestamp DESC LIMIT 1"
   )
     .bind(sinceS)
