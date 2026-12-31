@@ -26,9 +26,13 @@ export const RATE_LIMITS = {
     authenticatedLimit: 20,
     windowMs: 60 * 60 * 1000,
   },
+  // OPE-1977 — 3/hour stopped an organizer listing a season of markets at the
+  // fourth date. 15 approved by John 2026-12-31. Every submit still needs a
+  // passed security check and a person's review. Signed-in callers get the same
+  // 15: a limit lower than the anonymous one would punish signing in.
   "suggest-event-submit": {
-    anonymousLimit: 3,
-    authenticatedLimit: 10,
+    anonymousLimit: 15,
+    authenticatedLimit: 15,
     windowMs: 60 * 60 * 1000, // 1 hour
   },
   "suggest-event-extract": {

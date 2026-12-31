@@ -165,12 +165,43 @@ describe("checkRateLimit", () => {
       const kv = makeKv();
       fakeEnv = { RATE_LIMIT_KV: kv };
 
-      const result = await checkRateLimit(makeRequest(), "suggest-event-submit");
+      // OPE-1977 — suggest-event-submit now has equal limits (15/15), so it
+      // can no longer tell the two apart; extract's differ (5/15).
+      const result = await checkRateLimit(makeRequest(), "suggest-event-extract");
 
       expect(result.isAuthenticated).toBe(true);
-      expect(result.limit).toBe(10); // authenticatedLimit for suggest-event-submit
+      expect(result.limit).toBe(15); // authenticatedLimit for suggest-event-extract
       const [putKey] = kv.put.mock.calls[0] as [string, string];
-      expect(putKey).toBe("rate:suggest-event-submit:user:user-42");
+      expect(putKey).toBe("rate:suggest-event-extract:user:user-42");
+    });
+  });
+
+  describe("OPE-1977 — an organizer can list a season in one sitting", () => {
+    const hits = (n: number) => {
+      const now = Date.now();
+      return JSON.stringify(Array.from({ length: n }, (_, i) => now - i * 1000));
+    };
+
+    it("a fourth anonymous submission within the hour is accepted", async () => {
+      const kv = makeKv({ "rate:suggest-event-submit:ip:9.9.9.9": hits(3) });
+      fakeEnv = { RATE_LIMIT_KV: kv };
+      const result = await checkRateLimit(
+        makeRequest({ "CF-Connecting-IP": "9.9.9.9" }),
+        "suggest-event-submit"
+      );
+      expect(result.allowed).toBe(true);
+      expect(result.limit).toBe(15);
+    });
+
+    it("the sixteenth within the hour is still refused", async () => {
+      const kv = makeKv({ "rate:suggest-event-submit:ip:9.9.9.8": hits(15) });
+      fakeEnv = { RATE_LIMIT_KV: kv };
+      const result = await checkRateLimit(
+        makeRequest({ "CF-Connecting-IP": "9.9.9.8" }),
+        "suggest-event-submit"
+      );
+      expect(result.allowed).toBe(false);
+      expect(kv.put).not.toHaveBeenCalled();
     });
   });
 

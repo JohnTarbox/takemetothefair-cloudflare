@@ -130,10 +130,12 @@ describe("OPE-391 Block D2 strips are backed by declared events (OPE-392)", () =
     // is neither attendance intent nor leaving-for-the-organizer. Its reader is
     // the OPE-1557 self-listing scorecard (OPE-1561), which queries D1 by name.
     // OPE-1845 — list_submit_outcome is the third: the same scorecard reads it.
+    // OPE-1977 — list_submit_held pairs with it on `attempt`, same reader.
     const NOT_IN_A_STRIP = new Set([
       "remove_from_favorites",
       "list_cta_click",
       "list_submit_outcome",
+      "list_submit_held",
     ]);
     const stripped = new Set<string>([...INTENT_EVENT_NAMES, ...CONNECTED_EVENT_NAMES]);
     const unhoused = TRACKED_EVENTS.map((e) => e.name).filter(

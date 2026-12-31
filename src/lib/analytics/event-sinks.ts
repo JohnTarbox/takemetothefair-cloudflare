@@ -155,6 +155,14 @@ export const TRACKED_EVENTS: readonly TrackedEventDef[] = [
     singleSinkReason:
       "Pairs with the beacon-only `list_submitted` row on `attempt`; in GA4 it would have nothing to pair with.",
   },
+  // ── OPE-1977 — a press held until the security check finished ────────────
+  {
+    name: "list_submit_held",
+    category: "funnel",
+    sinks: ["beacon"],
+    singleSinkReason:
+      "Pairs with `list_submit_outcome` on `attempt`, like it; in GA4 it would have nothing to pair with.",
+  },
 ];
 
 /** Names that must appear in the /api/analytics/track allowlist. */

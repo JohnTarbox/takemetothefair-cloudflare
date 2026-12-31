@@ -106,7 +106,7 @@ describe("OPE-1845 — refused in the browser", () => {
     expect(outcomes().map((o) => o.attempt)).toEqual([1, 2]);
   });
 
-  it("no Turnstile token: pending and failed are told apart, in the beacon and on screen", () => {
+  it("no Turnstile token: a held press and a failed check are told apart, in the beacon and on screen", () => {
     vi.stubEnv("NEXT_PUBLIC_TURNSTILE_SITE_KEY", "key");
     let opts: Record<string, () => void> = {};
     (window as { turnstile?: unknown }).turnstile = {
@@ -120,7 +120,10 @@ describe("OPE-1845 — refused in the browser", () => {
     const { container } = render(<ListEventForm />);
     fillAll(container);
     press();
-    expect(screen.getByText(/finish the security check above/)).toBeTruthy();
+    // OPE-1977 — a pending check now HOLDS the press (see
+    // turnstile-remount-ope1977.test.tsx); the held press ends when the check
+    // fails, and a later press on a failed check is refused outright.
+    expect(screen.getByText(/sent as soon as the security check above finishes/)).toBeTruthy();
     expect(opts["error-callback"]).toBeTypeOf("function");
     fireEvent.focus(field(container, "name"));
     // The widget reports failure from outside React's event system.
@@ -130,7 +133,7 @@ describe("OPE-1845 — refused in the browser", () => {
       .then(() => waitFor(() => press()))
       .then(() => {
         expect(outcomes()).toEqual([
-          { attempt: 1, outcome: "check_incomplete", check: "pending" },
+          { attempt: 1, outcome: "check_incomplete", check: "failed", held: true },
           { attempt: 2, outcome: "check_incomplete", check: "failed" },
         ]);
         expect(screen.getByText(/didn't load/)).toBeTruthy();

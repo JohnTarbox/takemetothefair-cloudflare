@@ -13,7 +13,7 @@
  * `possible_duplicate_of` for the reviewer, so the escape costs no safety.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import Script from "next/script";
 import { AlertTriangle, Check, Loader2 } from "lucide-react";
@@ -37,6 +37,7 @@ import {
   type ListYourEventInput,
 } from "@/lib/list-your-event/payload";
 import {
+  LIST_SUBMIT_HELD_EVENT,
   LIST_SUBMIT_OUTCOME_EVENT,
   invalidFields,
   invalidFieldsMessage,
@@ -98,6 +99,18 @@ type Phase = "form" | "duplicate" | "submitting" | "done";
 
 const PUBLIC_STATUSES = new Set<string>(PUBLIC_EVENT_STATUSES);
 
+/**
+ * OPE-1977 — how long a press waits for the security check before it gives up
+ * and asks the visitor to finish it. A managed check can need a click, so this
+ * is generous; nothing typed is lost when it runs out.
+ */
+export const HOLD_TIMEOUT_MS = 60_000;
+
+const CHECK_PENDING_MESSAGE =
+  "Not sent yet. Please finish the security check above, then press List my event again.";
+const CHECK_FAILED_MESSAGE =
+  "Not sent yet. The security check above didn't load. Refresh the page and try again, or try another browser.";
+
 export function ListEventForm({ defaultState = "" }: { defaultState?: string } = {}) {
   // OPE-1559 — a per-state landing page pre-selects its state.
   const [input, setInput] = useState<ListYourEventInput>({
@@ -122,15 +135,24 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
   const widgetId = useRef<string | null>(null);
   const widgetRef = useRef<HTMLDivElement>(null);
 
-  const initTurnstile = useCallback(() => {
-    if (!siteKey || !window.turnstile || !widgetRef.current) return;
-    if (widgetId.current) {
+  const removeTurnstile = useCallback(() => {
+    if (window.turnstile && widgetId.current) {
       try {
         window.turnstile.remove(widgetId.current);
       } catch {
         // already gone
       }
     }
+    widgetId.current = null;
+  }, []);
+
+  const initTurnstile = useCallback(() => {
+    if (!siteKey || !window.turnstile || !widgetRef.current) return;
+    removeTurnstile();
+    // OPE-1977 — a new widget means a new check. A token from an earlier
+    // widget is either spent or about to expire with nothing to renew it.
+    setTurnstileToken("");
+    setCheckFailed(false);
     // OPE-173 — no explicit `size`; the sitekey's dashboard mode decides.
     widgetId.current = window.turnstile.render(widgetRef.current, {
       sitekey: siteKey,
@@ -144,7 +166,7 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
         setCheckFailed(true);
       },
     });
-  }, [siteKey]);
+  }, [siteKey, removeTurnstile]);
 
   const resetTurnstile = useCallback(() => {
     if (window.turnstile && widgetId.current) {
@@ -157,11 +179,21 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
     setTurnstileToken("");
   }, []);
 
-  // If the script was already loaded by an earlier client navigation, onLoad
-  // will not fire again — render directly.
+  // OPE-1977 — the "done" and "duplicate" screens replace the form, so the
+  // widget's element leaves the page with it. Whenever the form comes back, it
+  // gets a NEW element, and nothing rendered a check into that one: the script's
+  // onLoad has already fired, and a mount-only effect had already run. The form
+  // then refused every press with "finish the security check" until a reload.
+  // So: render a widget each time the form is on screen (this also covers a
+  // script loaded by an earlier client navigation), and remove it when the form
+  // leaves. The token is kept on the way out — "Mine is a different event"
+  // still needs it — and cleared by the next render.
+  const formOnScreen = phase === "form" || phase === "submitting";
   useEffect(() => {
+    if (!formOnScreen) return;
     if (window.turnstile) initTurnstile();
-  }, [initTurnstile]);
+    return removeTurnstile;
+  }, [formOnScreen, initTurnstile, removeTurnstile]);
 
   // Funnel step 1, once per mount.
   useEffect(() => {
@@ -185,6 +217,10 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
     track(LIST_SUBMIT_OUTCOME_EVENT, { attempt: attempt.current, outcome, ...detail });
   const formRef = useRef<HTMLFormElement>(null);
 
+  // OPE-1977 — a press made while the check is still running is held and sent
+  // when the token arrives, instead of being refused and forgotten.
+  const [held, setHeld] = useState(false);
+
   const set = (field: ListYourEventField) => (value: string) => {
     markInteracted();
     setInput((prev) => ({ ...prev, [field]: value }));
@@ -203,7 +239,7 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
   // that sets it, before a state update would be visible.
   const dedupStagesSkipped = useRef<string[] | null>(null);
 
-  const submit = async () => {
+  const submit = async (detail: Record<string, unknown> = {}) => {
     setPhase("submitting");
     setFormError("");
     try {
@@ -219,13 +255,13 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
       const data = (await res.json()) as SubmitResponse;
       if (!data.success) {
         if (res.status === 429) {
-          reportOutcome("rate_limited");
+          reportOutcome("rate_limited", detail);
           const minutes = Math.ceil((data.retryAfter || 3600) / 60);
           setFormError(
             `Too many submissions from this connection. Please try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`
           );
         } else {
-          reportOutcome("refused", { status: res.status });
+          reportOutcome("refused", { status: res.status, ...detail });
           setFormError(data.error || "We couldn't save your event. Please try again.");
         }
         resetTurnstile();
@@ -233,7 +269,7 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
         return;
       }
       const alreadyListed = data.routed === "occurrence_exists";
-      reportOutcome(alreadyListed ? "already_listed" : "stored");
+      reportOutcome(alreadyListed ? "already_listed" : "stored", detail);
       setResult({
         name: data.event?.name ?? input.name.trim(),
         receiptSent: !!data.receiptSent,
@@ -241,45 +277,15 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
       });
       setPhase("done");
     } catch {
-      reportOutcome("unreachable");
+      reportOutcome("unreachable", detail);
       setFormError("We couldn't reach the server. Check your connection and try again.");
       resetTurnstile();
       setPhase("form");
     }
   };
 
-  const onSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    // Funnel step 3 on the ATTEMPT, before any validation or POST (OPE-364
-    // rework), and markInteracted first so submitted ≤ interacted by
-    // construction.
-    markInteracted();
-    attempt.current = trackAttempt();
-
-    const v = validateListYourEvent(input);
-    setErrors(v);
-    const bad = invalidFields(v);
-    if (bad.length > 0) {
-      reportOutcome("invalid_fields", { fields: bad });
-      setFormError(invalidFieldsMessage(v));
-      // Synchronous, inside the tap: iOS ignores focus() outside a user gesture.
-      const first = formRef.current?.elements.namedItem(bad[0]);
-      if (first instanceof HTMLElement) {
-        first.focus({ preventScroll: true });
-        first.scrollIntoView?.({ block: "center" });
-      }
-      return;
-    }
-    if (siteKey && !turnstileToken) {
-      reportOutcome("check_incomplete", { check: checkFailed ? "failed" : "pending" });
-      setFormError(
-        checkFailed
-          ? "Not sent yet. The security check above didn't load. Refresh the page and try again, or try another browser."
-          : "Not sent yet. Please finish the security check above, then press List my event again."
-      );
-      return;
-    }
-
+  /** Dedup check, then submit. Only called with a token in hand (or no sitekey). */
+  const send = async (detail: Record<string, unknown> = {}) => {
     setPhase("submitting");
     setFormError("");
     const payload = buildListYourEventPayload(input);
@@ -303,7 +309,7 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
       // OPE-454 — gate on identifiesSameEvent, not isDuplicate: a series URL
       // match means "same organizer page", not "same event".
       if (dup.success && dup.isDuplicate && dup.identifiesSameEvent && dup.existingEvent) {
-        reportOutcome("duplicate_shown");
+        reportOutcome("duplicate_shown", detail);
         setDuplicate(dup.existingEvent);
         setPhase("duplicate");
         return;
@@ -312,7 +318,75 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
       // A dedup outage must not cost the organizer their listing. The submit
       // route runs its own duplicate detection and flags the row for review.
     }
-    await submit();
+    await submit(detail);
+  };
+
+  /** Validates what is on screen now; on failure reports it and points at it. */
+  const fieldsValid = (detail: Record<string, unknown> = {}) => {
+    const v = validateListYourEvent(input);
+    setErrors(v);
+    const bad = invalidFields(v);
+    if (bad.length === 0) return true;
+    reportOutcome("invalid_fields", { fields: bad, ...detail });
+    setFormError(invalidFieldsMessage(v));
+    // Synchronous, inside the tap: iOS ignores focus() outside a user gesture.
+    const first = formRef.current?.elements.namedItem(bad[0]);
+    if (first instanceof HTMLElement) {
+      first.focus({ preventScroll: true });
+      first.scrollIntoView?.({ block: "center" });
+    }
+    return false;
+  };
+
+  // The held press ends exactly one way: sent when the token arrives, or
+  // released with the reason when the check fails or runs out of time. Its
+  // final outcome carries `held: true`, so held presses can be counted.
+  const releaseHeld = useEffectEvent((how: "token" | "failed" | "timeout") => {
+    setHeld(false);
+    if (how === "failed") {
+      reportOutcome("check_incomplete", { check: "failed", held: true });
+      setFormError(CHECK_FAILED_MESSAGE);
+      return;
+    }
+    if (how === "timeout") {
+      reportOutcome("check_incomplete", { check: "pending", held: true });
+      setFormError(CHECK_PENDING_MESSAGE);
+      return;
+    }
+    // Re-validate: the fields stay editable while the press waits.
+    if (!fieldsValid({ held: true })) return;
+    void send({ held: true });
+  });
+  useEffect(() => {
+    if (!held) return;
+    if (turnstileToken) return releaseHeld("token");
+    if (checkFailed) return releaseHeld("failed");
+    const t = setTimeout(() => releaseHeld("timeout"), HOLD_TIMEOUT_MS);
+    return () => clearTimeout(t);
+  }, [held, turnstileToken, checkFailed]);
+
+  const onSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    // Funnel step 3 on the ATTEMPT, before any validation or POST (OPE-364
+    // rework), and markInteracted first so submitted ≤ interacted by
+    // construction.
+    markInteracted();
+    attempt.current = trackAttempt();
+
+    if (!fieldsValid()) return;
+    if (siteKey && !turnstileToken) {
+      if (checkFailed) {
+        reportOutcome("check_incomplete", { check: "failed" });
+        setFormError(CHECK_FAILED_MESSAGE);
+        return;
+      }
+      // Still running: hold the press. The effect below sends it.
+      track(LIST_SUBMIT_HELD_EVENT, { attempt: attempt.current });
+      setFormError("");
+      setHeld(true);
+      return;
+    }
+    await send();
   };
 
   if (phase === "done" && result) {
@@ -554,11 +628,22 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
         </p>
       )}
 
-      <Button type="submit" className="w-full" disabled={busy}>
+      {held && (
+        <p role="status" className="rounded-lg bg-blue-50 px-3 py-2 text-sm text-blue-900">
+          Your event will be sent as soon as the security check above finishes.
+        </p>
+      )}
+
+      <Button type="submit" className="w-full" disabled={busy || held}>
         {busy ? (
           <>
             <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />
             Sending…
+          </>
+        ) : held ? (
+          <>
+            <Loader2 className="mr-2 h-4 w-4 animate-spin" aria-hidden />
+            Waiting for the security check…
           </>
         ) : (
           "List my event — free"
