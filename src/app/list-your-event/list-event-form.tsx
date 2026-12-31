@@ -238,6 +238,9 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
   // OPE-477 — a ref, not state: submit() runs in the same tick as the check
   // that sets it, before a state update would be visible.
   const dedupStagesSkipped = useRef<string[] | null>(null);
+  // OPE-1977 — "Mine is a different event" finishes the same press, so its
+  // outcome carries the same detail (`held: true`) as the duplicate_shown one.
+  const duplicateDetail = useRef<Record<string, unknown>>({});
 
   const submit = async (detail: Record<string, unknown> = {}) => {
     setPhase("submitting");
@@ -310,6 +313,7 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
       // match means "same organizer page", not "same event".
       if (dup.success && dup.isDuplicate && dup.identifiesSameEvent && dup.existingEvent) {
         reportOutcome("duplicate_shown", detail);
+        duplicateDetail.current = detail;
         setDuplicate(dup.existingEvent);
         setPhase("duplicate");
         return;
@@ -487,7 +491,11 @@ export function ListEventForm({ defaultState = "" }: { defaultState?: string } =
           >
             Send a correction
           </a>
-          <Button type="button" variant="outline" onClick={() => void submit()}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void submit(duplicateDetail.current)}
+          >
             Mine is a different event — list it
           </Button>
           <Button

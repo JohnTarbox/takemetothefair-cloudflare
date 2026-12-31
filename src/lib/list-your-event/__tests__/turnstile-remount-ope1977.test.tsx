@@ -264,6 +264,29 @@ describe("OPE-1977 — a press made before the check finishes", () => {
     ).toBe(false);
   });
 
+  it("a held press that meets the duplicate panel keeps `held` on its final outcome", async () => {
+    replies["check-duplicate"] = {
+      body: {
+        success: true,
+        isDuplicate: true,
+        identifiesSameEvent: true,
+        existingEvent: { id: "e", name: "Old", slug: "old", status: "APPROVED" },
+      },
+    };
+    const ts = installTurnstile();
+    const { container } = render(<ListEventForm />);
+    fill(container);
+    press();
+    ts.pass("token-late");
+    fireEvent.click(await screen.findByRole("button", { name: /different event/i }));
+    await waitFor(() =>
+      expect(outcomes()).toEqual([
+        { attempt: 1, outcome: "duplicate_shown", held: true },
+        { attempt: 1, outcome: "stored", held: true },
+      ])
+    );
+  });
+
   it("a press with the token already in hand is not held", async () => {
     const ts = installTurnstile();
     const { container } = render(<ListEventForm />);
