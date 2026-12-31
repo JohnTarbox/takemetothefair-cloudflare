@@ -278,6 +278,15 @@ export default function SuggestEventPage() {
     setTurnstileReady(true);
   }, [turnstileSiteKey]);
 
+  // OPE-1978 — arriving by in-app navigation after another page loaded the
+  // script: next/script does not call onLoad again for a loaded script, so
+  // render here. Same guard as register/page.tsx.
+  useEffect(() => {
+    if (window.turnstile && turnstileSiteKey && !turnstileWidgetId.current) {
+      initTurnstile();
+    }
+  }, [initTurnstile, turnstileSiteKey]);
+
   // Reset Turnstile after submission
   const resetTurnstile = useCallback(() => {
     if (window.turnstile && turnstileWidgetId.current) {
