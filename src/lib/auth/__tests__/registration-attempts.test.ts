@@ -29,7 +29,14 @@ const SCHEMA_SQL = `
 let raw: Database.Database;
 let db: ReturnType<typeof drizzle<typeof schema>>;
 
-const WINDOW = { since: new Date("2026-07-01T00:00:00Z"), until: new Date("2026-12-31T00:00:00Z") };
+// Relative to the real clock: recordRegistrationAttempt stamps rows with "now",
+// so a fixed `until` expires. It did, at 2026-12-31T00:00Z, turning CI red for
+// every PR (found on OPE-1690's PR #2058). The 2020 row below still falls outside.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WINDOW = {
+  since: new Date(Date.now() - 180 * DAY_MS),
+  until: new Date(Date.now() + DAY_MS),
+};
 const blocked = () => listBlockedRegistrations(db as never, WINDOW);
 
 function seedUser(email: string) {
