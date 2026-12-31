@@ -262,18 +262,27 @@ export default function SuggestEventPage() {
 
     // OPE-173 — render with the sitekey's own widget mode (no explicit `size`;
     // "invisible" is invalid here and throws on init).
-    turnstileWidgetId.current = window.turnstile.render(turnstileContainerRef.current, {
-      sitekey: turnstileSiteKey,
-      callback: (token: string) => {
-        setTurnstileToken(token);
-      },
-      "expired-callback": () => {
-        setTurnstileToken("");
-      },
-      "error-callback": () => {
-        setTurnstileToken("");
-      },
-    });
+    // OPE-1978 — caught, as in register/page.tsx (OPE-361 §4): the mount
+    // effect below runs this inside React, where a throw (OPE-173 is a real
+    // instance) would blank the page via the error boundary. Uncaught, the
+    // form stays usable but tokenless and the server refuses with a message.
+    try {
+      turnstileWidgetId.current = window.turnstile.render(turnstileContainerRef.current, {
+        sitekey: turnstileSiteKey,
+        callback: (token: string) => {
+          setTurnstileToken(token);
+        },
+        "expired-callback": () => {
+          setTurnstileToken("");
+        },
+        "error-callback": () => {
+          setTurnstileToken("");
+        },
+      });
+    } catch (err) {
+      console.error("Turnstile render failed; form stays usable", err);
+      turnstileWidgetId.current = null;
+    }
 
     setTurnstileReady(true);
   }, [turnstileSiteKey]);
