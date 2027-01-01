@@ -16,7 +16,10 @@ import { validateRequestBody, promoterEventCreateSchema } from "@/lib/validation
 import { logError } from "@/lib/logger";
 import { normalizeEventDate } from "@/lib/event-dates";
 import { recomputeEventCompleteness } from "@/lib/completeness";
-import { citePromoterVendorFields } from "@/lib/events/promoter-vendor-citations";
+import {
+  citePromoterDates,
+  citePromoterVendorFields,
+} from "@/lib/events/promoter-vendor-citations";
 
 export async function GET(request: NextRequest) {
   const db = getCloudflareDb();
@@ -244,6 +247,19 @@ export async function POST(request: NextRequest) {
     });
     // OPE-767 — recorded as a reason, so it can be discharged on its own.
     if (formerVenue.kind === "flag") await raiseEventReviewFlag(db, eventId, "former_venue");
+
+    // OPE-2024 — and of the dates it entered, which this route stores as
+    // dates_confirmed = true. Without the citation the row reads as an
+    // unsupported confirmed date.
+    await citePromoterDates(db, {
+      eventId,
+      promoterName: promoter.companyName,
+      userId: session.user.id,
+      route: "events",
+      startDate: normalizeEventDate(startDate),
+      endDate: normalizeEventDate(endDate),
+      now: new Date(),
+    });
 
     // OPE-1680 — the organizer is the source of any vendor fee / deadline
     // stored above; cite it (best-effort; see citePromoterVendorFields).

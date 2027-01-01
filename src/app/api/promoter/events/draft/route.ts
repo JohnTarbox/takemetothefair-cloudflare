@@ -23,6 +23,7 @@ import {
 } from "@takemetothefair/db-schema/field-history";
 import {
   changedVendorFields,
+  citePromoterDates,
   citePromoterVendorFields,
 } from "@/lib/events/promoter-vendor-citations";
 
@@ -247,6 +248,21 @@ export async function POST(request: NextRequest) {
         await raiseEventReviewFlag(db, existingId, "former_venue");
       }
 
+      // OPE-2024 — cite a date this save CHANGED, so the row's confirmed dates
+      // keep an organizer citation for the value actually stored. An autosave
+      // that repeats the same date writes nothing.
+      const moved = (next: Date | null | undefined, prev: Date | null) =>
+        next !== undefined && (next?.getTime() ?? null) !== (prev?.getTime() ?? null);
+      await citePromoterDates(db, {
+        eventId: existingId,
+        promoterName: promoter.companyName,
+        userId: session.user.id,
+        route: "draft",
+        startDate: moved(set.startDate, existing.startDate) ? (set.startDate ?? null) : null,
+        endDate: moved(set.endDate, existing.endDate) ? (set.endDate ?? null) : null,
+        now: new Date(),
+      });
+
       // OPE-1680 — cite each vendor fee / deadline this save CHANGED (sent and
       // different from what was stored). The write supersedes the field's prior
       // active citation, so a re-save never leaves two active rows.
@@ -384,6 +400,17 @@ export async function POST(request: NextRequest) {
     });
     // OPE-767 — recorded as a reason, so it can be discharged on its own.
     if (formerVenueNew.kind === "flag") await raiseEventReviewFlag(db, newId, "former_venue");
+
+    // OPE-2024 — the organizer's dates, stored with dates_confirmed = true.
+    await citePromoterDates(db, {
+      eventId: newId,
+      promoterName: promoter.companyName,
+      userId: session.user.id,
+      route: "draft",
+      startDate: normalizeEventDate(startDate),
+      endDate: normalizeEventDate(endDate),
+      now: new Date(),
+    });
 
     // OPE-1680 — the organizer is the source of any vendor fee / deadline
     // stored above; cite it.

@@ -204,6 +204,9 @@ const AGGREGATOR_HOSTS = new Set<string>([
   "visitrhodeisland.com",
   "visitnh.gov",
   "fairsandfestivals.net",
+  // OPE-2024 — a Connecticut craft-fair listing site: it lists other people's
+  // shows, so a date read there is not the organizer's statement.
+  "ctcraftfairconnection.com",
 ]);
 
 /** Strip a leading "www.", lowercase, drop port/path. Returns null if the

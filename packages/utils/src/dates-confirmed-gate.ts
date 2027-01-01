@@ -30,6 +30,8 @@ export interface DateCitationLike {
   state: string | null;
   sourceType: string | null;
   sourceUrl: string | null;
+  /** The cited value. Only the reschedule gate reads it (OPE-2024). */
+  value?: string | null;
 }
 
 /** A source offered in the same call (e.g. `update_event`'s `citation` arg). */
@@ -167,4 +169,41 @@ export function gateDatesConfirmed(args: {
 function activeStartNonSource(citations: readonly DateCitationLike[]): boolean {
   const active = citations.filter((c) => c.fieldName === "start_date" && c.state === "active");
   return active.length > 0 && active.every((c) => isNonSourceUrl(c.sourceUrl));
+}
+
+/**
+ * OPE-2024 — a lifecycle move to RESCHEDULED wrote `dates_confirmed = true`
+ * unconditionally, on both the admin route and the MCP tool. Neither takes a
+ * source, so a new date nobody had cited was published as confirmed.
+ *
+ * The event's existing start_date citations vouch for the date they cite, which
+ * after a reschedule is usually the OLD one. So a citation counts here only when
+ * its value is the new start date (`YYYY-MM-DD`, compared on the first 10
+ * characters, which covers both bare dates and full ISO strings). The usual
+ * route to TRUE is the OPE-1218 order: `update_event` with a `citation` for the
+ * new dates first, then the lifecycle move.
+ */
+export function gateRescheduledDatesConfirmed(args: {
+  newStartDate: Date | null;
+  citations: readonly DateCitationLike[];
+  organizerHosts?: readonly string[];
+}): DatesConfirmedGateResult {
+  const day = args.newStartDate ? args.newStartDate.toISOString().slice(0, 10) : null;
+  const forNewDate = day
+    ? args.citations.filter((c) => c.fieldName === "start_date" && c.value?.slice(0, 10) === day)
+    : [];
+  const r = gateDatesConfirmed({
+    requested: true,
+    citations: forNewDate,
+    organizerHosts: args.organizerHosts,
+  });
+  if (!r.downgraded) return r;
+  return {
+    ...r,
+    warning:
+      `Rescheduled to ${day ?? "an unknown date"}, but dates_confirmed was written as false: ` +
+      `no qualifying start_date citation carries the new date. ` +
+      "Cite the new dates with update_event `citation` (or create_event_citation) from the " +
+      "organizer's own page, then set dates_confirmed again.",
+  };
 }

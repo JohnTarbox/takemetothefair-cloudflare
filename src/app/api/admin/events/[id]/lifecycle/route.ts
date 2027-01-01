@@ -15,6 +15,7 @@ import { eventLifecycleUpdateSchema, validateRequestBody } from "@/lib/validatio
 import { pingIndexNow, indexNowUrlFor } from "@/lib/indexnow";
 import { logError } from "@/lib/logger";
 import { normalizeEventDate } from "@/lib/event-dates";
+import { rescheduledDatesConfirmed } from "@/lib/events/reschedule-dates-confirmed";
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -141,6 +142,8 @@ export async function PATCH(request: NextRequest, { params }: Params) {
       previousEndDate?: Date | null;
       datesConfirmed?: boolean;
     } = {};
+    // OPE-2024 — the gate's warning, returned to the caller when it wrote false.
+    let datesConfirmedWarning: string | undefined;
     if (to === "RESCHEDULED") {
       const swap = swapDatesForLifecycle(
         { startDate: current.startDate ?? null, endDate: current.endDate ?? null },
@@ -156,8 +159,12 @@ export async function PATCH(request: NextRequest, { params }: Params) {
         endDate: swap.endDate,
         previousStartDate: suppliedPrevStart ?? swap.previousStartDate,
         previousEndDate: suppliedPrevEnd ?? swap.previousEndDate,
-        datesConfirmed: true,
+        // OPE-2024 — TRUE only when a qualifying citation carries the new date.
+        datesConfirmed: false,
       };
+      const gate = await rescheduledDatesConfirmed(db, id, swap.startDate ?? null);
+      dateUpdate.datesConfirmed = gate.value;
+      datesConfirmedWarning = gate.warning;
     } else if (to === "POSTPONED") {
       // Postpone: save current dates as previous, clear current dates.
       // datesConfirmed → false signals "we don't know when this will be" to
@@ -210,7 +217,12 @@ export async function PATCH(request: NextRequest, { params }: Params) {
       );
     }
 
-    return NextResponse.json({ success: true, from, to });
+    return NextResponse.json({
+      success: true,
+      from,
+      to,
+      ...(datesConfirmedWarning ? { warnings: { dates_confirmed: datesConfirmedWarning } } : {}),
+    });
   } catch (error) {
     await logError(db, {
       message: "Failed to update event lifecycle",

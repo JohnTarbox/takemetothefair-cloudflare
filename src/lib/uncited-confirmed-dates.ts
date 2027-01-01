@@ -32,7 +32,7 @@
  * does not re-mail every time the number wobbles by one
  * (`staleRedFingerprint` keys on `refKey`).
  */
-import { and, eq, gte, isNull, notExists, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, notExists, sql } from "drizzle-orm";
 import { events, eventDataCitations, tunableThresholds } from "@/lib/db/schema";
 import type { StaleRed } from "@/lib/cpi/stale-reds";
 import type { Db } from "@/lib/analytics-overview/shared";
@@ -53,10 +53,13 @@ export const UNCITED_CONFIRMED_DATES_KEY = "uncited_confirmed_dates_min";
 export const DEFAULT_UNCITED_MIN = 0;
 
 /** The citation fields that count as backing a date claim. */
-const DATE_CITATION_FIELDS = ["start_date", "end_date"];
+export const DATE_CITATION_FIELDS = ["start_date", "end_date"] as const;
+
+/** OPE-2024 — both statuses render a public page. */
+export const UNCITED_SCOPE_STATUSES = ["APPROVED", "TENTATIVE"] as const;
 
 export interface UncitedConfirmedDates {
-  /** Upcoming APPROVED events asserting confirmed dates with no active citation. */
+  /** Not-yet-over APPROVED/TENTATIVE events asserting confirmed dates with no active date citation. */
   count: number;
   /**
    * When the OLDEST such event was created — how long an unsupported claim has
@@ -76,9 +79,13 @@ export async function loadUncitedConfirmedDates(db: Db, now: Date): Promise<Unci
     .from(events)
     .where(
       and(
-        eq(events.status, "APPROVED"),
+        // OPE-2024 — TENTATIVE pages are public too, and about a dozen were
+        // uncited. The window is "not yet over" (end, else start), the same
+        // population the daily uncited-confirmed sweep acts on, so the count
+        // and the sweep describe one set.
+        inArray(events.status, [...UNCITED_SCOPE_STATUSES]),
         isNull(events.mergedInto),
-        gte(events.startDate, now),
+        gt(sql`COALESCE(${events.endDate}, ${events.startDate})`, Math.floor(now.getTime() / 1000)),
         eq(events.datesConfirmed, true),
         notExists(
           db
