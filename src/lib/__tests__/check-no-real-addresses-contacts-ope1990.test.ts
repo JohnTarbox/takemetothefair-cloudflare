@@ -24,6 +24,31 @@ describe("OPE-1990 contact ratchet", () => {
     expect(scanContacts(FIX, ["207", "398", "7714"].join("."), none)).toHaveLength(1);
   });
 
+  it("recognises country-code, tel: and E.164 forms, and a quoted-printable space", () => {
+    const d = ["207", "398", "7714"];
+    for (const t of [
+      `+1-${d.join("-")}`,
+      `1-${d.join("-")}`,
+      `+1${d.join("")}`,
+      `tel:${d.join("")}`,
+      `href="tel:+1${d.join("")}"`,
+      `tel:+1${d[0]}-${d[1]}-${d[2]}`,
+      `Call=20${d.join("-")}`,
+    ]) {
+      expect(scanContacts(FIX, t, none), t).toHaveLength(1);
+    }
+  });
+
+  it("a +1 prefix is the same number for the baseline", () => {
+    const base = new Set([contactHash("phone", ["207", "398", "7714"].join("-"))]);
+    expect(scanContacts(FIX, `+1 ${["207", "398", "7714"].join("-")}`, base)).toEqual([]);
+    expect(scanContacts(FIX, `tel:+1${["207", "398", "7714"].join("")}`, base)).toEqual([]);
+  });
+
+  it("does not read a bare 10-digit run as a phone", () => {
+    expect(scanContacts(FIX, `id ${["207", "398", "7714"].join("")}`, none)).toEqual([]);
+  });
+
   it("passes the fake forms", () => {
     for (const t of [
       phone("207", "555", "0142"),

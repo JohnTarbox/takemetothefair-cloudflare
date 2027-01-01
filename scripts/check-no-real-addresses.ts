@@ -143,7 +143,12 @@ export function scanText(file: string, text: string): Finding[] {
 export const CONTACT_SCOPE =
   /(^|\/)(__tests__|e2e|fixtures?)\/|^src\/test\/|^scripts\/seed[^/]*$|\.(test|spec)\.[cm]?[jt]sx?$/;
 
-const PHONE = /(?<![\d-])\(?([2-9]\d{2})\)?[-. ]?(\d{3})[-. ](\d{4})(?![\d-])/g;
+// Separated forms, with an optional +1 / 1- country prefix: 207-398-7714,
+// (207) 398-7714, 207.398.7714, +1-207-398-7714.
+const PHONE = /(?<!\d)(?:\+?1[-. ]?)?\(?([2-9]\d{2})\)?[-. ]?(\d{3})[-. ](\d{4})(?![\d-])/g;
+// Unseparated runs, only where they are unambiguously a phone: tel: links and
+// E.164 (+12073987714). A bare 10-digit run is too often an id or timestamp.
+const PHONE_RUN = /(?:tel:|\+)1?[-. ]?([2-9]\d{2})(\d{3})(\d{4})(?!\d)/g;
 
 const STREET_SUFFIX =
   "Street|St|Road|Rd|Avenue|Ave|Lane|Ln|Drive|Dr|Court|Ct|Boulevard|Blvd|Highway|Hwy|Way|Place|Pl|Circle|Cir|Terrace|Ter|Parkway|Pkwy|Turnpike|Tpke";
@@ -167,7 +172,7 @@ export function isFakeAddress(addr: string): boolean {
 
 export function normalizeContact(kind: "phone" | "address", value: string): string {
   return kind === "phone"
-    ? value.replace(/\D/g, "")
+    ? value.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "")
     : value.toLowerCase().replace(/\.$/, "").replace(/\s+/g, " ").trim();
 }
 
@@ -196,7 +201,13 @@ export function scanContacts(
   const out: ContactFinding[] = [];
   const lines = text.split("\n");
   for (let i = 0; i < lines.length; i++) {
-    for (const m of lines[i].matchAll(PHONE)) {
+    // A quoted-printable space (=20) in a saved .eml would otherwise glue a
+    // digit onto the front of the number.
+    const line = lines[i].replace(/=20/g, " ");
+    const phones = new Map<number, RegExpMatchArray>();
+    for (const m of line.matchAll(PHONE)) phones.set(m.index!, m);
+    for (const m of line.matchAll(PHONE_RUN)) if (!phones.has(m.index!)) phones.set(m.index!, m);
+    for (const m of phones.values()) {
       if (isFakePhone(m[1], m[2], m[3])) continue;
       const hash = contactHash("phone", m[0]);
       if (!baseline.has(hash)) out.push({ file, line: i + 1, kind: "phone", hash });
