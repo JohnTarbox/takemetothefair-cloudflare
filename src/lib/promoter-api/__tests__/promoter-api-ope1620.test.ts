@@ -43,6 +43,7 @@ import {
   authenticate,
   signRequest,
   timingSafeEqual,
+  keyStillAuthorized,
   type ApiKeyRecord,
 } from "../auth";
 import { PROMOTER_API_OPENAPI } from "../openapi";
@@ -68,6 +69,9 @@ describe("authenticate (pure)", () => {
     promoterUserId: "u1",
     revokedAt: null,
     isTest: false,
+    createdByUserId: "u1",
+    promoterClaimed: true,
+    creatorRoles: ["PROMOTER"],
   };
   const now = 1_800_000_000;
   const deps = (over: Partial<Parameters<typeof authenticate>[3]> = {}) => {
@@ -161,6 +165,43 @@ describe("authenticate (pure)", () => {
       status: 401,
       code: "missing_auth_headers",
     });
+  });
+
+  it("OPE-1989: refuses (401) a key whose listing was unclaimed, changed owner, or whose creator lost PROMOTER — after the signature check", async () => {
+    const stale: Array<[string, Partial<ApiKeyRecord>]> = [
+      ["unclaimed", { promoterClaimed: false }],
+      ["new owner", { promoterUserId: "u2" }],
+      ["owner gone", { promoterUserId: null }],
+      ["role downgraded", { creatorRoles: ["USER"] }],
+      ["creator deleted", { creatorRoles: [] }],
+      ["no creator recorded", { createdByUserId: null }],
+    ];
+    for (const [why, over] of stale) {
+      const d = { ...deps(), lookupKey: async () => ({ ...key, ...over }) };
+      const r = await authenticate(
+        await headers({ req: `r-${why.replace(/\W/g, "-")}` }),
+        '{"a":1}',
+        now,
+        d
+      );
+      expect(r, why).toMatchObject({ ok: false, status: 401, code: "invalid_key" });
+      // A forged signature on the same stale key gets the generic answer, not the reason.
+      const forged = await authenticate(
+        await headers({ req: `f-${why.replace(/\W/g, "-")}`, sig: "sha256=00" }),
+        '{"a":1}',
+        now,
+        d
+      );
+      expect(forged, why).toMatchObject({ code: "bad_signature" });
+    }
+  });
+
+  it("OPE-1989: an operator-issued (ADMIN) key keeps working; a demoted operator's does not", () => {
+    const op = { ...key, createdByUserId: "u-op", creatorRoles: ["USER", "ADMIN"] };
+    expect(keyStillAuthorized(op)).toBe(true);
+    expect(keyStillAuthorized({ ...op, promoterClaimed: false })).toBe(true);
+    expect(keyStillAuthorized({ ...op, creatorRoles: ["PROMOTER"] })).toBe(false);
+    expect(keyStillAuthorized(key)).toBe(true);
   });
 
   it("a rate-limited request is 429 and does not consume its request id", async () => {
@@ -257,7 +298,7 @@ beforeEach(() => {
   );
   raw
     .prepare(
-      "INSERT INTO users (id, email, role) VALUES ('u-joyce','joyce@example.com','PROMOTER'), ('u-other','other@example.com','PROMOTER'), ('u-new','new@example.com','PROMOTER')"
+      "INSERT INTO users (id, email, role) VALUES ('u-joyce','joyce@example.com','PROMOTER'), ('u-other','other@example.com','PROMOTER'), ('u-new','new@example.com','PROMOTER'), ('u-operator','operator@example.com','ADMIN')"
     )
     .run();
   raw
@@ -736,13 +777,40 @@ describe("trusted, claimed promoters skip review (John, 2026-11-12)", () => {
     expect(audits()).toHaveLength(0);
   });
 
-  it("a promoter unclaimed after its key was issued → PENDING (trust is read per request)", async () => {
+  it("OPE-1989: a promoter unclaimed after its key was issued → the key is refused (401), nothing written", async () => {
     addVenue();
     const key = await mintKey();
     raw.prepare("UPDATE promoters SET claimed=0 WHERE id='p-joyce'").run();
-    const c = await create(key);
-    expect(c.status).toBe("PENDING");
+    const res = await call(key, "POST", "/api/v1/promoter/events", FALL);
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ error: { code: "invalid_key" } });
+    expect(n("SELECT count(*) n FROM events WHERE promoter_id='p-joyce'")).toBe(0);
     expect(audits()).toHaveLength(0);
+  });
+
+  it("OPE-1989 review: an OAuth owner (users.role USER) holding a PROMOTER user_roles row keeps a working key", async () => {
+    // A claim grants PROMOTER as a user_roles row and never touches users.role.
+    raw.prepare("UPDATE users SET role='USER' WHERE id='u-joyce'").run();
+    raw
+      .prepare(
+        "INSERT INTO user_roles (id, user_id, role, granted_at) VALUES ('ur-1','u-joyce','PROMOTER',?)"
+      )
+      .run(Math.floor(Date.now() / 1000));
+    const key = await mintKey();
+    expect((await call(key, "GET", "/api/v1/promoter/events")).status).toBe(200);
+    raw.prepare("DELETE FROM user_roles WHERE id='ur-1'").run();
+    expect((await call(key, "GET", "/api/v1/promoter/events")).status).toBe(401);
+  });
+
+  it("OPE-1989: a key stops working when the listing changes owner or the owner loses PROMOTER", async () => {
+    const key = await mintKey();
+    expect((await call(key, "GET", "/api/v1/promoter/events")).status).toBe(200);
+    raw.prepare("UPDATE promoters SET user_id='u-new' WHERE id='p-joyce'").run();
+    expect((await call(key, "GET", "/api/v1/promoter/events")).status).toBe(401);
+    raw.prepare("UPDATE promoters SET user_id='u-joyce' WHERE id='p-joyce'").run();
+    expect((await call(key, "GET", "/api/v1/promoter/events")).status).toBe(200);
+    raw.prepare("UPDATE users SET role='USER' WHERE id='u-joyce'").run();
+    expect((await call(key, "GET", "/api/v1/promoter/events")).status).toBe(401);
   });
 
   it("updates and cancels from a trusted key are still only staged", async () => {

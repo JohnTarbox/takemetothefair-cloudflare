@@ -5,6 +5,11 @@ export const dynamic = "force-dynamic";
  * Goes through here rather than a CDN URL so that withdrawal and expiry take
  * effect on the next request: the status and expiry are read each time, and
  * nothing is cached. The R2 key is never shown to the visitor.
+ *
+ * OPE-1989 — the parent event must be publicly visible too
+ * (`isPubliclyVisible`: editorial status AND lifecycle). A form on a
+ * rejected, pending, merged-away, cancelled or no-show event is a 404 here,
+ * the same as the event page itself.
  */
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
@@ -14,15 +19,32 @@ import {
   isEventDocumentMimeType,
 } from "@takemetothefair/utils";
 import { getCloudflareDb, getCloudflareEnv } from "@/lib/cloudflare";
-import { eventDocuments } from "@/lib/db/schema";
+import { eventDocuments, events } from "@/lib/db/schema";
+import { isPubliclyVisible } from "@/lib/event-lifecycle";
 
 const NOT_FOUND = () => NextResponse.json({ error: "Not found" }, { status: 404 });
 
 export async function GET(_request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const db = getCloudflareDb();
-  const [doc] = await db.select().from(eventDocuments).where(eq(eventDocuments.id, id)).limit(1);
-  if (!doc || !isEventDocumentLive(doc) || !isEventDocumentMimeType(doc.mimeType)) {
+  const [row] = await db
+    .select({
+      doc: eventDocuments,
+      eventStatus: events.status,
+      eventLifecycle: events.lifecycleStatus,
+    })
+    .from(eventDocuments)
+    .innerJoin(events, eq(events.id, eventDocuments.eventId))
+    .where(eq(eventDocuments.id, id))
+    .limit(1);
+  const doc = row?.doc;
+  if (
+    !row ||
+    !doc ||
+    !isEventDocumentLive(doc) ||
+    !isEventDocumentMimeType(doc.mimeType) ||
+    !isPubliclyVisible(row.eventStatus, row.eventLifecycle)
+  ) {
     return NOT_FOUND();
   }
   const bucket = getCloudflareEnv().VENDOR_ASSETS;

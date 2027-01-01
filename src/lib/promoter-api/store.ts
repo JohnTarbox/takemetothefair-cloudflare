@@ -4,7 +4,7 @@
  */
 import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import type { getCloudflareDb } from "@/lib/cloudflare";
-import { promoterApiKeys, promoterApiRequests, promoters } from "@/lib/db/schema";
+import { promoterApiKeys, promoterApiRequests, promoters, userRoles, users } from "@/lib/db/schema";
 import type { ApiKeyRecord } from "./auth";
 
 type Db = ReturnType<typeof getCloudflareDb>;
@@ -32,12 +32,37 @@ export async function lookupApiKey(db: Db, keyId: string): Promise<ApiKeyRecord 
       promoterUserId: promoters.userId,
       revokedAt: promoterApiKeys.revokedAt,
       isTest: promoterApiKeys.isTest,
+      // OPE-1989 — what keyStillAuthorized() re-checks on every request.
+      createdByUserId: promoterApiKeys.createdByUserId,
+      promoterClaimed: promoters.claimed,
+      creatorPrimaryRole: users.role,
     })
     .from(promoterApiKeys)
     .innerJoin(promoters, eq(promoters.id, promoterApiKeys.promoterId))
+    .leftJoin(users, eq(users.id, promoterApiKeys.createdByUserId))
     .where(eq(promoterApiKeys.keyId, keyId))
     .limit(1);
-  return row ? { ...row, isTest: !!row.isTest } : null;
+  if (!row) return null;
+  // Roles the way the session reads them (hasRole → user_roles): a claim grants
+  // PROMOTER by inserting a user_roles row and never touches users.role, so an
+  // OAuth signup (users.role = USER) that claims a listing is a PROMOTER only
+  // here. The union with users.role is the session's own rule
+  // (session-refresh.ts: roles ∪ role).
+  const granted = row.createdByUserId
+    ? (
+        await db
+          .select({ role: userRoles.role })
+          .from(userRoles)
+          .where(eq(userRoles.userId, row.createdByUserId))
+      ).map((r) => r.role)
+    : [];
+  const { creatorPrimaryRole, ...rest } = row;
+  return {
+    ...rest,
+    isTest: !!row.isTest,
+    promoterClaimed: !!row.promoterClaimed,
+    creatorRoles: creatorPrimaryRole ? [...new Set([creatorPrimaryRole, ...granted])] : [],
+  };
 }
 
 /**
