@@ -505,8 +505,8 @@ describe("approving a contact draft", () => {
     const [d] = drafts();
     expect(d.inboundEmailId).toBe("parent");
     await review({ id: d.id, action: "approve", body_text: "Thanks, Debra. Edited by John." });
-    // The reply, plus the operator's BCC copy (OPE-1605).
-    expect(sent).toHaveLength(2);
+    // The reply alone: the operator's copy was turned off (OPE-2020).
+    expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({
       inboundEmailId: "parent",
       inReplyTo: "<orig@mail>",

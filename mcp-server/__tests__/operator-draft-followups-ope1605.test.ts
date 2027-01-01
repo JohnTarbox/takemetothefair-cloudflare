@@ -1,6 +1,6 @@
 /**
  * OPE-1605 — the four gaps left by OPE-596: no exit from `approved`, approved
- * drafts invisible, no sent_message_id, and no BCC or footer.
+ * drafts invisible, no sent_message_id, and no footer.
  */
 import { describe, it, expect, beforeEach } from "vitest";
 import { eq } from "drizzle-orm";
@@ -189,28 +189,20 @@ describe("gap 3 — sent_message_id", () => {
   });
 });
 
-describe("gap 4 — BCC and footer", () => {
-  it("a composed message carries the footer in both parts, and John gets a copy", async () => {
+describe("gap 4 — footer (the BCC half was turned off in OPE-2020)", () => {
+  it("a composed message carries the footer in both parts, and John gets no copy", async () => {
     draft("d1");
     await call("review_operator_draft", { id: "d1", action: "approve" });
-    expect(sent).toHaveLength(2);
-    const [primary, copy] = sent;
+    expect(sent).toHaveLength(1);
+    const [primary] = sent;
     expect(primary).toMatchObject({ to: "karen@example.org", source: "operator:outbound" });
     expect(String(primary.text)).toContain("A message about your listing.");
     expect(String(primary.text)).toContain("Unsubscribe: https://meetmeatthefair.com/");
     expect(String(primary.text)).toContain("PO Box 1, Farmington ME");
     expect(String(primary.html)).toContain("Unsubscribe</a>");
-    expect(copy).toMatchObject({
-      to: "jtarboxme@gmail.com",
-      subject: "[BCC] Your listing",
-      source: "operator:outbound-bcc",
-    });
-    expect(String(copy.text)).toContain("karen@example.org");
-    expect(copy.operatorDraftId).toBeUndefined();
-    expect(copy.inboundEmailId).toBeUndefined();
   });
 
-  it("a reply to someone who wrote to us carries no footer, and John still gets a copy", async () => {
+  it("a reply to someone who wrote to us carries no footer, and John gets no copy", async () => {
     db.insert(inboundEmails)
       .values({
         id: "in1",
@@ -227,7 +219,7 @@ describe("gap 4 — BCC and footer", () => {
     await call("review_operator_draft", { id: "d1", action: "approve" });
     expect(sent[0].text).toBe("A message about your listing.");
     expect(sent[0].html).toBeUndefined();
-    expect(sent[1].to).toBe("jtarboxme@gmail.com");
+    expect(sent).toHaveLength(1);
   });
 
   it("with delivery off, approving sends nothing at all", async () => {

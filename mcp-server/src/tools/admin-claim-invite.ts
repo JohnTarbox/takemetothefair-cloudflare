@@ -18,7 +18,7 @@
  *
  * Reuses admin-send-vendor-email's send rails EXACTLY: applyCanSpamFooter (unsub
  * + mailing-address footer), isEmailSuppressed (opt-out gate), the FROM sender,
- * the EMAIL_JOBS primary+BCC enqueue pattern, and — for vendors only — a
+ * the EMAIL_JOBS enqueue pattern (no operator copy since OPE-2020), and — for vendors only — a
  * vendor_outreach_attempts row so the claim leaderboard reflects the touch.
  *
  * SECURITY / STOP-GATE: this tool CAN email real people. The raw token is
@@ -52,7 +52,6 @@ import type { AuthContext } from "../auth.js";
 import { sendEmailJob } from "../email-jobs.js";
 
 const PUBLIC_HOST = "https://meetmeatthefair.com";
-const BCC_TO = "jtarboxme@gmail.com";
 // 14-day invite window (spec §4). Longer than the 24h self-serve claim token
 // because a cold contact needs time to notice + act on an unsolicited invite.
 const INVITE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
@@ -680,7 +679,6 @@ export function registerCreateClaimInviteTool(
               entityType: entity_type,
               entityId: entity_id,
               to: targetEmail,
-              bcc: BCC_TO,
               personalNote: Boolean(personal_note?.trim()),
               subject: preview.subject.slice(0, 200),
               ...(replyTo
@@ -768,23 +766,8 @@ export function registerCreateClaimInviteTool(
       };
       await sendEmailJob(env.EMAIL_JOBS, env.DB, primary);
 
-      // BCC copy to the operator (CF Email send() has no bcc field — second msg).
-      const bccNote = `[BCC copy] Claim invite sent to ${entity.name} <${targetEmail}> via create_claim_invite (${entity_type}).\n\n----------\n\n`;
-      const bcc: EmailJobMessage = {
-        to: BCC_TO,
-        subject: `[BCC] ${rendered.subject}`.slice(0, 200),
-        text: bccNote + rendered.text,
-        html: `<p>${escapeHtml(bccNote.trim())}</p>${rendered.html}`,
-        from: FROM,
-        source: "email:claim-invite-bcc",
-        // OPE-1627 — the operator's copy threads too. No inboundEmailId: the
-        // BCC is not an answer to the person, so it must not be ledgered as one.
-        ...(replyTo ? { inReplyTo: replyTo.inReplyTo, references: replyTo.references } : {}),
-      };
-      await sendEmailJob(env.EMAIL_JOBS, env.DB, bcc);
-
       // OPE-1627 — answered, the way reply_to_inbound_email marks it: only now
-      // that both messages are queued. Its support obligation is closed by the
+      // that the message is queued. Its support obligation is closed by the
       // email-jobs consumer once the send is CONFIRMED (shouldCloseOnSend).
       if (replyTo) {
         await db
@@ -822,7 +805,6 @@ export function registerCreateClaimInviteTool(
         payloadJson: JSON.stringify({
           via: "create_claim_invite",
           to: targetEmail,
-          bcc: BCC_TO,
           expiresAt: expiresAt.toISOString(),
           outreachAttemptId,
           reissued,

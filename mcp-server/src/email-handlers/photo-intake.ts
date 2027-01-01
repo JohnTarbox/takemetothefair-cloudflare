@@ -1099,6 +1099,30 @@ export function describePhotoStorage(
   return { offered, stored, accountedFor, blockedReason };
 }
 
+/**
+ * OPE-2020 — did everything in this batch work? John turned off the receipts for
+ * his own photos but keeps failure alerts, and for a photo the receipt IS the
+ * alert: it is the only mail that says one was unreadable, landed nowhere or
+ * could not be saved. So anything short of a clean run still gets its reply.
+ * A booth held for review is a normal outcome; the operator-queue digest has it.
+ */
+export function isRoutinePhotoOutcome(
+  storage: PhotoStorageOutcome,
+  booths: BoothPipelineResult | null,
+  holdAutoWriteReason: string | null | undefined
+): boolean {
+  return (
+    booths !== null &&
+    !booths.disabledReason &&
+    !holdAutoWriteReason &&
+    storage.accountedFor > 0 &&
+    (booths.visionFailures ?? []).length === 0 &&
+    (booths.galleryFailed ?? 0) === 0 &&
+    (booths.galleryHeld ?? 0) === 0 &&
+    !(booths.autoWritten ?? []).some((a) => a.error)
+  );
+}
+
 const HOLD_ASK: Record<string, string> = {
   "no-exif-gps":
     "the photos have no GPS data (iPhones send HEIC or strip location when Location Services is off for the Camera, and most mail apps downsize attachments)",
@@ -1460,6 +1484,11 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
     }
 
     return {
+      // OPE-2020 — no receipt to the operator for his own photos when all went well.
+      ...(isOperatorAddress(row.fromAddress) &&
+      isRoutinePhotoOutcome(storage, booths, holdAutoWriteReason)
+        ? { suppressReply: true }
+        : {}),
       replyKind: "photo-intake-ack",
       replyParams: {
         subject: row.subject ?? "",
@@ -1671,7 +1700,7 @@ export async function recordClassifyStep(
 
 /** OPE-1705 slice 3 — the ack for a batch that was only business cards, with no fair. */
 function cardOnlyAck(
-  row: { subject: string | null },
+  row: { subject: string | null; fromAddress: string },
   photoCount: number,
   eventHint: string | null | undefined,
   ctx: Pick<HandlerCtx, "emailAuth" | "senderTrust">,
@@ -1679,6 +1708,10 @@ function cardOnlyAck(
 ): HandlerResult {
   const applied = cards.cards?.applied ?? [];
   return {
+    // OPE-2020 — as on the matched path: a clean run sends the operator nothing.
+    ...(isOperatorAddress(row.fromAddress) && (cards.visionFailures ?? []).length === 0
+      ? { suppressReply: true }
+      : {}),
     replyKind: "photo-intake-ack",
     replyParams: {
       subject: row.subject ?? "",

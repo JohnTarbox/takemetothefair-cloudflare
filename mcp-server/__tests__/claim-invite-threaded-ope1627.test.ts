@@ -102,23 +102,20 @@ describe("OPE-1627 — threaded claim invite", () => {
     expect(inboundRow()).toEqual({ status: "awaiting_human", replyKind: null });
   });
 
-  it("live send: headers on BOTH primary and BCC; inbound id on the primary only; inbound marked replied", async () => {
+  it("live send: threading headers and inbound id on the one email; inbound marked replied; no operator copy (OPE-2020)", async () => {
     seedInbound({ emailReferences: "<a@x.test> <b@x.test>" });
     const { body, isError } = await invoke({ ...base, in_reply_to_inbound_email_id: "in-1" });
     expect(isError).toBeFalsy();
     expect(body.created).toBe(true);
     expect(body.inboundMarkedReplied).toBe(true);
-    expect(sent).toHaveLength(2);
-    const [primary, bcc] = sent;
+    expect(sent).toHaveLength(1);
+    const [primary] = sent;
     const refs = `<a@x.test> <b@x.test> ${MSG_ID}`;
     expect(primary.inReplyTo).toBe(MSG_ID);
     expect(primary.references).toBe(refs);
     expect(primary.inboundEmailId).toBe("in-1");
     expect(primary.subject).toBe("Re: New Promotor Account");
     expect(primary.source).toBe(CLAIM_INVITE_SOURCE);
-    expect(bcc.inReplyTo).toBe(MSG_ID);
-    expect(bcc.references).toBe(refs);
-    expect(bcc.inboundEmailId).toBeUndefined();
     expect(inboundRow()).toEqual({ status: "replied", replyKind: "manual" });
     const [audit] = db.select().from(adminActions).all();
     expect(JSON.parse(audit.payloadJson as string).inReplyToInboundEmailId).toBe("in-1");
@@ -171,7 +168,7 @@ describe("OPE-1627 — threaded claim invite", () => {
   it("without the input, the messages are exactly today's shape (no threading keys)", async () => {
     seedInbound();
     await invoke(base);
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(1);
     for (const m of sent) {
       expect(Object.keys(m).sort()).toEqual(["from", "html", "source", "subject", "text", "to"]);
     }
@@ -196,9 +193,6 @@ describe("OPE-1627 — helpers", () => {
   it("a threaded claim invite closes its obligation on confirmed send; a cold one does not", () => {
     expect(shouldCloseOnSend({ source: CLAIM_INVITE_SOURCE, inboundEmailId: "in-1" })).toBe(true);
     expect(shouldCloseOnSend({ source: CLAIM_INVITE_SOURCE })).toBe(false);
-    expect(shouldCloseOnSend({ source: "email:claim-invite-bcc", inboundEmailId: "in-1" })).toBe(
-      false
-    );
     expect(closeNoteForSend("m-1", null, CLAIM_INVITE_SOURCE)).toContain("create_claim_invite");
   });
 });

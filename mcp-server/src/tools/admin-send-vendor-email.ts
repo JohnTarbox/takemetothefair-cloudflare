@@ -4,13 +4,12 @@
  * Compose + send a one-off transactional email from a @meetmeatthefair.com
  * address to a vendor (claim invites, missing-data outreach, replies). Sends
  * through the existing EMAIL_JOBS queue (same idempotent consumer as every
- * other transactional send), auto-BCCs jtarboxme@gmail.com, and records the
+ * other transactional send), and records the
  * touch in BOTH admin_actions and vendor_outreach_attempts so the
  * claim-leaderboard stops re-suggesting an already-contacted vendor.
  *
- * BCC mechanism: the Cloudflare Email Workers binding's send() has NO bcc
- * field, so the BCC is a SECOND EMAIL_JOBS message addressed to John (source
- * 'email:vendor-bcc'). Documented here so it isn't mistaken for a real header.
+ * No copy goes to the operator (John turned those off, OPE-2020). The full text
+ * of every send is kept in email_send_ledger.
  *
  * Sender note: `from` is hello@meetmeatthefair.com. The domain is a verified CF
  * Email sender; if hello@ specifically isn't yet enabled as a sender the send
@@ -58,7 +57,6 @@ export interface SendVendorEmailEnv {
 const PUBLIC_HOST = "https://meetmeatthefair.com";
 // Exported so the K32 send_test_email tool sends from the SAME verified sender.
 export const FROM = "Meet Me at the Fair <hello@meetmeatthefair.com>";
-export const BCC_TO = "jtarboxme@gmail.com";
 const SIGN_OFF = "— Meet Me at the Fair";
 
 // K36 — CAN-SPAM §5(a)(5) physical postal address. OPERATOR ACTION REQUIRED:
@@ -313,7 +311,7 @@ export function registerSendVendorEmailTool(
 
   server.tool(
     "send_vendor_email",
-    "Compose + send a one-off email from a @meetmeatthefair.com address to a vendor (claim invites, outreach for missing data, replies). Either render a template ('claim_invite') OR send FREE-FORM by passing subject + body (+ optional html). Sends via the transactional email pipeline, auto-BCCs the operator, appends a CAN-SPAM footer (unsubscribe + mailing address), honors the suppression list (returns suppressed:true and sends nothing if the vendor unsubscribed), and logs to admin_actions + vendor_outreach_attempts. Sends to the listing's contact_email by default; pass `email` to override (must belong to a user who owns or has claimed the vendor), which is how you reach a vendor whose contact_email is NULL without publishing their address. Admin only.",
+    "Compose + send a one-off email from a @meetmeatthefair.com address to a vendor (claim invites, outreach for missing data, replies). Either render a template ('claim_invite') OR send FREE-FORM by passing subject + body (+ optional html). Sends via the transactional email pipeline, appends a CAN-SPAM footer (unsubscribe + mailing address), honors the suppression list (returns suppressed:true and sends nothing if the vendor unsubscribed), and logs to admin_actions + vendor_outreach_attempts. Sends to the listing's contact_email by default; pass `email` to override (must belong to a user who owns or has claimed the vendor), which is how you reach a vendor whose contact_email is NULL without publishing their address. Admin only.",
     {
       vendor_id: z.string().min(1).describe("Vendor ID (UUID). Find via search_vendors."),
       template_id: z
@@ -528,18 +526,6 @@ export function registerSendVendorEmailTool(
       };
       await sendEmailJob(env.EMAIL_JOBS, env.DB, primary);
 
-      // BCC copy to the operator (CF Email send() has no bcc field — second msg).
-      const bccNote = `[BCC copy] The email below was sent to ${vendor.businessName} <${recipient}>${overrideEmail ? " [recipient OVERRIDE]" : ""} via send_vendor_email (${mode}).\n\n----------\n\n`;
-      const bcc: EmailJobMessage = {
-        to: BCC_TO,
-        subject: `[BCC] ${rendered.subject}`.slice(0, 200),
-        text: bccNote + rendered.text,
-        html: `<p>${escapeHtml(bccNote.trim())}</p>${rendered.html}`,
-        from: FROM,
-        source: "email:vendor-bcc",
-      };
-      await sendEmailJob(env.EMAIL_JOBS, env.DB, bcc);
-
       const now = new Date();
       const attemptId = crypto.randomUUID();
 
@@ -573,7 +559,6 @@ export function registerSendVendorEmailTool(
           // vendor it was about. An override that left no trace would make the
           // audit row quietly wrong.
           recipient_override: overrideEmail ?? null,
-          bcc: BCC_TO,
           attemptId,
           via: "mcp",
         }),
@@ -590,7 +575,6 @@ export function registerSendVendorEmailTool(
             template_id: params.template_id ?? null,
             sent_to: recipient,
             recipient_override: overrideEmail ?? null,
-            bcc: BCC_TO,
             outreach_attempt_id: attemptId,
           }),
         ],

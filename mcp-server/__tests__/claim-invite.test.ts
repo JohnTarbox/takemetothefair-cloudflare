@@ -103,8 +103,8 @@ describe("create_claim_invite (OPE-67)", () => {
     // NO entity_claims row at invite time (deferred to redemption).
     expect(await db.select().from(entityClaims)).toHaveLength(0);
 
-    // primary + BCC emails.
-    expect(sent).toHaveLength(2);
+    // OPE-2020 — the recipient only; no copy to the operator.
+    expect(sent).toHaveLength(1);
     const primary = sent[0] as { to: string; text: string; html: string };
     expect(primary.to).toBe("owner@acme.test");
     // Magic link with the invite param present in the email body.
@@ -147,7 +147,7 @@ describe("create_claim_invite (OPE-67)", () => {
       entity_id: "p-1",
     });
     expect(json.created).toBe(true);
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(1);
     const primary = sent[0] as { text: string };
     expect(primary.text).toContain("/register?role=PROMOTER&claim=fair-org&invite=");
     expect(await db.select().from(vendorOutreachAttempts)).toHaveLength(0);
@@ -201,9 +201,9 @@ describe("create_claim_invite (OPE-67)", () => {
     expect(second.json.created).toBe(false);
     expect(second.json.reason).toBe("active_invite_exists");
 
-    // Still only ONE token, and only the first send happened (2 messages total).
+    // Still only ONE token, and only the first send happened.
     expect(await db.select().from(claimTokens)).toHaveLength(1);
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(1);
   });
 
   it("re-mints once the prior invite has expired", async () => {
@@ -290,8 +290,8 @@ describe("create_claim_invite — clickable link + reissue (OPE-1340)", () => {
       resend: true,
     });
     expect(again.json).toMatchObject({ created: true, reissued: true });
-    expect(sent).toHaveLength(4); // primary + BCC, twice
-    const newToken = linkIn((sent[2] as { text: string }).text).split("invite=")[1];
+    expect(sent).toHaveLength(2); // one email per invite, no operator copy (OPE-2020)
+    const newToken = linkIn((sent[1] as { text: string }).text).split("invite=")[1];
     expect(newToken).not.toBe(oldToken);
 
     const rows = await db.select().from(claimTokens);
@@ -305,6 +305,6 @@ describe("create_claim_invite — clickable link + reissue (OPE-1340)", () => {
     await invoke("create_claim_invite", { entity_type: "VENDOR", entity_id: "v-1" });
     const second = await invoke("create_claim_invite", { entity_type: "VENDOR", entity_id: "v-1" });
     expect(second.json.reason).toBe("active_invite_exists");
-    expect(sent).toHaveLength(2);
+    expect(sent).toHaveLength(1);
   });
 });

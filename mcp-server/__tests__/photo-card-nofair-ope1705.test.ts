@@ -32,7 +32,11 @@ import {
   runBoothPipeline,
   type BoothPipelineEnv,
 } from "../src/photo/booth-pipeline.js";
-import { describePhotoStorage, handle } from "../src/email-handlers/photo-intake.js";
+import {
+  describePhotoStorage,
+  handle,
+  isRoutinePhotoOutcome,
+} from "../src/email-handlers/photo-intake.js";
 import { SNAP_ROUTING_SOURCE, type CaptureMeta } from "../src/photo/snap-intake.js";
 import type { Db } from "../src/db.js";
 
@@ -455,5 +459,61 @@ describe("photo-intake handler — the 'which fair?' hold does not apply to card
   it("a booth photo with no fair is still held (landmark: the hold path is live)", async () => {
     const res = await run(env(cardReply(), { kind: "booth" }), seedRow({}));
     expect(res.replyKind).toBe("photo-intake-unresolved");
+  });
+});
+
+// ─── OPE-2020 — no receipt to the operator when everything worked ───────────
+
+describe("OPE-2020 — receipts for the operator's own photos", () => {
+  const OPERATOR = { fromAddress: "jtarboxme@gmail.com" };
+  const AT_FAIR = { toAddress: "photos+cmp-fair@meetmeatthefair.com" };
+
+  it("withholds it on both paths: a card with no fair, and a photo matched to a fair", async () => {
+    const card = await run(env(cardReply()), seedRow({}, OPERATOR));
+    expect(card).toMatchObject({ replyKind: "photo-intake-ack", suppressReply: true });
+    db.delete(inboundEmails).run();
+    db.delete(adminActions).run();
+
+    const fair = await run(env(cardReply()), seedRow({}, { ...OPERATOR, ...AT_FAIR }));
+    expect(fair.resultingEventId).toBe("ev1");
+    // The row still says what happened; only the mail is withheld.
+    expect(fair).toMatchObject({ replyKind: "photo-intake-ack", suppressReply: true });
+  });
+
+  it("still answers anyone else", async () => {
+    const res = await run(env(cardReply()), seedRow({}));
+    expect(res.replyKind).toBe("photo-intake-ack");
+    expect(res.suppressReply).toBeUndefined();
+  });
+
+  it("still tells him when the photos landed nowhere", async () => {
+    const off = { ...env(cardReply()), PHOTO_VISION_ENABLED: "false" };
+    const res = await run(off, seedRow({}, { ...OPERATOR, ...AT_FAIR }));
+    expect(res.resultingEventId).toBe("ev1");
+    expect(res.replyParams?.photosStorageBlocked).toBeTruthy();
+    expect(res.suppressReply).toBeUndefined();
+  });
+
+  it("counts any one failure in the batch as worth telling him", async () => {
+    const clean = await runBoothPipeline(
+      env(cardReply()),
+      db as unknown as Db,
+      "ie1",
+      "ev1",
+      photos
+    );
+    const routine = (over: object, hold: string | null = null) => {
+      const r = { ...clean, ...over } as typeof clean;
+      return isRoutinePhotoOutcome(describePhotoStorage(1, r), r, hold);
+    };
+    expect(routine({})).toBe(true); // landmark: the base case is routine
+    expect(routine({ staged: 1 })).toBe(true); // held for review is normal
+    expect(routine({ visionFailures: ["unreadable"] })).toBe(false);
+    expect(routine({ galleryFailed: 1 })).toBe(false);
+    expect(routine({ galleryHeld: 1 })).toBe(false);
+    expect(routine({ autoWritten: [{ businessName: "A", error: "D1" }] })).toBe(false);
+    expect(routine({ disabledReason: "vision off" })).toBe(false);
+    expect(routine({}, "two fairs nearby")).toBe(false);
+    expect(isRoutinePhotoOutcome(describePhotoStorage(1, null), null, null)).toBe(false);
   });
 });
