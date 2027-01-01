@@ -55,6 +55,7 @@
  */
 
 import { heldSendReason } from "./inbound/replies-suppressed.js";
+import { OCR_DEFERRED_WINDOW_SEC } from "./email-handlers/ocr-deferred.js";
 import { and, eq, gt, isNull, lt, or, isNotNull, notLike, sql } from "drizzle-orm";
 import {
   CLASSIFYING_STATUS,
@@ -168,6 +169,25 @@ export async function runInboundEmailStaleSweep(db: Db, env: SweepEnv): Promise<
   const retryStaleUpper = new Date(
     (nowSec - PROCESSING_STALE_THRESHOLD_SEC - CLASSIFY_RETRY_WINDOW_SEC) * 1000
   );
+  // OPE-1954 — an email with attachments may sit in a live workflow through
+  // the deferred OCR retry (a 10-minute durable sleep plus a second read), so
+  // a healthy run can pass 15 minutes. Re-running it would send a second
+  // reply. Rows with attachments get the deferral window on top.
+  const processingAttachStaleUpper = new Date(
+    (nowSec - PROCESSING_STALE_THRESHOLD_SEC - OCR_DEFERRED_WINDOW_SEC) * 1000
+  );
+  const retryAttachStaleUpper = new Date(
+    (nowSec -
+      PROCESSING_STALE_THRESHOLD_SEC -
+      CLASSIFY_RETRY_WINDOW_SEC -
+      OCR_DEFERRED_WINDOW_SEC) *
+      1000
+  );
+  const noAttachments = or(
+    isNull(inboundEmails.attachmentCount),
+    eq(inboundEmails.attachmentCount, 0)
+  );
+  const hasAttachments = gt(inboundEmails.attachmentCount, 0);
 
   // Select stale rows from BOTH recovery patterns in one query:
   //   (A) status='received' AND workflow_instance_id IS NULL — entrypoint
@@ -220,9 +240,13 @@ export async function runInboundEmailStaleSweep(db: Db, env: SweepEnv): Promise<
                     isNull(inboundEmails.replyKind),
                     notLike(inboundEmails.replyKind, `${CLASSIFY_RETRY_REPLY_KIND_PREFIX}%`)
                   ),
-                  lt(inboundEmails.receivedAt, processingStaleUpper)
+                  or(
+                    and(noAttachments, lt(inboundEmails.receivedAt, processingStaleUpper)),
+                    and(hasAttachments, lt(inboundEmails.receivedAt, processingAttachStaleUpper))
+                  )
                 ),
-                lt(inboundEmails.receivedAt, retryStaleUpper)
+                and(noAttachments, lt(inboundEmails.receivedAt, retryStaleUpper)),
+                and(hasAttachments, lt(inboundEmails.receivedAt, retryAttachStaleUpper))
               )
             ),
             // OPE-1615 — a row whose workflow died mid-retry. Recovered like a

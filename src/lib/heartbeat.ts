@@ -2846,6 +2846,43 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
     },
   },
   {
+    // OPE-1954 — the deferred OCR retry RUNS when it is owed. The workflow
+    // writes `ocr-attachments/deferred-check` on every OCR'd email, status `ok`
+    // when an attachment failed on a transient Workers AI error (capacity,
+    // timeout). Each such check owes an `ocr-attachments/deferred-retry` row
+    // after a 10-minute durable sleep. A retry path that never wakes (a sleep
+    // that is lost, a step that throws before recording) would otherwise look
+    // exactly like "no capacity blips lately".
+    //
+    // DEMAND-CONDITIONAL (OPE-325): demand = newest `ok` check, evidence =
+    // newest retry row (any status). 2h outlasts the 10-minute sleep plus a
+    // 200s retry step many times over. Seeded live (drizzle/0469).
+    name: "ocr-deferred-retry",
+    ownerOpe: "OPE-1954",
+    label: "Attachment OCR deferred retry after a transient Workers AI failure",
+    priority: "P1",
+    expectedWindowHours: 2,
+    lastEvidenceAt: async (db) =>
+      demandConditionalEvidence(
+        await maxTs(
+          db,
+          workflowRunSteps,
+          workflowRunSteps.recordedAt,
+          and(
+            eq(workflowRunSteps.stepName, "ocr-attachments/deferred-check"),
+            eq(workflowRunSteps.status, "ok")
+          )
+        ),
+        await maxTs(
+          db,
+          workflowRunSteps,
+          workflowRunSteps.recordedAt,
+          eq(workflowRunSteps.stepName, "ocr-attachments/deferred-retry")
+        ),
+        new Date()
+      ),
+  },
+  {
     // OPE-540 — the inbound pipeline's citation writer RAN.
     //
     // Watches the STEP RECORD, not the citation rows: the `citations` row is
