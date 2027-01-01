@@ -1316,6 +1316,14 @@ const SCHEMA_SQL = `
   -- row through that prod refuses, so a migration's idempotency could not be
   -- rehearsed here (found by OPE-1233's 0344 rehearsal).
   CREATE UNIQUE INDEX idx_series_slug_history_old_slug_unique ON series_slug_history(old_slug);
+  -- OPE-1943 (drizzle/0470) — an edition's former URL after a series move.
+  CREATE TABLE series_edition_redirects (
+    series_id TEXT NOT NULL REFERENCES event_series(id) ON DELETE CASCADE,
+    segment TEXT NOT NULL,
+    event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (series_id, segment)
+  );
 
   CREATE TABLE entity_data_citations (
     id TEXT PRIMARY KEY,

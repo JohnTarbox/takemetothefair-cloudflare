@@ -34,6 +34,7 @@ import {
   eventSeries,
   events,
   pendingSearchPings,
+  seriesEditionRedirects,
   seriesSlugHistory,
   seriesVenuePeriods,
 } from "../schema.js";
@@ -48,6 +49,7 @@ import { jsonContent } from "../helpers.js";
  */
 export const SERIES_CHILD_TABLES = [
   "events",
+  "series_edition_redirects",
   "series_slug_history",
   "series_venue_periods",
 ] as const;
@@ -194,6 +196,27 @@ export async function handleMergeSeries(
       .update(seriesVenuePeriods)
       .set({ seriesId: keeperId })
       .where(eq(seriesVenuePeriods.seriesId, dupId)),
+    // OPE-1943 — an edition moved out of the duplicate keeps its old URL: the
+    // retired slug walks to /events/<keeper>/<segment>, where the keeper's own
+    // row answers. A keeper row for the same segment wins (PK series+segment).
+    db
+      .delete(seriesEditionRedirects)
+      .where(
+        and(
+          eq(seriesEditionRedirects.seriesId, dupId),
+          inArray(
+            seriesEditionRedirects.segment,
+            db
+              .select({ s: seriesEditionRedirects.segment })
+              .from(seriesEditionRedirects)
+              .where(eq(seriesEditionRedirects.seriesId, keeperId))
+          )
+        )
+      ),
+    db
+      .update(seriesEditionRedirects)
+      .set({ seriesId: keeperId })
+      .where(eq(seriesEditionRedirects.seriesId, dupId)),
     // Rows about either live slug would become loops or break the insert below.
     db
       .delete(seriesSlugHistory)

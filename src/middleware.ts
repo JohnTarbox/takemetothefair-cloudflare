@@ -9,6 +9,7 @@ import {
   eventSeries,
   eventSlugHistory,
   seriesSlugHistory,
+  seriesEditionRedirects,
   blogPosts,
   blogSlugHistory,
   venues,
@@ -390,6 +391,54 @@ async function handleRouting(request: NextRequest) {
             editionKey: named.editionKey,
           });
         };
+        // OPE-1943 — an edition `move_event_to_series` took out of this series
+        // keeps its former URL: one primary-key read per year/edition request,
+        // and the rest only when a row exists. Redirects only while this series
+        // has no public edition at the segment (a newer edition wins) and the
+        // edition has not moved back.
+        const movedEditionRedirect = async (series: {
+          id: string;
+          editionMode: string;
+        }): Promise<string | null> => {
+          const [row] = await db
+            .select({ eventId: seriesEditionRedirects.eventId })
+            .from(seriesEditionRedirects)
+            .where(
+              and(
+                eq(seriesEditionRedirects.seriesId, series.id),
+                eq(seriesEditionRedirects.segment, segment)
+              )
+            )
+            .limit(1);
+          if (!row) return null;
+          const here = await db
+            .select({ id: events.id, startDate: events.startDate, editionKey: events.editionKey })
+            .from(events)
+            .where(and(eq(events.seriesId, series.id), isPublicEventStatus()));
+          if (resolveOccurrence(seriesSlug, series.editionMode, here, parsed)) return null;
+          const [moved] = await db
+            .select({
+              slug: events.slug,
+              seriesId: events.seriesId,
+              startDate: events.startDate,
+              editionKey: events.editionKey,
+              seriesSlug: eventSeries.canonicalSlug,
+              editionMode: eventSeries.editionMode,
+            })
+            .from(events)
+            .leftJoin(eventSeries, eq(eventSeries.id, events.seriesId))
+            .where(and(eq(events.id, row.eventId), isPublicEventStatus()))
+            .limit(1);
+          if (!moved || moved.seriesId === series.id) return null;
+          return (
+            (moved.seriesSlug &&
+              occurrencePath(moved.seriesSlug, moved.startDate, {
+                editionMode: moved.editionMode,
+                editionKey: moved.editionKey,
+              })) ||
+            `/events/${moved.slug}`
+          );
+        };
         try {
           const [live] = await db
             .select({ id: eventSeries.id, editionMode: eventSeries.editionMode })
@@ -400,7 +449,8 @@ async function handleRouting(request: NextRequest) {
             // A live series renders normally — unless the segment names an
             // edition by the other scheme (a year on a multi-edition series, or
             // an edition key on an annual one: the rollback path, kept forever).
-            const to = await editionRedirect(seriesSlug, live);
+            const to =
+              (await editionRedirect(seriesSlug, live)) ?? (await movedEditionRedirect(live));
             if (to) {
               const url = request.nextUrl.clone();
               url.pathname = to;
@@ -1037,12 +1087,19 @@ async function loadEntityMtime(
   // but no timestamp (still validatable — buildEntityEtag stamps it 0).
   switch (type) {
     case "event": {
+      // OPE-1943 — a series hub (/events/<series-slug>) resolves as its
+      // clean-slug member, but lists every edition: an edition moved in or out
+      // changes the page without touching this row. Take the later of the
+      // event's and its series' stamps (move_event_to_series bumps both series).
       const [r] = await db
-        .select({ u: events.updatedAt })
+        .select({ u: events.updatedAt, su: eventSeries.updatedAt })
         .from(events)
+        .leftJoin(eventSeries, eq(eventSeries.id, events.seriesId))
         .where(eq(events.slug, s))
         .limit(1);
-      return r ? r.u : undefined;
+      if (!r) return undefined;
+      if (r.u && r.su) return r.su > r.u ? r.su : r.u;
+      return r.u ?? r.su ?? null;
     }
     case "vendor": {
       const [r] = await db

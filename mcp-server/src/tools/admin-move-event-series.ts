@@ -28,21 +28,27 @@
  * not acted on: removing a series is `merge_series`' job.
  *
  * DRY RUN BY DEFAULT: both series' editions before and after. `dry_run:false`
- * moves the row in one batch with its field-history row, an `admin_actions` row
+ * moves the row in one batch (one transaction; OPE-1943) with its field-history
+ * row, an `admin_actions` row
  * (`event.move_series`) and search pings for both hubs, reads the stored
  * series_id back, then purges the event page and both hub pages.
  */
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, exists, inArray, isNull, sql } from "drizzle-orm";
+import { buildFieldHistoryRows } from "@takemetothefair/db-schema/field-history";
 import {
-  buildFieldHistoryRows,
-  fieldHistoryInserts,
-} from "@takemetothefair/db-schema/field-history";
-import { adminActions, eventSeries, events, pendingSearchPings } from "../schema.js";
+  adminActions,
+  entityFieldHistory,
+  eventSeries,
+  events,
+  pendingSearchPings,
+  seriesEditionRedirects,
+} from "../schema.js";
 import type { Db } from "../db.js";
 import type { AuthContext } from "../auth.js";
-import { occurrencePath } from "@takemetothefair/utils";
+import { occurrencePath, parseOccurrenceSegment, resolveOccurrence } from "@takemetothefair/utils";
+import { PUBLIC_EVENT_STATUSES } from "@takemetothefair/constants";
 import { jsonContent } from "../helpers.js";
 import { clashingEditions } from "./admin-merge-series.js";
 import { purgeEdgePages, purgeInputFor, type PagePurgeBinding } from "../edge-purge.js";
@@ -168,18 +174,38 @@ export async function handleMoveEventToSeries(
 
   const sourceAfter = sourceEvents.filter((e) => e.id !== event.id);
   // The edition's current canonical URL under the source hub (shared helper:
-  // venue-zone year, or edition key on a multi series).
+  // the UTC year of start_date, as `occurrenceYear` and the [year] page resolver
+  // both compute it, or the edition key on a multi series).
   const oldPath = source
     ? occurrencePath(source.canonicalSlug, event.startDate, {
         editionMode: source.editionMode,
         editionKey: event.editionKey,
       })
     : null;
-  const warnings = oldPath
-    ? [
-        `${oldPath} will stop resolving to this edition (no redirect is written); /events/${event.slug} redirects to its new URL`,
-      ]
-    : [];
+  // OPE-1943 — the move records that URL, and the middleware 301s it to the
+  // edition's new home while the source series has no edition there.
+  // Only when that URL actually showed THIS edition before the move: in the
+  // misfiling case the source's year URL resolves to its own (earliest) edition
+  // of that year, and a row pointing elsewhere would hijack it the day that
+  // edition stops being public.
+  const lastSegment = oldPath ? oldPath.slice(oldPath.lastIndexOf("/") + 1) : null;
+  const parsedOld = lastSegment ? parseOccurrenceSegment(lastSegment) : null;
+  const publicSource = sourceEvents.filter(
+    (e) => (PUBLIC_EVENT_STATUSES as readonly string[]).includes(e.status) && !e.mergedInto
+  );
+  const oldSegment =
+    source &&
+    parsedOld &&
+    resolveOccurrence(source.canonicalSlug, source.editionMode, publicSource, parsedOld)?.occurrence
+      .id === event.id
+      ? lastSegment
+      : null;
+  // OPE-1943 — the edition's URL under the target, pinged once the move lands.
+  const newPath = occurrencePath(target.canonicalSlug, event.startDate, {
+    editionMode: target.editionMode,
+    editionKey: event.editionKey,
+  });
+  const warnings: string[] = [];
   const summary = {
     event: eventInfo,
     source: seriesInfo(source),
@@ -190,6 +216,9 @@ export async function handleMoveEventToSeries(
     target_editions_after: list([...targetEvents, event]),
     source_left_empty: sourceId ? sourceAfter.length === 0 : false,
     ...(clashSlugs.length ? { clashing_editions: clashSlugs } : {}),
+    // OPE-1943 — the edition's former URL; the move keeps it as a 301.
+    old_url_redirect: oldSegment ? oldPath : null,
+    new_url: newPath,
     warnings,
     problems,
   };
@@ -197,59 +226,132 @@ export async function handleMoveEventToSeries(
   if (problems.length > 0 || dryRun) return { applied: false, dry_run: dryRun, ...summary };
 
   const now = new Date();
+  const nowSecs = Math.floor(now.getTime() / 1000); // timestamp-mode columns store seconds
   const actor = auth.userId ?? "mcp:unknown";
   const requestId = crypto.randomUUID();
-  const ping = (seriesId: string, slug: string) =>
-    db.insert(pendingSearchPings).values({
-      entityType: "event", // hubs live at /events/<slug>
-      entityId: seriesId,
-      entitySlug: slug as typeof target.canonicalSlug,
-      action: "update",
-      queuedAt: now,
-    });
   // Guarded on the series the row had when we read it, so a concurrent move
-  // makes this a no-op rather than overwriting it. The audit rows are written
-  // only once the move has landed, so a lost race records nothing.
+  // makes this a no-op rather than overwriting it.
   const guard = sourceId ? eq(events.seriesId, sourceId) : isNull(events.seriesId);
-  const landed = await db
-    .update(events)
-    .set({ seriesId: target.id, updatedAt: now })
-    .where(and(eq(events.id, event.id), guard))
-    .returning({ id: events.id });
+  const pre = and(eq(events.id, event.id), guard);
+  // OPE-1943 — ONE batch (one transaction). Every audit row is an INSERT …
+  // SELECT … FROM events WHERE <the UPDATE's own predicate>, placed BEFORE the
+  // UPDATE so it reads the same pre-state: the move and its audit land together
+  // or not at all, and a lost race writes neither (the tentative-autopromote
+  // pattern). They are query BUILDERS, never `db.run(sql…)`, which is eager on
+  // the sync test driver and would execute outside the batch.
+  const v = (value: unknown, column: string) =>
+    (value === null || value === undefined ? sql`NULL` : sql`${value}`).as(column);
+  const guardedFrom = <T extends Record<string, unknown>>(fields: T) =>
+    db
+      .select(fields as never)
+      .from(events)
+      .where(pre);
+  const historyInserts = buildFieldHistoryRows({
+    table: events,
+    entityType: "event",
+    entityId: event.id,
+    before: { seriesId: sourceId },
+    patch: { seriesId: target.id },
+    actor,
+    source: "mcp:move_event_to_series",
+    requestId,
+    at: now,
+  }).map((r) =>
+    db.insert(entityFieldHistory).select(
+      guardedFrom({
+        id: v(crypto.randomUUID(), "id"),
+        entityType: v(r.entityType, "entity_type"),
+        entityId: v(r.entityId, "entity_id"),
+        field: v(r.field, "field"),
+        oldValue: v(r.oldValue, "old_value"),
+        newValue: v(r.newValue, "new_value"),
+        actor: v(r.actor, "actor"),
+        source: v(r.source, "source"),
+        requestId: v(r.requestId, "request_id"),
+        changedAt: v(nowSecs, "changed_at"),
+      })
+    )
+  );
+  // `slug` is the path under /events/: a hub slug, or `<series>/<year|key>`
+  // (the flush builds https://…/events/<slug> verbatim).
+  const ping = (entityId: string, slug: string) =>
+    db.insert(pendingSearchPings).select(
+      guardedFrom({
+        id: v(crypto.randomUUID(), "id"),
+        entityType: v("event", "entity_type"), // hubs live at /events/<slug>
+        entityId: v(entityId, "entity_id"),
+        entitySlug: v(slug, "entity_slug"),
+        action: v("update", "action"),
+        queuedAt: v(nowSecs, "queued_at"),
+        flushedAt: v(null, "flushed_at"),
+        flushedBatchId: v(null, "flushed_batch_id"),
+      })
+    );
   const stmts = [
-    ...fieldHistoryInserts(
-      db as never,
-      buildFieldHistoryRows({
-        table: events,
-        entityType: "event",
-        entityId: event.id,
-        before: { seriesId: sourceId },
-        patch: { seriesId: target.id },
-        actor,
-        source: "mcp:move_event_to_series",
-        requestId,
-        at: now,
+    ...historyInserts,
+    db.insert(adminActions).select(
+      guardedFrom({
+        id: v(crypto.randomUUID(), "id"),
+        action: v("event.move_series", "action"),
+        actorUserId: v(auth.userId ?? null, "actor_user_id"),
+        targetType: v("event", "target_type"),
+        targetId: v(event.id, "target_id"),
+        payloadJson: v(
+          JSON.stringify({
+            from_series_id: sourceId,
+            to_series_id: target.id,
+            event_slug: event.slug,
+            source_left_empty: summary.source_left_empty,
+            reason: args.reason,
+          }),
+          "payload_json"
+        ),
+        createdAt: v(nowSecs, "created_at"),
       })
     ),
-    db.insert(adminActions).values({
-      id: crypto.randomUUID(),
-      action: "event.move_series",
-      actorUserId: auth.userId ?? null,
-      targetType: "event",
-      targetId: event.id,
-      payloadJson: JSON.stringify({
-        from_series_id: sourceId,
-        to_series_id: target.id,
-        event_slug: event.slug,
-        source_left_empty: summary.source_left_empty,
-        reason: args.reason,
-      }),
-      createdAt: now,
-    }),
     ping(target.id, target.canonicalSlug),
     ...(source ? [ping(source.id, source.canonicalSlug)] : []),
+    ...(newPath ? [ping(event.id, newPath.slice("/events/".length))] : []),
+    ...(source && oldSegment
+      ? [
+          db
+            .insert(seriesEditionRedirects)
+            .select(
+              guardedFrom({
+                seriesId: v(source.id, "series_id"),
+                segment: v(oldSegment, "segment"),
+                eventId: v(event.id, "event_id"),
+                createdAt: v(nowSecs, "created_at"),
+              })
+            )
+            .onConflictDoUpdate({
+              target: [seriesEditionRedirects.seriesId, seriesEditionRedirects.segment],
+              set: {
+                eventId: sql`excluded.event_id`,
+                createdAt: sql`excluded.created_at`,
+              },
+            }),
+        ]
+      : []),
+    // OPE-1943 — both hubs' validators read the series stamp, so a browser's
+    // cached hub revalidates. Guarded like the rest; before the events UPDATE.
+    db
+      .update(eventSeries)
+      .set({ updatedAt: now })
+      .where(
+        and(
+          inArray(eventSeries.id, source ? [source.id, target.id] : [target.id]),
+          exists(
+            db
+              .select({ one: sql`1` })
+              .from(events)
+              .where(pre)
+          )
+        )
+      ),
+    db.update(events).set({ seriesId: target.id, updatedAt: now }).where(pre),
   ];
-  if (landed.length > 0) await db.batch(stmts as unknown as Parameters<typeof db.batch>[0]);
+  await db.batch(stmts as unknown as Parameters<typeof db.batch>[0]);
 
   // Read back the stored fact.
   const [after] = await db
