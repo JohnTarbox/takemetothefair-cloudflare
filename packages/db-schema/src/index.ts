@@ -2291,6 +2291,30 @@ export const eventDataCitations = sqliteTable(
      * `unclassified` and never derive a rung from `source_type`.
      */
     provenanceKind: text("provenance_kind", { enum: CITATION_PROVENANCE_KINDS }),
+    /**
+     * OPE-1693 step 3 (drizzle/0469) — a dated PDF of the organizer page, kept
+     * as proof of what it said. Written by the nightly capture
+     * (mcp-server/src/citations/evidence-capture.ts) for `official_website`
+     * citations, one capture per (event, source_url). The PDF lives in the
+     * PRIVATE R2 bucket `mmatf-citation-evidence` (no public domain; objects
+     * expire after 730 days) and is read only through the admin tool
+     * `get_citation_evidence`.
+     *
+     * `evidence_attempted_at` is set on every attempt, success or not; a page
+     * that keeps failing stops after `evidence_attempts` reaches the max.
+     */
+    evidencePdfKey: text("evidence_pdf_key"),
+    evidenceCapturedAt: integer("evidence_captured_at", { mode: "timestamp" }),
+    evidenceAttemptedAt: integer("evidence_attempted_at", { mode: "timestamp" }),
+    /** Why the last capture failed (short code from the snapshot client). Null on success. */
+    evidenceError: text("evidence_error"),
+    /**
+     * Attempts so far. A temporary failure (timeout, 429, 5xx, network) is
+     * retried, spaced EVIDENCE_RETRY_SPACING_HOURS apart, up to
+     * EVIDENCE_MAX_ATTEMPTS; a final one (blocked host, challenge page, 401/403/
+     * 404/410, no PDF, too large) jumps straight to the max.
+     */
+    evidenceAttempts: integer("evidence_attempts").notNull().default(0),
     createdAt: integer("created_at", { mode: "timestamp" })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -2299,6 +2323,12 @@ export const eventDataCitations = sqliteTable(
       .$defaultFn(() => new Date()),
   },
   (table) => [
+    // OPE-1693 step 3 — "which official-website citations still owe a PDF?"
+    index("idx_citations_evidence_owed").on(
+      table.sourceType,
+      table.evidencePdfKey,
+      table.createdAt
+    ),
     // OPE-1121 phase 1 — FK child columns with no index; every parent delete/merge scanned these.
     index("idx_event_data_citations_created_by").on(table.createdBy),
     index("idx_event_data_citations_supersedes").on(table.supersedesCitationId),

@@ -66,6 +66,8 @@ const U = { unreviewed: "grandfathered-2026-09-13" } as const;
 export const HEARTBEAT_INVENTORY: Record<string, InventoryEntry> = {
   // ── queue consumers ─────────────────────────────────────────────────────
   "queue:email-jobs": { probes: ["email-send"] },
+  // OPE-1693 step 3 — nightly citation evidence PDF capture (08:30 UTC).
+  "cron:runCitationEvidenceCapture": { probes: ["citation-evidence-pdf"] },
   "queue:indexnow-pings": {
     waiver: {
       reason:

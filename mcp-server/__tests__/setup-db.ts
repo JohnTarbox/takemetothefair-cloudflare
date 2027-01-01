@@ -1369,6 +1369,12 @@ const SCHEMA_SQL = `
     recheck_state TEXT,
     recheck_at INTEGER,
     recheck_note TEXT,
+    -- OPE-1693 step 3 (drizzle/0469) — dated PDF of the organizer page.
+    evidence_pdf_key TEXT,
+    evidence_captured_at INTEGER,
+    evidence_attempted_at INTEGER,
+    evidence_error TEXT,
+    evidence_attempts INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
