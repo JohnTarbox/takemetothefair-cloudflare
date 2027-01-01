@@ -184,6 +184,43 @@ describe("fillDepthDeltaFlow — OPE-1556", () => {
   });
 });
 
+describe("fillDepthDeltaFlow — a second scan in one day (independent review, PR #2067)", () => {
+  // Day D's row was rewritten by a hand-run scan at 20:00, so its depth already
+  // includes a bounce sent at 10:00. Today's fixed-24h inflow1d would count that
+  // bounce again and invent one exit, silencing FROZEN for a week.
+  function handRunPrior(queue: string, depth: number) {
+    const createdAt = Math.floor(NOW.getTime() / 1000) - Math.round(11.5 * 3600);
+    raw
+      .prepare(
+        "INSERT INTO queue_drain_snapshots (queue_name, snapshot_date, depth, inflow_1d, outflow_1d, created_at) VALUES (?, ?, ?, 0, NULL, ?)"
+      )
+      .run(queue, dayBefore(1), depth, createdAt);
+  }
+
+  it("counts arrivals only since the prior snapshot was measured", async () => {
+    handRunPrior("undelivered_auth_email", 8);
+    const seen: Date[] = [];
+    const row = {
+      ...unmeasuredRow("undelivered_auth_email", 8, 1),
+      countArrivalsSince: async (since: Date) => {
+        seen.push(since);
+        return 0; // the 10:00 bounce is before the 20:00 re-run
+      },
+    };
+    const out = await fillDepthDeltaFlow(db, row, NOW);
+    expect(out.outflow1d).toBe(0);
+    expect(seen[0].getTime()).toBe(
+      Math.floor(NOW.getTime() / 1000) * 1000 - Math.round(11.5 * 3600) * 1000
+    );
+  });
+
+  it("without an arrivals counter, drops the arrival term rather than double-count", async () => {
+    handRunPrior("venues_geocode_parked", 8);
+    const out = await fillDepthDeltaFlow(db, unmeasuredRow("venues_geocode_parked", 8, 1), NOW);
+    expect(out.outflow1d).toBe(0);
+  });
+});
+
 describe("gatherQueueFlows applies the fallback to every queue — OPE-1556 creation path", () => {
   it("calls fillDepthDeltaFlow over the whole gathered list, not per named queue", () => {
     // The retro's third specimen (venues_geocode_parked) was a queue created AFTER

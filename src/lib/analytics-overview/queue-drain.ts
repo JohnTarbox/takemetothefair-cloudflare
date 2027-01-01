@@ -82,6 +82,14 @@ export interface QueueDrainRow extends QueueFlow {
    * flow was never measured, and the tile said "0" for it.
    */
   unmeasured?: { flows?: string; depth?: string };
+  /**
+   * OPE-1556 — counts this queue's arrivals since an instant, for
+   * `fillDepthDeltaFlow` when the prior snapshot was not taken exactly 24h ago
+   * (a hand-run scan, a late or missed one). Not persisted. A queue without it
+   * gets no arrival term on such a day, which keeps that day's outflow a lower
+   * bound instead of double-counting arrivals already in the prior depth.
+   */
+  countArrivalsSince?: (since: Date) => Promise<number>;
 }
 
 function utcDate(now: Date): string {
@@ -747,6 +755,8 @@ export async function undeliveredAuthEmailFlow(db: Db, now: Date): Promise<Queue
 
   const oldestSec = oldest[0]?.oldest ?? null;
   return {
+    countArrivalsSince: (from: Date) =>
+      cnt(db, emailSendLedger, and(undelivered, gte(emailSendLedger.sentAt, from))),
     queueName: "undelivered_auth_email",
     label: "Auth email that did not arrive",
     href: QUEUE_DRAIN_HREF,
@@ -1096,23 +1106,42 @@ export async function venuesGeocodeParkedFlow(db: Db, now: Date): Promise<QueueD
  * alerting starts working on its own. Silence beats a false alarm; an invisible
  * 485-deep queue beats neither.
  */
-export async function promoterNeedsEnrichmentFlow(db: Db): Promise<QueueDrainRow> {
-  const [row] = await db
-    .select({ n: count() })
-    .from(promoters)
-    .where(eq(promoters.enrichmentStatus, "NEEDS_ENRICHMENT"));
+export async function promoterNeedsEnrichmentFlow(db: Db, now: Date): Promise<QueueDrainRow> {
+  const d = (days: number) => new Date(now.getTime() - days * DAY_MS);
+  // OPE-1556 — arrivals, as far as they are dated: a promoter CREATED with a
+  // website enters NEEDS_ENRICHMENT at write time (computePromoterEnrichment).
+  // A re-queue (website change, manual reset) is an undated status flip and is
+  // not counted, so the depth-delta outflow built on this stays a lower bound —
+  // but without this term, every day that new promoters matched the drain read
+  // as zero outflow, and 7 such days would raise a false FROZEN.
+  const arrivedSince = (from: Date) =>
+    cnt(
+      db,
+      promoters,
+      and(gte(promoters.createdAt, from), sql`coalesce(trim(${promoters.website}), '') <> ''`)
+    );
+  const [[row], inflow1d, inflow7d, inflow14d] = await Promise.all([
+    db
+      .select({ n: count() })
+      .from(promoters)
+      .where(eq(promoters.enrichmentStatus, "NEEDS_ENRICHMENT")),
+    arrivedSince(d(1)),
+    arrivedSince(d(7)),
+    arrivedSince(d(14)),
+  ]);
 
   return {
     queueName: "promoter_needs_enrichment",
     label: "Promoters awaiting enrichment (entity queue)",
     href: QUEUE_DRAIN_HREF,
     depth: row?.n ?? 0,
-    inflow7d: 0,
+    inflow7d,
     outflow7d: null,
-    inflow14d: 0,
+    inflow14d,
     outflow14d: null,
     oldestOpenAgeHours: null,
-    inflow1d: 0,
+    inflow1d,
+    countArrivalsSince: arrivedSince,
     outflow1d: null,
     drainRatio7d: null,
     // An entity status flag has no arrival/departure history to count.
@@ -1171,7 +1200,7 @@ export async function gatherQueueFlows(db: Db, now: Date): Promise<QueueDrainRow
         vendorEnrichmentCandidates.decision
       ),
     () => inboundHeldSubmissionFlow(db, now),
-    () => promoterNeedsEnrichmentFlow(db),
+    () => promoterNeedsEnrichmentFlow(db, now),
     () =>
       enrichment(
         "promoter_enrichment",
@@ -1297,7 +1326,12 @@ export async function fillDepthDeltaFlow(
 ): Promise<QueueDrainRow> {
   if (row.outflow1d !== null) return row;
   const prior = await db
-    .select({ depth: queueDrainSnapshots.depth, outflow1d: queueDrainSnapshots.outflow1d })
+    .select({
+      depth: queueDrainSnapshots.depth,
+      outflow1d: queueDrainSnapshots.outflow1d,
+      snapshotDate: queueDrainSnapshots.snapshotDate,
+      createdAt: queueDrainSnapshots.createdAt,
+    })
     .from(queueDrainSnapshots)
     .where(
       and(
@@ -1309,7 +1343,18 @@ export async function fillDepthDeltaFlow(
     .limit(DEPTH_DELTA_WINDOW_14D);
   if (prior.length === 0) return row;
 
-  const outflow1d = Math.max(0, prior[0].depth + row.inflow1d - row.depth);
+  // Arrivals must cover exactly the span since prior[0].depth was measured
+  // (OPE-1909). A second scan in a day moves that row's stamp to the later run,
+  // so a fixed 24h count would re-add arrivals already inside its depth and
+  // invent outflow — the error that silences FROZEN.
+  const since = deltaInflowSince(prior[0], now);
+  const arrivals =
+    Math.abs(since.getTime() - (now.getTime() - DAY_MS)) < 60_000
+      ? row.inflow1d
+      : row.countArrivalsSince
+        ? await row.countArrivalsSince(since)
+        : 0;
+  const outflow1d = Math.max(0, prior[0].depth + arrivals - row.depth);
   // A window sum is trusted only when every one of its prior days was measured.
   const windowSum = (n: number): number | null => {
     const days = prior.slice(0, n);
@@ -1331,6 +1376,8 @@ export async function fillDepthDeltaFlow(
     outflow1d,
     outflow7d,
     outflow14d,
+    // Stays null where arrivals are not counted (inflow7d 0): a ratio needs a
+    // denominator. FROZEN reads outflow7d, so the alarm does not depend on it.
     drainRatio7d: ratio(outflow7d, row.inflow7d),
     flowExclusion: pending,
     unmeasured: { ...row.unmeasured, flows: pending },
