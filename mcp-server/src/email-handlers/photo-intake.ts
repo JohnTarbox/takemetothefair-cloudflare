@@ -44,7 +44,11 @@ import { recordWorkflowStep } from "../workflow-run-log.js";
 import { isOperatorAddress } from "../test-addresses.js";
 import { chunkedInArray, createSlug, snapAmbiguityRadiusMiles } from "@takemetothefair/utils";
 import { PUBLIC_EVENT_STATUSES } from "@takemetothefair/constants";
-import { runBoothPipeline, type BoothPipelineResult } from "../photo/booth-pipeline.js";
+import {
+  MAX_PHOTOS_PER_EMAIL,
+  runBoothPipeline,
+  type BoothPipelineResult,
+} from "../photo/booth-pipeline.js";
 import { classifyPosterText, type PosterClassification } from "../photo/poster-classify.js";
 import { mainAppFetch } from "../main-app-fetch.js";
 import { submitCheckDuplicate, submitEvent, submitExtract } from "./submit.js";
@@ -1102,25 +1106,45 @@ export function describePhotoStorage(
 /**
  * OPE-2020 — did everything in this batch work? John turned off the receipts for
  * his own photos but keeps failure alerts, and for a photo the receipt IS the
- * alert: it is the only mail that says one was unreadable, landed nowhere or
- * could not be saved. So anything short of a clean run still gets its reply.
- * A booth held for review is a normal outcome; the operator-queue digest has it.
+ * alert: it is the only mail that says one was unreadable, skipped or could not
+ * be saved. So anything short of a clean run still gets its reply. A booth or
+ * card waiting for approval is a normal outcome: it is in the admin review queue,
+ * and no email reports it.
+ *
+ * `photosSent` is every image on the mail, so one past the count cap or past the
+ * pipeline's own per-message limit counts as not clean. Both acks (fair and cards-only) use this.
  */
 export function isRoutinePhotoOutcome(
-  storage: PhotoStorageOutcome,
+  photosSent: number,
   booths: BoothPipelineResult | null,
-  holdAutoWriteReason: string | null | undefined
+  holdAutoWriteReason?: string | null
 ): boolean {
   return (
     booths !== null &&
     !booths.disabledReason &&
     !holdAutoWriteReason &&
-    storage.accountedFor > 0 &&
+    booths.examined > 0 &&
+    booths.examined >= photosSent &&
+    describePhotoStorage(photosSent, booths).accountedFor > 0 &&
+    (booths.problems ?? []).length === 0 &&
     (booths.visionFailures ?? []).length === 0 &&
     (booths.galleryFailed ?? 0) === 0 &&
     (booths.galleryHeld ?? 0) === 0 &&
     !(booths.autoWritten ?? []).some((a) => a.error)
   );
+}
+
+/** OPE-2020 — what the receipt says went wrong, including photos never looked at. */
+function receiptProblems(photosSent: number, booths: BoothPipelineResult | null): string[] {
+  const skipped = booths && !booths.disabledReason ? photosSent - booths.examined : 0;
+  return [
+    ...(booths?.problems ?? []),
+    ...(skipped > 0
+      ? [
+          `${skipped} photo${skipped === 1 ? " was" : "s were"} not looked at: we read up to ${MAX_PHOTOS_PER_EMAIL} per message. Please send ${skipped === 1 ? "it" : "them"} again separately.`,
+        ]
+      : []),
+  ];
 }
 
 const HOLD_ASK: Record<string, string> = {
@@ -1181,6 +1205,10 @@ export function photoIntakeFailureReply(
 export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> => {
   const refs = parseRefs(row.attachmentRefs);
   const photoCount = countPhotos(row.attachmentRefs, row.attachmentCount);
+  // OPE-2020 — unlike photoCount, includes images past the count cap.
+  const photosSent = refs.filter((r) =>
+    String(r?.mimeType).toLowerCase().startsWith("image/")
+  ).length;
   const eventHint = parsePlusSegment(row.toAddress);
 
   // Eligible for downstream auto-write ONLY when the message is authenticated
@@ -1226,7 +1254,7 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
       instanceId: ctx.sessionId,
       pass,
     });
-    return cards ? cardOnlyAck(row, photoCount, eventHint, ctx, cards) : null;
+    return cards ? cardOnlyAck(row, photoCount, photosSent, eventHint, ctx, cards) : null;
   };
 
   // OPE-1705 slice 3 — "No fair: vendor card only". The fair resolver is
@@ -1486,7 +1514,7 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
     return {
       // OPE-2020 — no receipt to the operator for his own photos when all went well.
       ...(isOperatorAddress(row.fromAddress) &&
-      isRoutinePhotoOutcome(storage, booths, holdAutoWriteReason)
+      isRoutinePhotoOutcome(photosSent, booths, holdAutoWriteReason)
         ? { suppressReply: true }
         : {}),
       replyKind: "photo-intake-ack",
@@ -1526,6 +1554,9 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
         // ignored; saying so is the difference between "they missed it" and
         // "they looked and could not tell".
         photosUnidentified: (booths?.visionFailures ?? []).length,
+        // OPE-2020 — every other failure, so the receipt that says something went
+        // wrong also says what.
+        photoProblems: receiptProblems(photosSent, booths),
       },
       // The downstream OPE-204 vendor pipeline reads this off the row.
       resultingEventId: resolution.eventId,
@@ -1702,6 +1733,7 @@ export async function recordClassifyStep(
 function cardOnlyAck(
   row: { subject: string | null; fromAddress: string },
   photoCount: number,
+  photosSent: number,
   eventHint: string | null | undefined,
   ctx: Pick<HandlerCtx, "emailAuth" | "senderTrust">,
   cards: BoothPipelineResult
@@ -1709,7 +1741,7 @@ function cardOnlyAck(
   const applied = cards.cards?.applied ?? [];
   return {
     // OPE-2020 — as on the matched path: a clean run sends the operator nothing.
-    ...(isOperatorAddress(row.fromAddress) && (cards.visionFailures ?? []).length === 0
+    ...(isOperatorAddress(row.fromAddress) && isRoutinePhotoOutcome(photosSent, cards)
       ? { suppressReply: true }
       : {}),
     replyKind: "photo-intake-ack",
@@ -1724,6 +1756,12 @@ function cardOnlyAck(
       cardsCreated: applied.filter((a) => a.matchBasis === "created").length,
       cardsProposed: (cards.cards?.proposed ?? []).length,
       cardVendorNames: applied.map((a) => a.vendorName),
+      photoProblems: [
+        ...receiptProblems(photosSent, cards),
+        ...((cards.visionFailures ?? []).length > 0
+          ? [`${(cards.visionFailures ?? []).length} photo(s) could not be read.`]
+          : []),
+      ],
     },
     resultingEventId: null,
     status: "replied",

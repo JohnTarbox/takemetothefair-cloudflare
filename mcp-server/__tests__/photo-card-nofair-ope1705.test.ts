@@ -8,7 +8,7 @@
  *     ordinary path, and a card on the hold path is handled instead of held.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { createTestDb, type TestDb } from "./setup-db.js";
 
 // The handler opens its own drizzle handle from env.DB; hand it the test db.
@@ -37,6 +37,7 @@ import {
   handle,
   isRoutinePhotoOutcome,
 } from "../src/email-handlers/photo-intake.js";
+import { buildReply } from "../src/email-reply-builder.js";
 import { SNAP_ROUTING_SOURCE, type CaptureMeta } from "../src/photo/snap-intake.js";
 import type { Db } from "../src/db.js";
 
@@ -494,6 +495,70 @@ describe("OPE-2020 — receipts for the operator's own photos", () => {
     expect(res.suppressReply).toBeUndefined();
   });
 
+  // Each of these used to be recorded only on the audit row, so the receipt was
+  // withheld with the failure in it. Both paths: no fair, and matched to a fair.
+  const both = async (
+    e: () => BoothPipelineEnv,
+    meta: Partial<CaptureMeta> = {},
+    over: Record<string, unknown> = {}
+  ) => {
+    const noFair = await run(e(), seedRow(meta, { ...OPERATOR, ...over }));
+    db.delete(inboundEmails).run();
+    db.delete(adminActions).run();
+    const atFair = await run(e(), seedRow(meta, { ...OPERATOR, ...over, ...AT_FAIR }));
+    expect([noFair.resultingEventId, atFair.resultingEventId]).toEqual([null, "ev1"]);
+    return [noFair, atFair];
+  };
+  const expectTold = (res: Awaited<ReturnType<typeof run>>, text: RegExp) => {
+    expect(res.replyKind).toBe("photo-intake-ack");
+    expect(res.suppressReply).toBeUndefined();
+    expect(buildReply("photo-intake-ack", "x@example.test", res.replyParams ?? {}).text).toMatch(
+      text
+    );
+  };
+
+  it("still tells him when a card could not be read", async () => {
+    for (const res of await both(() => env({ response: "garbage" })))
+      expectTold(res, /What went wrong:\n• .*could not read it clearly/);
+  });
+
+  it("still tells him when a vendor write from a card failed", async () => {
+    db.run(
+      sql`CREATE TRIGGER no_create BEFORE INSERT ON vendors BEGIN SELECT RAISE(ABORT, 'boom'); END`
+    );
+    for (const res of await both(() => env(cardReply()), { add_as_vendor: true }))
+      expectTold(res, /Alder Brook Soaps: adding this vendor from its card failed/);
+  });
+
+  it("still tells him when a matched vendor's details could not be saved", async () => {
+    seedVendor("v-alder", "Alder Brook Soaps");
+    db.run(
+      sql`CREATE TRIGGER no_update BEFORE UPDATE ON vendors BEGIN SELECT RAISE(ABORT, 'boom'); END`
+    );
+    for (const res of await both(() => env(cardReply())))
+      expectTold(res, /Alder Brook Soaps: the card's details were not saved/);
+  });
+
+  it("still tells him when some photos were never looked at", async () => {
+    const refs = (n: number, skipFrom = n) =>
+      JSON.stringify(
+        Array.from({ length: n }, (_, i) => ({
+          key: `inbound-attachments/x/${i}.jpg`,
+          name: `${i}.jpg`,
+          mimeType: "image/jpeg",
+          size: 1,
+          ...(i >= skipFrom ? { ocrSkipped: true } : {}),
+        }))
+      );
+    for (const res of await both(() => env(cardReply()), {}, { attachmentRefs: refs(7) }))
+      expectTold(res, /2 photos were not looked at/);
+    db.delete(inboundEmails).run();
+    db.delete(adminActions).run();
+    // Past the intake's own count cap: stored, but never handed to the pipeline.
+    for (const res of await both(() => env(cardReply()), {}, { attachmentRefs: refs(5, 4) }))
+      expectTold(res, /1 photo was not looked at/);
+  });
+
   it("counts any one failure in the batch as worth telling him", async () => {
     const clean = await runBoothPipeline(
       env(cardReply()),
@@ -504,16 +569,17 @@ describe("OPE-2020 — receipts for the operator's own photos", () => {
     );
     const routine = (over: object, hold: string | null = null) => {
       const r = { ...clean, ...over } as typeof clean;
-      return isRoutinePhotoOutcome(describePhotoStorage(1, r), r, hold);
+      return isRoutinePhotoOutcome(1, r, hold);
     };
     expect(routine({})).toBe(true); // landmark: the base case is routine
     expect(routine({ staged: 1 })).toBe(true); // held for review is normal
+    expect(routine({ problems: ["x"] })).toBe(false);
     expect(routine({ visionFailures: ["unreadable"] })).toBe(false);
     expect(routine({ galleryFailed: 1 })).toBe(false);
     expect(routine({ galleryHeld: 1 })).toBe(false);
     expect(routine({ autoWritten: [{ businessName: "A", error: "D1" }] })).toBe(false);
     expect(routine({ disabledReason: "vision off" })).toBe(false);
     expect(routine({}, "two fairs nearby")).toBe(false);
-    expect(isRoutinePhotoOutcome(describePhotoStorage(1, null), null, null)).toBe(false);
+    expect(isRoutinePhotoOutcome(1, null)).toBe(false);
   });
 });
