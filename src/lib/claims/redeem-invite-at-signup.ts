@@ -13,9 +13,15 @@
  *
  * Two rungs, both requiring a valid, unexpired invite token for the entity:
  *
- *   1. EXACT — the account email equals the invited email. Delegates to
- *      `redeemClaimToken` unchanged: the link reached that inbox AND the account
- *      owns that address, so ownership transfers now (OPE-67 trust model).
+ *   1. EXACT — the account email equals the invited email. OPE-1989: this
+ *      used to transfer ownership at registration, but registration has not
+ *      proven the account controls that address yet — anyone holding a
+ *      forwarded or leaked link could type the invited address into the form
+ *      and own the listing without the mailbox. So it now records the claim
+ *      PENDING (method INVITE_TOKEN) exactly like rung 2, and
+ *      `approvePendingInviteDomainClaims` flips ownership when the user
+ *      verifies that exact address (which also covers freemail invites, where
+ *      the domain rung never applies).
  *
  *   2. SAME ORGANIZATION — the account email is a DIFFERENT mailbox on the same
  *      ownable registrable domain as the invited email (a forwarded invite
@@ -44,18 +50,13 @@ import {
 } from "@/lib/db/schema";
 import { isNonOwnableDomain } from "@takemetothefair/utils";
 import { decodeHtmlEntities } from "@/lib/utils";
-import { redeemClaimToken, type RedeemEntityType } from "@/lib/claims/redeem-claim-token";
+import type { RedeemEntityType } from "@/lib/claims/redeem-claim-token";
 import { registrableDomainFromEmail } from "@/lib/claims/domain-match";
 import { recordClaimantAsPromoterContact } from "@/lib/claims/promoter-contact";
 import { insertClaimApprovedNotification } from "@/lib/claims/notify-approved";
 
 export type InviteAtSignupResult =
-  | {
-      kind: "redeemed";
-      entityType: RedeemEntityType;
-      entitySlug: string;
-      entityName: string;
-    }
+  // OPE-1989 — no "redeemed" result: nothing transfers at registration.
   | {
       kind: "pending_verification";
       entityType: RedeemEntityType;
@@ -176,6 +177,34 @@ export async function lookupInvite(db: Database, rawToken: string): Promise<Invi
   };
 }
 
+/** Both rungs: record the claim PENDING; email verification decides (OPE-1692, OPE-1989). */
+async function recordPendingInviteClaim(
+  db: Database,
+  invite: InviteSummary,
+  userId: string,
+  evidence: { via: "invite-exact" | "invite-same-domain"; invitedDomain?: string | null }
+): Promise<InviteAtSignupResult> {
+  const claimId = crypto.randomUUID();
+  await db.insert(entityClaims).values({
+    id: claimId,
+    entityType: invite.entityType,
+    entityId: invite.entityId,
+    userId,
+    method: "INVITE_TOKEN",
+    status: "PENDING",
+    evidence: JSON.stringify({ ...evidence, tokenId: invite.tokenId }),
+    createdAt: new Date(),
+  });
+  return {
+    kind: "pending_verification",
+    entityType: invite.entityType,
+    entityId: invite.entityId,
+    entitySlug: invite.entitySlug,
+    entityName: invite.entityName,
+    claimId,
+  };
+}
+
 export async function redeemInviteAtSignup(
   db: Database,
   {
@@ -195,60 +224,32 @@ export async function redeemInviteAtSignup(
 
   const account = normEmail(userEmail);
 
-  // Rung 1 — exact address. redeemClaimToken re-checks everything itself.
+  // Rung 1 — exact address. OPE-1989: PENDING until the address is verified,
+  // never an ownership flip at registration.
   if (invite.invitedEmail.length > 0 && invite.invitedEmail === account) {
-    const res = await redeemClaimToken(db, { rawToken, userId });
-    if (res.ok) {
-      return {
-        kind: "redeemed",
-        entityType: invite.entityType,
-        entitySlug: res.entitySlug ?? invite.entitySlug,
-        entityName: res.entityName ?? invite.entityName,
-      };
-    }
-    return {
-      kind: "not_applicable",
-      reason: res.reason === "email_mismatch" ? "email_mismatch" : (res.reason ?? "invalid"),
-    };
+    return recordPendingInviteClaim(db, invite, userId, { via: "invite-exact" });
   }
 
   // Rung 2 — same organization, approval deferred to email verification.
   if (invite.invitedEmail.length > 0 && sameOwnableDomain(invite.invitedEmail, account)) {
-    const claimId = crypto.randomUUID();
-    await db.insert(entityClaims).values({
-      id: claimId,
-      entityType: invite.entityType,
-      entityId: invite.entityId,
-      userId,
-      method: "INVITE_TOKEN",
-      status: "PENDING",
-      evidence: JSON.stringify({
-        via: "invite-same-domain",
-        tokenId: invite.tokenId,
-        invitedDomain: registrableDomainFromEmail(invite.invitedEmail),
-      }),
-      createdAt: new Date(),
+    return recordPendingInviteClaim(db, invite, userId, {
+      via: "invite-same-domain",
+      invitedDomain: registrableDomainFromEmail(invite.invitedEmail),
     });
-    return {
-      kind: "pending_verification",
-      entityType: invite.entityType,
-      entityId: invite.entityId,
-      entitySlug: invite.entitySlug,
-      entityName: invite.entityName,
-      claimId,
-    };
   }
 
   return { kind: "not_applicable", reason: "email_mismatch" };
 }
 
 /**
- * OPE-1692 — the email-verification half of rung 2. Called from
+ * OPE-1692 — the email-verification half of both rungs (rung 1 since
+ * OPE-1989). Called from
  * verify-token.ts after the user proves control of `verifiedEmail`.
  *
  * For each of the user's PENDING INVITE_TOKEN claims it RE-VALIDATES against
  * current state: an unexpired invite token still exists for that entity whose
- * invited address is on the same ownable domain as the verified email, and the
+ * invited address IS the verified email or is on the same ownable domain as
+ * it, and the
  * entity is still unclaimed (else DISPUTED, never overwrite). Only then does it
  * transfer ownership, grant the role, approve the claim and consume the token.
  * Idempotent; the caller treats a throw as best-effort.
@@ -292,7 +293,13 @@ export async function approvePendingInviteDomainClaims(
           gt(claimTokens.expiresAt, now)
         )
       );
-    const token = tokens.find((t) => sameOwnableDomain(normEmail(t.email), verifiedEmail));
+    // OPE-1989 — the exact invited address (rung 1, freemail included) or a
+    // mailbox on the same ownable domain (rung 2). Verification proved control
+    // of `verifiedEmail`, so either is now proof, not just a click.
+    const verified = normEmail(verifiedEmail);
+    const token =
+      tokens.find((t) => normEmail(t.email).length > 0 && normEmail(t.email) === verified) ??
+      tokens.find((t) => sameOwnableDomain(normEmail(t.email), verified));
     if (!token) continue; // stays PENDING → operator queue (OPE-599 digest)
 
     const entity = await loadEntity(db, entityType, claim.entityId);

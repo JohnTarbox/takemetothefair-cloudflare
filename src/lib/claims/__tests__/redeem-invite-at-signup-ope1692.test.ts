@@ -176,7 +176,7 @@ beforeEach(() => {
 afterEach(() => raw.close());
 
 describe("OPE-1692 invite → register → verify → dashboard", () => {
-  it("exact invited address: approved at signup, dashboard linked, token consumed", async () => {
+  it("OPE-1989: exact invited address is PENDING at signup (nothing transfers) and approved only on verify", async () => {
     await seed({
       invitedEmail: "staff.one@museum.example.org",
       accountEmail: "staff.one@museum.example.org",
@@ -187,10 +187,44 @@ describe("OPE-1692 invite → register → verify → dashboard", () => {
       userEmail: "Staff.One@museum.example.org",
       role: "PROMOTER",
     });
-    expect(res.kind).toBe("redeemed");
+    expect(res.kind).toBe("pending_verification");
+    // A leaked or forwarded link + the invited address typed into the form is
+    // not proof of the mailbox: nothing changes hands yet.
+    expect(promoterOwner()).toEqual({ user_id: null, claimed: 0 });
+    expect(claims()).toEqual([{ method: "INVITE_TOKEN", status: "PENDING" }]);
+    expect(tokenCount()).toBe(1);
+
+    const verified = await approvePendingInviteDomainClaims(
+      db,
+      USER_ID,
+      "staff.one@museum.example.org"
+    );
+    expect(verified.approved).toBe(1);
     expect(promoterOwner()).toEqual({ user_id: USER_ID, claimed: 1 });
     expect(claims()).toEqual([{ method: "INVITE_TOKEN", status: "APPROVED" }]);
     expect(tokenCount()).toBe(0);
+  });
+
+  it("OPE-1989: an exact FREEMAIL invite is approved on verifying that exact address (the domain rung never applies)", async () => {
+    await seed({ invitedEmail: "test.museum@gmail.com", accountEmail: "test.museum@gmail.com" });
+    const res = await redeemInviteAtSignup(db, {
+      rawToken: TOKEN,
+      userId: USER_ID,
+      userEmail: "test.museum@gmail.com",
+      role: "PROMOTER",
+    });
+    expect(res.kind).toBe("pending_verification");
+    expect(promoterOwner()).toEqual({ user_id: null, claimed: 0 });
+    // Verifying some OTHER gmail address proves nothing about the invited one.
+    expect(
+      (await approvePendingInviteDomainClaims(db, USER_ID, "test.other@gmail.com")).approved
+    ).toBe(0);
+    expect(promoterOwner()).toEqual({ user_id: null, claimed: 0 });
+    expect(claims()).toEqual([{ method: "INVITE_TOKEN", status: "PENDING" }]);
+    expect(
+      (await approvePendingInviteDomainClaims(db, USER_ID, "Test.Museum@gmail.com")).approved
+    ).toBe(1);
+    expect(promoterOwner()).toEqual({ user_id: USER_ID, claimed: 1 });
   });
 
   it("colleague on the same domain (the 317c3099 shape): PENDING at signup, approved on verify", async () => {

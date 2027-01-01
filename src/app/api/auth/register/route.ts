@@ -318,8 +318,9 @@ export async function POST(request: NextRequest) {
     let claimResult: ResolveClaimAtSignupResult | undefined;
 
     // OPE-1692 — a create_claim_invite link carries `invite=<token>`. Try it
-    // first: an exact invited-address match approves now; a colleague on the
-    // same organization domain is approved when they verify their email. Any
+    // first: the exact invited address, or a colleague on the same organization
+    // domain, is recorded PENDING and approved when they verify their email
+    // (OPE-1989: never at registration, before the address is proven). Any
     // other result falls through to resolveClaimAtSignup below, as before, and
     // is logged so a dead invite is visible rather than silent.
     let inviteHandled = false;
@@ -331,10 +332,7 @@ export async function POST(request: NextRequest) {
           userEmail: email,
           role,
         });
-        if (inv.kind === "redeemed") {
-          claim = { outcome: "approved", entityType: inv.entityType };
-          inviteHandled = true;
-        } else if (inv.kind === "pending_verification") {
+        if (inv.kind === "pending_verification") {
           claim = { outcome: "pending_verification", entityType: inv.entityType };
           inviteHandled = true;
         } else {

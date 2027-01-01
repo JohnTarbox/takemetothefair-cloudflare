@@ -11,7 +11,9 @@ vi.mock("@/lib/cloudflare", () => ({
   getCloudflareDb: () => ({
     select: () => ({
       from: () => ({
-        where: () => ({ limit: () => Promise.resolve(dbRows) }),
+        innerJoin: () => ({
+          where: () => ({ limit: () => Promise.resolve(dbRows) }),
+        }),
       }),
     }),
   }),
@@ -22,15 +24,23 @@ import { GET } from "../route";
 
 const FUTURE = new Date(Date.now() + 86_400_000);
 const PAST = new Date(Date.now() - 86_400_000);
-const doc = (over: Record<string, unknown> = {}) => ({
-  id: "d1",
-  r2Key: "event-documents/ev1/d1.pdf",
-  displayName: "Vendor application",
-  mimeType: "application/pdf",
-  sizeBytes: 21,
-  status: "live",
-  expiresAt: FUTURE,
-  ...over,
+const doc = (
+  over: Record<string, unknown> = {},
+  event: { eventStatus?: string; eventLifecycle?: string } = {}
+) => ({
+  eventStatus: "APPROVED",
+  eventLifecycle: "SCHEDULED",
+  ...event,
+  doc: {
+    id: "d1",
+    r2Key: "event-documents/ev1/d1.pdf",
+    displayName: "Vendor application",
+    mimeType: "application/pdf",
+    sizeBytes: 21,
+    status: "live",
+    expiresAt: FUTURE,
+    ...over,
+  },
 });
 const call = () =>
   GET(new NextRequest("https://x.test/api/event-documents/d1"), {
@@ -67,6 +77,22 @@ describe("GET /api/event-documents/[id]", () => {
     dbRows = [doc({ expiresAt: PAST })];
     expect((await call()).status).toBe(404);
     expect(bucketGet).not.toHaveBeenCalled();
+  });
+
+  it("OPE-1989: 404s a live form whose event is not publicly visible, without reading R2", async () => {
+    for (const ev of [
+      { eventStatus: "PENDING" },
+      { eventStatus: "REJECTED" }, // includes merged-away tombstones
+      { eventLifecycle: "CANCELLED" },
+      { eventLifecycle: "NO_SHOW" },
+    ]) {
+      bucketGet.mockClear();
+      dbRows = [doc({}, ev)];
+      expect((await call()).status, JSON.stringify(ev)).toBe(404);
+      expect(bucketGet).not.toHaveBeenCalled();
+    }
+    dbRows = [doc({}, { eventStatus: "TENTATIVE" })];
+    expect((await call()).status).toBe(200);
   });
 
   it("404s an unknown id", async () => {
