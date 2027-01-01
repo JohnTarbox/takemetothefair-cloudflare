@@ -3634,6 +3634,23 @@ export const HEARTBEAT_PROBES: HeartbeatProbe[] = [
       ),
   },
   {
+    // OPE-2024 — proof the daily uncited-confirmed sweep still RUNS. One
+    // admin_actions row per run, dry run included, so silence means the cron
+    // stopped, not that nothing was uncited. 48h = two daily cycles.
+    name: "uncited-confirmed-sweep",
+    ownerOpe: "OPE-2024",
+    label: "daily uncited-confirmed-dates sweep running",
+    priority: "P1",
+    expectedWindowHours: 48,
+    lastEvidenceAt: (db) =>
+      maxTs(
+        db,
+        adminActions,
+        adminActions.createdAt,
+        eq(adminActions.action, "event.uncited_confirmed_sweep")
+      ),
+  },
+  {
     // OPE-1239 — proof the CI-trigger watchdog still RUNS. Its normal output is
     // silence (no alert), which is indistinguishable from a dead watchdog, so it
     // stamps admin_actions `ci.trigger_watchdog.run` at most once an hour from

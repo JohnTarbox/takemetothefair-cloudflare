@@ -235,6 +235,7 @@ describe("OPE-975 — every probe's window is pinned", () => {
       "entity-duplicate-full-sweep": 48,
       // OPE-1205 — daily cron, one run row each; two cycles before it pages.
       "sync-stale-sweep": 48,
+      "uncited-confirmed-sweep": 48,
       "pending-contact-attach": 3,
       // OPE-1617 — hourly poll, one info row per run even with the flag off.
       "organizer-feed-poll": 3,

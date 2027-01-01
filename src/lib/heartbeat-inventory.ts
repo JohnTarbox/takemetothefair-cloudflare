@@ -174,6 +174,8 @@ export const HEARTBEAT_INVENTORY: Record<string, InventoryEntry> = {
   "cron:runScheduledPromoterOnboarding": { probes: ["promoter-onboarding"] },
   "cron:runScheduledRepliedLedgerCheck": { probes: ["replied-ledger-check"] },
   "cron:runScheduledSyncStaleSweep": { probes: ["sync-stale-sweep"] },
+  // OPE-2024 — daily; one run row per run, dry run included.
+  "cron:runScheduledUncitedConfirmedSweep": { probes: ["uncited-confirmed-sweep"] },
   // OPE-1239 — */10 CI-trigger watchdog; stamps a run row at most hourly.
   "cron:runScheduledCiTriggerWatchdog": { probes: ["ci-trigger-watchdog"] },
   "cron:runScheduledVendorCategoryWatch": { probes: ["vendor-category-watch"] },

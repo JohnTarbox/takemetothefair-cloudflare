@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import {
   gateDatesConfirmed,
+  gateRescheduledDatesConfirmed,
   isQualifyingDateCitation,
   organizerHostsFrom,
 } from "../dates-confirmed-gate";
@@ -52,6 +53,8 @@ describe("gateDatesConfirmed", () => {
 describe("which existing citations qualify", () => {
   it.each([
     ["an aggregator host", { sourceUrl: "https://www.lakesregion.org/e/1" }],
+    // OPE-2024 — a CT craft-fair listing site, missing from the list until then.
+    ["a craft-fair listing site", { sourceUrl: "https://ctcraftfairconnection.com/shows/x" }],
     ["a community submission", { sourceType: "user_submitted" }],
     ["a stale citation", { state: "stale" }],
     ["an end_date citation", { fieldName: "end_date" }],
@@ -122,5 +125,50 @@ describe("OPE-1231 — the promoter's own site is the organizer, even on an aggr
   it("isQualifyingDateCitation takes the same hosts (the sync-stale sweep's path)", () => {
     expect(isQualifyingDateCitation(freeport)).toBe(false);
     expect(isQualifyingDateCitation(freeport, hosts)).toBe(true);
+  });
+});
+
+describe("OPE-2024 — gateRescheduledDatesConfirmed", () => {
+  const NEW = new Date("2027-03-20T12:00:00Z");
+  const cite = (value: string, over: Partial<typeof organizer> = {}) => ({
+    ...organizer,
+    value,
+    ...over,
+  });
+
+  it("keeps TRUE when an organizer citation carries the new start date", () => {
+    const r = gateRescheduledDatesConfirmed({ newStartDate: NEW, citations: [cite("2027-03-20")] });
+    expect(r).toEqual({ value: true, downgraded: false });
+  });
+
+  it("matches a full ISO value on its date", () => {
+    const r = gateRescheduledDatesConfirmed({
+      newStartDate: NEW,
+      citations: [cite("2027-03-20T00:00:00Z")],
+    });
+    expect(r.value).toBe(true);
+  });
+
+  it("writes FALSE when the only citation is for the OLD date", () => {
+    // The unconditional `true` this replaces: the old date's citation stays
+    // active after a reschedule and would otherwise vouch for the new date.
+    const r = gateRescheduledDatesConfirmed({ newStartDate: NEW, citations: [cite("2027-03-13")] });
+    expect(r.value).toBe(false);
+    expect(r.warning).toMatch(/Rescheduled to 2027-03-20/);
+  });
+
+  it("writes FALSE when the new date's citation is from an aggregator", () => {
+    const r = gateRescheduledDatesConfirmed({
+      newStartDate: NEW,
+      citations: [cite("2027-03-20", { sourceUrl: "https://ctcraftfairconnection.com/x" })],
+    });
+    expect(r.value).toBe(false);
+  });
+
+  it("writes FALSE with no citations, and with no new date", () => {
+    expect(gateRescheduledDatesConfirmed({ newStartDate: NEW, citations: [] }).value).toBe(false);
+    expect(
+      gateRescheduledDatesConfirmed({ newStartDate: null, citations: [cite("2027-03-20")] }).value
+    ).toBe(false);
   });
 });

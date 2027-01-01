@@ -90,6 +90,7 @@ import { runScheduledNearDuplicateSweep } from "./near-duplicate-sweep-cron.js";
 import { runScheduledFullDuplicateSweep } from "./full-duplicate-sweep-cron.js";
 import { runScheduledCiTriggerWatchdog } from "./ci-trigger-watchdog.js";
 import { runScheduledSyncStaleSweep } from "./sync-stale-sweep.js";
+import { runScheduledUncitedConfirmedSweep } from "./uncited-confirmed-sweep.js";
 import { runScheduledPendingContactAttach } from "./inbound/pending-promoter-contact-attach.js";
 import { runScheduledFeedPoll, runScheduledPingedFeedPass } from "./feeds/schedule.js";
 import { ensureWeeklyDropSample } from "@takemetothefair/db-schema/feed-quality";
@@ -2228,6 +2229,10 @@ export default {
           // OPE-1205 — a synced row whose source went quiet (> N days, tunable)
           // stops claiming confirmed dates unless a qualifying citation backs it.
           ["sync-stale-sweep", () => runScheduledSyncStaleSweep(env)],
+          // OPE-2024 — any not-yet-over public row still claiming confirmed dates
+          // with no date citation at all. Dry run until tunable
+          // `uncited_confirmed_sweep_live` = 1 (John's go).
+          ["uncited-confirmed-sweep", () => runScheduledUncitedConfirmedSweep(env)],
           // OPE-75's daily CPI stale-red canary moved to its own "35 7 * * *"
           // branch (OPE-1690, 12-26 rework). Do not add it back to this batch.
           // OPE-510 §3 (2026-08-28) — newsletter list-balance canary.

@@ -53,14 +53,15 @@ const event = (
     status: string;
     mergedInto: string | null;
     startDate: string;
+    endDate: string | null;
     datesConfirmed: number;
     createdAt: string;
   }> = {}
 ) =>
   raw
     .prepare(
-      `INSERT INTO events (id, name, slug, promoter_id, status, merged_into, start_date, dates_confirmed, created_at)
-       VALUES (?, ?, ?, 'pr1', ?, ?, ?, ?, ?)`
+      `INSERT INTO events (id, name, slug, promoter_id, status, merged_into, start_date, end_date, dates_confirmed, created_at)
+       VALUES (?, ?, ?, 'pr1', ?, ?, ?, ?, ?, ?)`
     )
     .run(
       id,
@@ -69,6 +70,7 @@ const event = (
       over.status ?? "APPROVED",
       over.mergedInto ?? null,
       secs(over.startDate ?? "2026-10-01T00:00:00Z"),
+      over.endDate ? secs(over.endDate) : null,
       over.datesConfirmed ?? 1,
       secs(over.createdAt ?? "2026-08-01T00:00:00Z")
     );
@@ -125,6 +127,19 @@ describe("loadUncitedConfirmedDates — the predicate", () => {
   it("ignores events whose dates are not claimed as confirmed", async () => {
     event("e1", { datesConfirmed: 0 });
     expect((await loadUncitedConfirmedDates(db, NOW)).count).toBe(0);
+  });
+
+  it("OPE-2024 — counts a TENTATIVE row too: its page is public", async () => {
+    event("t1", { status: "TENTATIVE" });
+    expect((await loadUncitedConfirmedDates(db, NOW)).count).toBe(1);
+  });
+
+  it("OPE-2024 — counts an event that has started but not ended", async () => {
+    // Same window as the sweep: not yet over. A fair on its second day still
+    // shows its dates as confirmed.
+    event("running", { startDate: "2026-08-30T12:00:00Z", endDate: "2026-09-02T12:00:00Z" });
+    event("over", { startDate: "2026-08-20T12:00:00Z", endDate: "2026-08-22T12:00:00Z" });
+    expect((await loadUncitedConfirmedDates(db, NOW)).count).toBe(1);
   });
 
   it("ignores past events, tombstones and non-public rows", async () => {

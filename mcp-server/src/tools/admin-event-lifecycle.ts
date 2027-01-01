@@ -1,9 +1,21 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { eq, and, desc, or } from "drizzle-orm";
-import { events, adminActions, eventSlugHistory } from "../schema.js";
+import {
+  events,
+  adminActions,
+  eventSlugHistory,
+  eventDataCitations,
+  promoters,
+} from "../schema.js";
 import { EVENT_LIFECYCLE_VALUES, type EventLifecycle } from "@takemetothefair/constants";
-import { decodeHtmlEntities, normalizeEventDate, internalKeyToSend } from "@takemetothefair/utils";
+import {
+  decodeHtmlEntities,
+  normalizeEventDate,
+  internalKeyToSend,
+  gateRescheduledDatesConfirmed,
+  organizerHostsFrom,
+} from "@takemetothefair/utils";
 import { jsonContent, publicUrlFor, triggerIndexNow } from "../helpers.js";
 import {
   validateLifecycleTransition,
@@ -227,6 +239,7 @@ export function registerEventLifecycleTools(
       } = {};
       // OPE-1218 — an explicit previous pair wins over the row's current dates,
       // for the row whose dates were already moved by update_event.
+      let datesConfirmedWarning: string | undefined;
       const prevStart = previous_start_date
         ? new Date(previous_start_date)
         : (current.startDate ?? null);
@@ -242,7 +255,36 @@ export function registerEventLifecycleTools(
         dateUpdate.endDate = normalizeEventDate(new_end_date!);
         dateUpdate.previousStartDate = prevStart;
         dateUpdate.previousEndDate = prevEnd;
-        dateUpdate.datesConfirmed = true;
+        // OPE-2024 — TRUE only when a qualifying citation carries the new start
+        // date (the same rule as the admin route; see gateRescheduledDatesConfirmed).
+        const cites = await db
+          .select({
+            fieldName: eventDataCitations.fieldName,
+            state: eventDataCitations.state,
+            sourceType: eventDataCitations.sourceType,
+            sourceUrl: eventDataCitations.sourceUrl,
+            value: eventDataCitations.value,
+          })
+          .from(eventDataCitations)
+          .where(
+            and(
+              eq(eventDataCitations.eventId, event_id),
+              eq(eventDataCitations.fieldName, "start_date")
+            )
+          );
+        const [prom] = await db
+          .select({ website: promoters.website })
+          .from(events)
+          .leftJoin(promoters, eq(promoters.id, events.promoterId))
+          .where(eq(events.id, event_id))
+          .limit(1);
+        const gate = gateRescheduledDatesConfirmed({
+          newStartDate: dateUpdate.startDate ?? null,
+          citations: cites,
+          organizerHosts: organizerHostsFrom([prom?.website]),
+        });
+        dateUpdate.datesConfirmed = gate.value;
+        datesConfirmedWarning = gate.warning;
       } else if (to === "POSTPONED") {
         dateUpdate.startDate = null;
         dateUpdate.endDate = null;
@@ -326,6 +368,9 @@ export function registerEventLifecycleTools(
             previous_end_date: dateUpdate.previousEndDate?.toISOString() ?? null,
             indexnow_fired: indexNowFired,
             rolled_over_event_id: rolledOverEventId,
+            ...(datesConfirmedWarning
+              ? { warnings: { dates_confirmed: datesConfirmedWarning } }
+              : {}),
           }),
         ],
       };

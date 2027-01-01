@@ -53,12 +53,17 @@ async function call(
 }
 const draft = (b: Record<string, unknown>) => call(saveDraft, "/api/promoter/events/draft", b);
 
+const DATE_FIELDS = new Set(["start_date", "end_date"]);
 const cites = (eventId: string) =>
   db
     .select()
     .from(eventDataCitations)
     .where(eq(eventDataCitations.eventId, eventId))
     .all()
+    // OPE-2024: these routes also cite the organizer's dates; those rows are
+    // covered by promoter-date-citations-ope2024.test.ts, so this file reads
+    // only the vendor fields it owns.
+    .filter((c) => !DATE_FIELDS.has(c.fieldName))
     .sort((a, b) => a.fieldName.localeCompare(b.fieldName) || a.state.localeCompare(b.state));
 const active = (eventId: string) => cites(eventId).filter((c) => c.state === "active");
 
@@ -158,7 +163,16 @@ describe("OPE-1680 — promoter portal cites the vendor fields it stores", () =>
   it("POST /api/promoter/events with no vendor fields writes no citation", async () => {
     const res = await call(createEvent, "/api/promoter/events", BASE);
     expect(res.status).toBe(201);
-    expect(cites(res.body.id as string)).toEqual([]);
+    const id = res.body.id as string;
+    expect(cites(id)).toEqual([]);
+    // Landmark: the same event does have citation rows (its dates), so the
+    // empty result above comes from the vendor filter, not an empty table.
+    const all = db
+      .select()
+      .from(eventDataCitations)
+      .where(eq(eventDataCitations.eventId, id))
+      .all();
+    expect(all.map((c) => c.fieldName).sort()).toEqual(["end_date", "start_date"]);
   });
 
   it("draft create cites what it stores", async () => {

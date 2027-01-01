@@ -21,7 +21,10 @@
  */
 import { and, eq } from "drizzle-orm";
 import { citationSupersedeScope, eventDataCitations } from "@/lib/db/schema";
-import { buildSubmissionVendorCitations } from "@/lib/events/submission-vendor-citations";
+import {
+  buildSubmissionVendorCitations,
+  submissionCitationSourceUrl,
+} from "@/lib/events/submission-vendor-citations";
 import type { getCloudflareDb } from "@/lib/cloudflare";
 import { logError } from "@/lib/logger";
 
@@ -126,6 +129,71 @@ export async function citePromoterVendorFields(
     await logError(db, {
       source: `api/promoter/${values.route}:vendor-citations`,
       message: "vendor fee/deadline citation insert failed",
+      error: err,
+      context: { eventId: values.eventId, fields: rows.map((r) => r.fieldName) },
+    }).catch(() => {});
+  }
+}
+
+/**
+ * OPE-2024 — the organizer is also the source of the DATES it enters.
+ *
+ * Both promoter create routes store `dates_confirmed = true` (OPE-433: a
+ * promoter entering its own event is the strongest provenance we have), but
+ * nothing recorded that provenance. So the row looked exactly like a date nobody
+ * vouched for: it counted in the "confirmed with no citation" alert, and the
+ * daily uncited-confirmed sweep would unset it.
+ *
+ * Same shape as the vendor fields above: `user_submitted`, named after the
+ * promoter, at `submission://promoter-portal/<eventId>`. That source type does
+ * NOT qualify under the OPE-1200 write gate, deliberately, so an operator still
+ * can't mark other people's events confirmed on the strength of it. It only
+ * records that the organizer stated these dates.
+ */
+export interface PromoterDateValues {
+  eventId: string;
+  promoterName: string | null | undefined;
+  userId: string | null | undefined;
+  route: "events" | "draft";
+  /** Only the dates this write stored; pass null to skip a field. */
+  startDate: Date | null;
+  endDate: Date | null;
+  now: Date;
+}
+
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
+
+export function buildPromoterDateCitations(v: PromoterDateValues): NewCitation[] {
+  const sourceUrl = submissionCitationSourceUrl(v.eventId, null, PROMOTER_PORTAL_CHANNEL);
+  const fields: Array<{ fieldName: string; value: string }> = [];
+  if (v.startDate) fields.push({ fieldName: "start_date", value: ymd(v.startDate) });
+  if (v.endDate) fields.push({ fieldName: "end_date", value: ymd(v.endDate) });
+  return fields.map((f) => ({
+    id: crypto.randomUUID(),
+    eventId: v.eventId,
+    fieldName: f.fieldName,
+    value: f.value,
+    year: null,
+    sourceUrl,
+    sourceName: v.promoterName ?? null,
+    sourceType: "user_submitted" as const,
+    state: "active" as const,
+    notes: `Dates entered by the organizer via the promoter portal (api/promoter/${v.route}).`,
+    createdBy: v.userId || null,
+    createdAt: v.now,
+  }));
+}
+
+/** Best-effort, like `citePromoterVendorFields`: the event row is already durable. */
+export async function citePromoterDates(db: Db, values: PromoterDateValues): Promise<void> {
+  const rows = buildPromoterDateCitations(values);
+  if (rows.length === 0) return;
+  try {
+    await writeVendorCitationsSuperseding(db, rows);
+  } catch (err) {
+    await logError(db, {
+      source: `api/promoter/${values.route}:date-citations`,
+      message: "start/end date citation insert failed",
       error: err,
       context: { eventId: values.eventId, fields: rows.map((r) => r.fieldName) },
     }).catch(() => {});
