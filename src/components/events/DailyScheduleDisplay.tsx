@@ -196,6 +196,19 @@ export function formatRunDates(run: Pick<ScheduleRun, "first" | "last">): string
   return `${sameYear ? start.replace(/, \d{4}$/, "") : start} – ${end}`;
 }
 
+/** OPE-1993 — the hours/note cell of a schedule row. The date cell beside it
+ *  never shrinks or wraps (OPE-442), and an OPE-1898 run date such as
+ *  "Sat, Mar 13 – Mon, Mar 15, 2027:" is ~215px of a ~256px sidebar at
+ *  1024–1100px, leaving less than one word of room. A flex item's default
+ *  `min-width: auto` cannot shrink below its longest word, so the note ran out
+ *  of the card (53px past it at 1040px on production).
+ *
+ *  `flex-1` (basis 0) + `min-w-24`: the cell sits beside the date whenever 6rem
+ *  remains, and otherwise the row's `flex-wrap` drops it to its own full-width
+ *  line. A plain auto basis would drop every long note below its date at every
+ *  width. `break-words` covers a single unbreakable token (a URL). */
+const ROW_DETAIL_CELL = "flex-1 min-w-24 break-words";
+
 export function DailyScheduleDisplay({
   days,
   discontinuousDates = false,
@@ -406,7 +419,7 @@ function RecurringScheduleView({
               return (
                 <div
                   key={run.key}
-                  className={`flex items-start text-sm ${day.vendorOnly && showVendorDays === "badge" ? "text-amber-700" : ""}`}
+                  className={`flex flex-wrap items-start text-sm ${day.vendorOnly && showVendorDays === "badge" ? "text-amber-700" : ""}`}
                 >
                   {/* OPE-442 — `w-28` (7rem) was narrower than "Thu, Aug 13, 2026:",
                       so the date wrapped onto four lines and its last fragment
@@ -429,11 +442,11 @@ function RecurringScheduleView({
                     <span className="text-muted-foreground">Closed</span>
                   ) : showHours ? (
                     <span
-                      className={
+                      className={`${ROW_DETAIL_CELL} ${
                         day.vendorOnly && showVendorDays === "badge"
                           ? "text-amber-700"
                           : "text-foreground"
-                      }
+                      }`}
                     >
                       {/* DQ4: formatRange handles all four cases
                           (both known / either-known / neither). The "hours
@@ -462,7 +475,11 @@ function RecurringScheduleView({
                         ))}
                     </span>
                   ) : (
-                    note && <span className="text-muted-foreground text-sm">({note})</span>
+                    note && (
+                      <span className={`${ROW_DETAIL_CELL} text-muted-foreground text-sm`}>
+                        ({note})
+                      </span>
+                    )
                   )}
                 </div>
               );
