@@ -288,6 +288,8 @@ describe("card run looks BACK for its booth", () => {
       basis: "name",
       effect: "booth_written_from_card",
     });
+    // OPE-2020 — no upload target here, so the vendor's photo could not be saved.
+    expect(res.problems).toEqual(["Fern Hollow: the vendor photo could not be saved."]);
     const vendorId = res.cardPairings![0].vendorId!;
     const v = vendorRow(vendorId);
     expect(v.businessName).toBe("Fern Hollow");

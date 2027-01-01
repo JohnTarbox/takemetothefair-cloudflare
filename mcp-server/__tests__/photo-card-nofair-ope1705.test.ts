@@ -551,12 +551,12 @@ describe("OPE-2020 — receipts for the operator's own photos", () => {
         }))
       );
     for (const res of await both(() => env(cardReply()), {}, { attachmentRefs: refs(7) }))
-      expectTold(res, /2 photos were not looked at/);
+      expectTold(res, /2 images were not looked at/);
     db.delete(inboundEmails).run();
     db.delete(adminActions).run();
     // Past the intake's own count cap: stored, but never handed to the pipeline.
     for (const res of await both(() => env(cardReply()), {}, { attachmentRefs: refs(5, 4) }))
-      expectTold(res, /1 photo was not looked at/);
+      expectTold(res, /1 image was not looked at/);
   });
 
   it("still tells him when a photo was refused before it was stored", async () => {
@@ -573,6 +573,17 @@ describe("OPE-2020 — receipts for the operator's own photos", () => {
       ]);
     for (const res of await both(() => env(cardReply()), {}, { attachmentSkips: skip({}) }))
       expectTold(res, /big\.jpg: it was not saved/);
+    db.delete(inboundEmails).run();
+    db.delete(adminActions).run();
+    db.delete(inboundEmails).run();
+    db.delete(adminActions).run();
+    const untyped = {
+      name: "IMG_2.HEIC",
+      mimeType: "application/octet-stream",
+      reason: "unsupported-type",
+    };
+    for (const res of await both(() => env(cardReply()), {}, { attachmentSkips: skip(untyped) }))
+      expectTold(res, /IMG_2\.HEIC: it was not saved/);
     db.delete(inboundEmails).run();
     db.delete(adminActions).run();
     // A signature icon is not a photo he sent.

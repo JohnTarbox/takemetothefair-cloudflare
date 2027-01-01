@@ -1151,7 +1151,9 @@ function refusedPhotos(attachmentSkips: string | null): string[] {
         // Stored, just not read: already counted through attachment_refs.
         k?.reason !== "ocr-skipped:over-count-cap" &&
         (String(k?.mimeType).toLowerCase().startsWith("image/") ||
-          Boolean(k?.detectedFormat?.startsWith("image/")))
+          Boolean(k?.detectedFormat?.startsWith("image/")) ||
+          // Some mail apps send a photo as application/octet-stream.
+          /\.(jpe?g|png|gif|webp|hei[cf]|avif|tiff?|bmp|jxl|dng)$/i.test(k?.name ?? ""))
     )
     .map((k) => k.name || "a photo");
 }
@@ -1177,7 +1179,7 @@ function receiptProblems(
     ),
     ...(unread > 0
       ? [
-          `${unread} photo${unread === 1 ? " was" : "s were"} not looked at: we read up to ${MAX_PHOTOS_PER_EMAIL} per message. Please send ${unread === 1 ? "it" : "them"} again separately.`,
+          `${unread} image${unread === 1 ? " was" : "s were"} not looked at: we read up to ${MAX_PHOTOS_PER_EMAIL} per message. If ${unread === 1 ? "it was a photo" : "those were photos"} and not a signature logo, please send ${unread === 1 ? "it" : "them"} again separately.`,
         ]
       : []),
   ];

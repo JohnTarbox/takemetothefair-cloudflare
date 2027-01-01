@@ -249,33 +249,56 @@ export interface BoothPipelineResult {
   problems?: string[];
 }
 
-/** OPE-2020 — staged because something could not be read, not merely for approval. */
+/** OPE-2020 — held because the photo could not be read. */
 const UNREAD_STAGE_KINDS: ReadonlySet<string> = new Set<StageKind | CardStageKind>([
   "unclear",
   "booth_name_unreadable",
   "card_unreadable",
   "card_name_unreadable",
 ]);
-/** OPE-2020 — staged because a lookup failed, so nothing was written. */
-const CHECK_FAILED_STAGE_KINDS: ReadonlySet<string> = new Set<StageKind | CardStageKind>([
-  "booth_roster_check_failed",
-  "booth_vendor_check_failed",
-  "booth_domain_check_failed",
-  "card_match_check_failed",
+/**
+ * OPE-2020 — held for a person's decision, with every check answered: a normal
+ * outcome. An ALLOWLIST on purpose: a stage kind added later is reported until
+ * someone decides it is routine, so a new failure cannot go quiet by default.
+ */
+const DECISION_STAGE_KINDS: ReadonlySet<string> = new Set<StageKind | CardStageKind>([
+  "parse_salvaged", // read from a malformed answer; a person confirms it
+  "booth_below_threshold",
+  "booth_identifiable_minor",
+  "booth_not_at_a_stall",
+  "booth_name_generic",
+  "booth_name_echo",
+  "booth_new_vendor_uncorroborated",
+  "booth_new_vendor_roster_lookalike",
+  "booth_domain_ambiguous",
+  "booth_national_row",
+  "event_choice_ambiguous", // the handler's hold reason already keeps the receipt
+  "replay_stage_only",
+  "performer_unnamed",
+  "performer_unmatched",
+  "performer_not_on_roster",
+  "performer_identifiable_minor",
+  "card_name_generic",
+  "card_domain_ambiguous",
+  "card_name_only",
+  "card_roster_lookalike",
+  "card_unmatched",
 ]);
 
-/** OPE-2020 — held because a safety check gave no answer, under a stageKind also used for a real "no". */
+/** OPE-2020 — a safety check gave no answer, under a stageKind also used for a real "no". */
 function safetyCheckUnanswered(stageKind: string | null, id: BoothIdentification): boolean {
   return (
     (stageKind === "booth_not_at_a_stall" && id.mountedOn == null) ||
-    (stageKind === "booth_identifiable_minor" && id.identifiableMinor == null)
+    ((stageKind === "booth_identifiable_minor" || stageKind === "performer_identifiable_minor") &&
+      id.identifiableMinor == null)
   );
 }
 
-function stageProblem(photoName: string, stageKind: string | null): string[] {
+/** `stageKind` null = would have been written, but auto-write is off: a normal hold. */
+function stageProblem(photoName: string, stageKind: string | null, checkFailed = false): string[] {
   if (stageKind && UNREAD_STAGE_KINDS.has(stageKind))
     return [`${photoName}: we could not read it clearly, so it is held for review.`];
-  if (stageKind && CHECK_FAILED_STAGE_KINDS.has(stageKind))
+  if (checkFailed || (stageKind && !DECISION_STAGE_KINDS.has(stageKind)))
     return [`${photoName}: a check failed on our side, so nothing was saved from it.`];
   return [];
 }
@@ -1077,9 +1100,11 @@ export async function runBoothPipeline(
     ...staged.flatMap((x) =>
       x.id.failureReason
         ? []
-        : x.lookupFailed || safetyCheckUnanswered(x.stageKind, x.id)
-          ? stageProblem(x.photo.name, "booth_vendor_check_failed")
-          : stageProblem(x.photo.name, x.stageKind)
+        : stageProblem(
+            x.photo.name,
+            x.stageKind,
+            x.lookupFailed || safetyCheckUnanswered(x.stageKind, x.id)
+          )
     ),
     ...cardOutcomes.flatMap((c) =>
       c.kind === "stage" ? stageProblem(c.photo.name, c.stageKind) : []
@@ -1464,6 +1489,9 @@ export async function runBoothPipeline(
 
   if (cardPairings.some((o) => o.error))
     problems.push("Matching a business card to its booth photo failed.");
+  for (const o of cardPairings)
+    if (o.heroFailed)
+      problems.push(`${o.boothBusinessName ?? "A vendor"}: the vendor photo could not be saved.`);
 
   const cardNeedsReview =
     cardOutcomes.some((c) => c.kind === "stage") ||
