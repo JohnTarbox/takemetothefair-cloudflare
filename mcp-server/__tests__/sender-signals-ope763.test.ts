@@ -108,7 +108,8 @@ describe("extractSenderSignals — the classic tells", () => {
   it("captures a display name that disagrees with the address", () => {
     // `"Jordan Sample" <userquince@gmail.com>` is the whole reason the column exists.
     const s = extractSenderSignals(
-      hdr("mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass"),
+      // OPE-1987 — a record pass now needs the DMARC pass to name header.from.
+      hdr("mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass header.from=gmail.com"),
       email({ from: { name: "Jordan Sample", address: "userquince@gmail.com" } })
     );
     expect(s.fromDisplayName).toBe("Jordan Sample");
