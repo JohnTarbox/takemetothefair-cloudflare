@@ -25,11 +25,11 @@ import { extractSenderSignals } from "../src/email-handler.js";
 const CF_ALL_PASS_GMAIL =
   "mx.cloudflare.net; dkim=pass header.d=gmail.com header.s=20251104; " +
   "dmarc=pass header.from=gmail.com policy.dmarc=none; " +
-  "spf=pass (mx.cloudflare.net: domain of sender@gmail.com designates 192.0.2.1 as permitted sender) smtp.mailfrom=sender@gmail.com";
+  "spf=pass (mx.cloudflare.net: domain of user.alder@gmail.com designates 192.0.2.1 as permitted sender) smtp.mailfrom=user.alder@gmail.com";
 
 describe("MAIL1 — the record verdict is alignment-checked against the stored From", () => {
   it("all-pass AND aligned to the From → pass", () => {
-    expect(parseEmailAuthDetail(CF_ALL_PASS_GMAIL, "someone@gmail.com").verdict).toBe("pass");
+    expect(parseEmailAuthDetail(CF_ALL_PASS_GMAIL, "user.alder@gmail.com").verdict).toBe("pass");
   });
 
   it("all-pass but DMARC judged a DIFFERENT domain than the stored From → partial", () => {
@@ -55,7 +55,7 @@ describe("MAIL1 — the record verdict is alignment-checked against the stored F
   });
 
   it("a record pass is never stronger than the gate verdict for the same From", () => {
-    for (const from of ["a@gmail.com", "a@ctdeep.example", ""]) {
+    for (const from of ["user.alder@gmail.com", "a@ctdeep.example", ""]) {
       const rec = parseEmailAuthDetail(CF_ALL_PASS_GMAIL, from).verdict;
       if (rec === "pass") expect(parseEmailAuth(CF_ALL_PASS_GMAIL, from)).toBe("pass");
     }
@@ -72,7 +72,7 @@ describe("MAIL1 — the record verdict is alignment-checked against the stored F
     expect(extractSenderSignals(headers, parsed, "trusted@ctdeep.example").senderAuth).toBe(
       "partial"
     );
-    expect(extractSenderSignals(headers, parsed, "someone@gmail.com").senderAuth).toBe("pass");
+    expect(extractSenderSignals(headers, parsed, "user.alder@gmail.com").senderAuth).toBe("pass");
   });
 });
 
