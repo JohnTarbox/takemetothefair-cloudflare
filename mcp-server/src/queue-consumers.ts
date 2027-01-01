@@ -90,7 +90,15 @@ export async function recordEmailSent(
   });
 }
 
-/** Drop ledger rows older than the dedup window so the table stays bounded. */
+/**
+ * Drop ledger rows older than the dedup window so the table stays bounded.
+ *
+ * OPE-2017: this is also the only exit for a bounced auth email (`outranks()`
+ * never downgrades a bounce). The `undelivered_auth_email` queue caps its depth
+ * at `UNDELIVERED_AUTH_AGE_CAP_DAYS` (360, src/lib/analytics-overview/queue-drain.ts),
+ * below this TTL, so a prune is never read as the queue draining. Lowering the
+ * TTL to 360 days or less breaks that; the OPE-2017 test pins the order.
+ */
 export async function pruneEmailLedger(db: Db, ttlMs: number, now: number): Promise<void> {
   await db.delete(emailSendLedger).where(lt(emailSendLedger.sentAt, new Date(now - ttlMs)));
 }

@@ -1874,6 +1874,12 @@ function QueueDrainRatiosCardView({ snapshot }: { snapshot: OverviewSnapshot }) 
                         · flows not measured: {q.unmeasured.flows}
                       </span>
                     )}
+                    {/* OPE-2017 — measured, but deliberately never red; say why. */}
+                    {q.alarmExemption && (
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        · never alarms: {q.alarmExemption}
+                      </span>
+                    )}
                   </td>
                   {/* OPE-1131 — a flow that was never measured says so, not "0". */}
                   <td className="text-right py-1.5" title={q.unmeasured?.depth}>
@@ -1898,7 +1904,9 @@ function QueueDrainRatiosCardView({ snapshot }: { snapshot: OverviewSnapshot }) 
                       (q.drainRatio7d === null
                         ? q.outflow7d === null
                           ? "outflow not yet computable"
-                          : "no inflow in 7d — ratio undefined"
+                          : // OPE-2017 — permanent where arrivals are never counted
+                            // (venues_geocode_parked). FROZEN reads 7d out, not this.
+                            "no inflow counted in 7d, so no ratio. Some queues never count arrivals. FROZEN reads 7d out, not the ratio."
                         : undefined)
                     }
                   >
