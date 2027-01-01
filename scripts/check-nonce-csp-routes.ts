@@ -57,6 +57,11 @@ export const PROTECTED_DIRS = [
   "suggest-event",
   "dashboard",
   "verify-email",
+  // OPE-1990 — token-bearing pages.
+  "claim",
+  "feedback",
+  "submit-event",
+  "unsubscribe",
 ];
 
 /** Public pages that must KEEP the next.config policy (and not get a nonce). */
@@ -72,7 +77,10 @@ const PUBLIC_SAMPLES = [
   "/blog/some-post",
   "/vendor-guide",
   "/for-vendors",
-  "/submit-event/tok",
+  // OPE-1990 — near-misses of the token prefixes stay public.
+  "/claims-policy",
+  "/feedbacks",
+  "/submit-events",
 ];
 
 const SEGMENT_FILES = new Set(["page.tsx", "page.ts", "layout.tsx", "layout.ts"]);

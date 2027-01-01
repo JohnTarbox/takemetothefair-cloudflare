@@ -41,6 +41,14 @@ const PROTECTED = [
   "/suggest-event",
   "/dashboard",
   "/dashboard/settings",
+  // OPE-1990 — token-bearing pages.
+  "/claim/vendor/some-vendor",
+  "/claim/verify/vendor/some-vendor",
+  "/feedback/tok",
+  "/feedback/thanks",
+  "/submit-event/tok",
+  "/unsubscribe",
+  "/unsubscribe/e/t",
 ];
 
 describe("OPE-1380 — protected routes get a per-request nonce CSP", () => {

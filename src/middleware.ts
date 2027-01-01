@@ -152,6 +152,11 @@ export const config = {
     "/promoter/:path*",
     "/suggest-event/:path*",
     "/dashboard/:path*",
+    // OPE-1990 — token-bearing pages.
+    "/claim/:path*",
+    "/feedback/:path*",
+    "/submit-event/:path*",
+    "/unsubscribe/:path*",
   ],
 };
 

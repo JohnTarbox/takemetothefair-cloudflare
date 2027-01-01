@@ -58,6 +58,12 @@ export const NONCE_CSP_PREFIXES = [
   "/promoter",
   "/suggest-event",
   "/dashboard",
+  // OPE-1990 — token-bearing pages: the token in the URL is the credential, so
+  // they get the same protection as the signed-in routes.
+  "/claim",
+  "/feedback",
+  "/submit-event",
+  "/unsubscribe",
 ] as const;
 
 export function isNonceCspPath(pathname: string): boolean {
