@@ -49,4 +49,13 @@ describe("suggest-event link fields (OPE-1988)", () => {
       expect(r.data.applicationUrl).toBe("");
     }
   });
+
+  it("nulls an over-long link instead of failing the submission", () => {
+    const r = submitEventSchema.safeParse({
+      ...base,
+      ticketUrl: "https://fair.test/?" + "a".repeat(3000),
+    });
+    expect(r.success).toBe(true);
+    if (r.success) expect(r.data.ticketUrl).toBeNull();
+  });
 });

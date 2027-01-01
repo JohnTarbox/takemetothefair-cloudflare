@@ -20,15 +20,19 @@ import { decodeHtmlEntities } from "@/lib/utils";
  * whole event (the URL import path is meant to be resilient). `""` passes
  * through unchanged, as before.
  */
+const MAX_LINK_LENGTH = 2048;
+
 function optionalLink(opts: { allowMailto?: boolean } = {}) {
   return z
     .string()
-    .max(2048)
     .nullable()
     .optional()
-    .transform((v) =>
-      v === undefined || v === null || v === "" ? v : (safeHref(v, opts) ?? null)
-    );
+    .transform((v) => {
+      if (v === undefined || v === null || v === "") return v;
+      // Over-long counts as unusable too: nulled, not a 400 for the event.
+      if (v.length > MAX_LINK_LENGTH) return null;
+      return safeHref(v, opts) ?? null;
+    });
 }
 
 export const eventDaySchema = z.object({
