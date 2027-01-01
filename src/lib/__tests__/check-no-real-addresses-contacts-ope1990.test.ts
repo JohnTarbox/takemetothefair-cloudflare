@@ -28,6 +28,7 @@ describe("OPE-1990 contact ratchet", () => {
     for (const t of [
       phone("207", "555", "0142"),
       phone("800", "000", "0000"),
+      `(555) ${"987"}-6543`,
       phone("603", "123", "4567"),
       street("123", "Main", "St"),
       street("1", "Main", "Street"),
@@ -53,7 +54,14 @@ describe("OPE-1990 contact ratchet", () => {
   it("only scans test and fixture files", () => {
     const t = phone("207", "398", "7714");
     expect(scanContacts("src/lib/contact.ts", t, none)).toEqual([]);
-    for (const f of [FIX, "e2e/a.spec.ts", "src/x.test.tsx", "mcp-server/__tests__/y.ts"]) {
+    for (const f of [
+      FIX,
+      "e2e/a.spec.ts",
+      "src/x.test.tsx",
+      "mcp-server/__tests__/y.ts",
+      "src/test/mocks/db.ts",
+      "scripts/seed.ts",
+    ]) {
       expect(CONTACT_SCOPE.test(f), f).toBe(true);
     }
   });

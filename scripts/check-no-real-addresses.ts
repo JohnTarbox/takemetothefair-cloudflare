@@ -34,7 +34,9 @@
  *     "123 Main St", any street named Example/Fake/Test/Sample);
  *   - every value present when the ratchet was set is in
  *     scripts/pii-fixture-baseline.json, stored as a truncated SHA-256 so the
- *     baseline file republishes nothing;
+ *     file doesn't list them in clear text. This is NOT secrecy: a 10-digit
+ *     phone number can be brute-forced from its hash, so never baseline a
+ *     value that must stay private — remove it from the fixture instead;
  *   - anything else — a NEW phone number or street address in a test or
  *     fixture file — fails the build.
  *
@@ -138,7 +140,8 @@ export function scanText(file: string, text: string): Finding[] {
 }
 
 /** Test and fixture files — where contact details get pasted from real mail. */
-export const CONTACT_SCOPE = /(^|\/)(__tests__|e2e|fixtures?)\/|\.(test|spec)\.[cm]?[jt]sx?$/;
+export const CONTACT_SCOPE =
+  /(^|\/)(__tests__|e2e|fixtures?)\/|^src\/test\/|^scripts\/seed[^/]*$|\.(test|spec)\.[cm]?[jt]sx?$/;
 
 const PHONE = /(?<![\d-])\(?([2-9]\d{2})\)?[-. ]?(\d{3})[-. ](\d{4})(?![\d-])/g;
 
@@ -150,7 +153,7 @@ const ADDRESS = new RegExp(
 );
 
 export function isFakePhone(area: string, exchange: string, line: string): boolean {
-  if (exchange === "555") return true; // the NANP fiction exchange (555-01xx and the rest)
+  if (exchange === "555" || area === "555") return true; // the NANP fiction exchange (555-01xx and the rest)
   const digits = area + exchange + line;
   if (new Set(digits).size <= 2) return true; // 800-000-0000, 222-222-2222
   const sub = exchange + line;
@@ -158,7 +161,7 @@ export function isFakePhone(area: string, exchange: string, line: string): boole
 }
 
 export function isFakeAddress(addr: string): boolean {
-  if (/\b(Example|Fake|Test|Sample|Nowhere|Anytown|Elm)\b/i.test(addr)) return true;
+  if (/\b(Example|Fake|Test|Sample|Nowhere|Anytown)\b/i.test(addr)) return true;
   return /^(1|12|123|1234|100) Main (St|Street)$/i.test(addr);
 }
 
@@ -235,7 +238,7 @@ function main(): void {
     const next = [...new Set([...baselineDoc.hashes, ...contacts.map((c) => c.hash)])].sort();
     writeFileSync(BASELINE_PATH, JSON.stringify({ ...baselineDoc, hashes: next }, null, 2) + "\n");
     console.log(`check-no-real-addresses: baseline ${baselineDoc.hashes.length} → ${next.length}`);
-    return;
+    contacts.length = 0; // now baselined; the email findings below still fail
   }
   if (contacts.length > 0) {
     console.error(
