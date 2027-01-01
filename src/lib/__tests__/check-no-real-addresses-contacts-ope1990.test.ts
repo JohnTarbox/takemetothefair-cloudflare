@@ -39,6 +39,13 @@ describe("OPE-1990 contact ratchet", () => {
     }
   });
 
+  it("still reads a number straight after '=' in a 20x area code (QP decoding must not eat it)", () => {
+    const n = ["207", "398", "7714"].join("-");
+    for (const t of [`?phone=${n}`, `x=${n}`, `data-phone=${n}`]) {
+      expect(scanContacts(FIX, t, none), t).toHaveLength(1);
+    }
+  });
+
   it("a +1 prefix is the same number for the baseline", () => {
     const base = new Set([contactHash("phone", ["207", "398", "7714"].join("-"))]);
     expect(scanContacts(FIX, `+1 ${["207", "398", "7714"].join("-")}`, base)).toEqual([]);
