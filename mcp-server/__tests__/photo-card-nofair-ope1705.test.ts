@@ -584,7 +584,10 @@ describe("OPE-2020 — receipts for the operator's own photos", () => {
       expect(res.suppressReply).toBe(true);
   });
 
-  it("still tells him when the is-this-a-booth check got no answer", async () => {
+  it.each([
+    ["booth", false],
+    ["child", null],
+  ])("still tells him when the %s check got no answer", async (_which, minor) => {
     const e = env(cardReply(), { kind: "booth" });
     let calls = 0;
     const ai = e.AI!;
@@ -594,6 +597,7 @@ describe("OPE-2020 — receipts for the operator's own photos", () => {
         business_name: "Fern Hollow Soaps",
         confidence: 1,
         products: ["soap"],
+        identifiable_minor: minor,
       },
     };
     e.AI = {

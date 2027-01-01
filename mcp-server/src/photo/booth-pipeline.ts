@@ -264,6 +264,14 @@ const CHECK_FAILED_STAGE_KINDS: ReadonlySet<string> = new Set<StageKind | CardSt
   "card_match_check_failed",
 ]);
 
+/** OPE-2020 — held because a safety check gave no answer, under a stageKind also used for a real "no". */
+function safetyCheckUnanswered(stageKind: string | null, id: BoothIdentification): boolean {
+  return (
+    (stageKind === "booth_not_at_a_stall" && id.mountedOn == null) ||
+    (stageKind === "booth_identifiable_minor" && id.identifiableMinor == null)
+  );
+}
+
 function stageProblem(photoName: string, stageKind: string | null): string[] {
   if (stageKind && UNREAD_STAGE_KINDS.has(stageKind))
     return [`${photoName}: we could not read it clearly, so it is held for review.`];
@@ -1069,7 +1077,7 @@ export async function runBoothPipeline(
     ...staged.flatMap((x) =>
       x.id.failureReason
         ? []
-        : x.lookupFailed || (x.stageKind === "booth_not_at_a_stall" && x.id.mountedOn === null)
+        : x.lookupFailed || safetyCheckUnanswered(x.stageKind, x.id)
           ? stageProblem(x.photo.name, "booth_vendor_check_failed")
           : stageProblem(x.photo.name, x.stageKind)
     ),
