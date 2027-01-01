@@ -146,7 +146,7 @@ const nextConfig = {
     // Keep this list equal to NONCE_CSP_PREFIXES — scripts/check-nonce-csp-
     // routes.ts compiles this source and fails CI on any drift.
     const NONCE_CSP_EXCLUDED_SOURCE =
-      "/((?!(?:admin|login|register|forgot-password|reset-password|verify-email|vendor|promoter|suggest-event|dashboard)(?:/|$)).*)";
+      "/((?!(?:admin|login|register|forgot-password|reset-password|verify-email|vendor|promoter|suggest-event|dashboard|claim|feedback|submit-event|unsubscribe)(?:/|$)).*)";
 
     const publicCsp = {
       key: "Content-Security-Policy",
