@@ -18,11 +18,12 @@ import {
 
 const SCHEMA_SQL = `
   CREATE TABLE inbound_emails (
-    id TEXT PRIMARY KEY, received_at INTEGER NOT NULL, photos_stored INTEGER
+    id TEXT PRIMARY KEY, received_at INTEGER NOT NULL, photos_stored INTEGER,
+    attachment_refs TEXT
   );
   CREATE TABLE admin_actions (
     id TEXT PRIMARY KEY, action TEXT NOT NULL, target_type TEXT NOT NULL DEFAULT 'inbound_email',
-    target_id TEXT NOT NULL, created_at INTEGER
+    target_id TEXT NOT NULL, payload_json TEXT, created_at INTEGER
   );
 `;
 
@@ -39,15 +40,31 @@ beforeEach(() => {
   seq = 0;
 });
 
-function email(id: string, photosStored: number | null, hoursAgo = 24) {
+function email(id: string, photosStored: number | null, hoursAgo = 24, images = 1) {
+  const refs = Array.from({ length: images }, (_, i) => ({
+    key: `${id}/p${i + 1}.jpg`,
+    mimeType: "image/jpeg",
+  }));
   raw
-    .prepare("INSERT INTO inbound_emails (id, received_at, photos_stored) VALUES (?, ?, ?)")
-    .run(id, Math.floor(NOW.getTime() / 1000) - hoursAgo * 3600, photosStored);
+    .prepare(
+      "INSERT INTO inbound_emails (id, received_at, photos_stored, attachment_refs) VALUES (?, ?, ?, ?)"
+    )
+    .run(
+      id,
+      Math.floor(NOW.getTime() / 1000) - hoursAgo * 3600,
+      photosStored,
+      JSON.stringify(refs)
+    );
 }
-function action(targetId: string, name: string) {
+function action(targetId: string, name: string, payload: Record<string, unknown> = {}, photo = 1) {
   raw
-    .prepare("INSERT INTO admin_actions (id, action, target_id) VALUES (?, ?, ?)")
-    .run(`a${++seq}`, name, targetId);
+    .prepare("INSERT INTO admin_actions (id, action, target_id, payload_json) VALUES (?, ?, ?, ?)")
+    .run(
+      `a${++seq}`,
+      name,
+      targetId,
+      JSON.stringify({ photo_key: `${targetId}/p${photo}.jpg`, ...payload })
+    );
 }
 
 describe("photo-intake:acked-unstored — OPE-1992", () => {
@@ -87,6 +104,42 @@ describe("photo-intake:acked-unstored — OPE-1992", () => {
   it("ignores rows that never ran the attach path (photos_stored NULL)", async () => {
     email("other", null);
     expect((await loadUnstoredPhotoIntakes(db)).count).toBe(0);
+  });
+
+  it("a FAILED decision does not account for the photo (the 7 real vision failures)", async () => {
+    email("vision-threw", 0);
+    action("vision-threw", "vendor.photo_proposed", { failure_reason: "ai-run-threw: 8007" });
+    email("card-threw", 0);
+    action("card-threw", "vendor.card_proposed", { failure_reason: "card-ai-run-threw" });
+    expect((await loadUnstoredPhotoIntakes(db)).count).toBe(2);
+  });
+
+  it("gallery_attached counts only when the attach succeeded (review of #2068)", async () => {
+    email("attach-failed", 0);
+    action("attach-failed", "photo.gallery_attached", {
+      attached: false,
+      failure: "r2 put failed",
+    });
+    email("held", 0);
+    action("held", "photo.gallery_attached", { attached: false, failure: "held: ambiguous fair" });
+    email("attached", 0);
+    action("attached", "photo.gallery_attached", { attached: true });
+    expect((await loadUnstoredPhotoIntakes(db)).count).toBe(2);
+  });
+
+  it("one decided photo does not cover an undecided second one", async () => {
+    email("two", 0, 24, 2);
+    action("two", "vendor.photo_autowritten", {}, 1); // photo 2's auto-write failed, no row
+    expect((await loadUnstoredPhotoIntakes(db)).count).toBe(1);
+    action("two", "vendor.card_applied", {}, 2);
+    expect((await loadUnstoredPhotoIntakes(db)).count).toBe(0);
+  });
+
+  it("a card paired AND applied is still one photo, not two", async () => {
+    email("card2", 0, 24, 2);
+    action("card2", "vendor.card_applied", {}, 1);
+    action("card2", "vendor.card_paired", {}, 1);
+    expect((await loadUnstoredPhotoIntakes(db)).count).toBe(1);
   });
 
   it("accounts for every decision the snap status page knows, so a new one is covered", () => {

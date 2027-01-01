@@ -69,31 +69,57 @@ export async function loadUnstoredPhotoIntakes(db: Db): Promise<UnstoredPhotoInt
   // already carries `target_id = inbound_emails.id`, so the fact is recorded and
   // does not need to be recorded twice (and two copies could disagree).
   //
-  // OPE-1992 — the exclusion named ONE decision, and the lane grew five more.
-  // Booth photos auto-written to a vendor profile (`vendor.photo_autowritten`)
-  // and business cards (`vendor.card_applied` / `_proposed` / `_paired`) also
-  // store 0 GALLERY photos on purpose, and each still records its decision on
-  // the email's id. All 63 emails behind the 2027-01-01 P0 carried one of those
-  // (re-read in prod D1: 50 autowritten, 10 card_applied, 5 card_paired, 3
-  // card_proposed; 0 with no decision at all). So the red was the detector
-  // missing new outcomes, not photos lost. It now excludes ANY per-photo
-  // decision in SNAP_DECISION_ACTIONS, the single map the snap status page
+  // OPE-1992 — the exclusion named ONE decision, and the lane grew more: booth
+  // photos auto-written to a vendor (`vendor.photo_autowritten`) and business
+  // cards (`vendor.card_*`) store 0 GALLERY photos on purpose. 56 of the 63
+  // emails behind the 2027-01-01 P0 were exactly that.
+  //
+  // So an email is now accounted for PER PHOTO: every image it carried (the
+  // same filter the lane uses, `imageRefs` in mcp-server photo-intake.ts) must
+  // have a SUCCESSFUL decision row keyed by its photo_key. Not any decision:
+  //   - a row with `failure_reason` is a failed decision (vision threw or gave
+  //     no JSON) — the photo went nowhere. 7 such emails were hidden on main,
+  //     because the old exclusion accepted a failed `vendor.photo_proposed`;
+  //   - `photo.gallery_attached` is written for held and failed attaches too,
+  //     so it counts only with `attached: true` (independent review, #2068);
+  //   - one decided photo does not cover an undecided second one.
+  // The decision list is SNAP_DECISION_ACTIONS, the map the snap status page
   // already reads, so a decision added there is accounted for here too.
   const decisionList = sql.join(
     PHOTO_DECISION_ACTIONS.map((a) => sql`${a}`),
     sql`, `
   );
+  const decidedPhotos = sql`(
+    SELECT COUNT(DISTINCT json_extract(aa.payload_json, '$.photo_key'))
+    FROM admin_actions aa
+    WHERE aa.target_id = ${inboundEmails.id}
+      AND aa.action IN (${decisionList})
+      AND json_extract(aa.payload_json, '$.failure_reason') IS NULL
+      AND NOT (
+        aa.action = 'photo.gallery_attached'
+        AND coalesce(json_extract(aa.payload_json, '$.attached'), 0) <> 1
+      )
+  )`;
+  const imagesCarried = sql`(
+    SELECT COUNT(*)
+    FROM json_each(
+      CASE WHEN json_valid(${inboundEmails.attachmentRefs})
+        THEN ${inboundEmails.attachmentRefs} ELSE '[]' END
+    ) j
+    WHERE lower(json_extract(j.value, '$.mimeType')) LIKE 'image/%'
+      AND coalesce(json_extract(j.value, '$.ocrSkipped'), 0) = 0
+  )`;
   const [r] = await db
     .select({
       n: sql<number | null>`count(*)`,
       oldest: sql<number | null>`min(${inboundEmails.receivedAt})`,
     })
-    .from(inboundEmails).where(sql`${inboundEmails.photosStored} = 0
-          AND NOT EXISTS (
-            SELECT 1 FROM admin_actions aa
-            WHERE aa.target_id = ${inboundEmails.id}
-              AND aa.action IN (${decisionList})
-          )`);
+    .from(inboundEmails)
+    .where(
+      // max(1, …): an email that stored 0 with no readable image list still
+      // needs at least one successful decision to count as accounted for.
+      sql`${inboundEmails.photosStored} = 0 AND ${decidedPhotos} < max(1, ${imagesCarried})`
+    );
 
   const count = Number(r?.n ?? 0);
   return {
