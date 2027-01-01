@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth";
 import { getCloudflareEnv } from "@/lib/cloudflare";
-import { resolveGoogleMapsUrl } from "@/lib/google-maps";
+import { classifyGoogleMapsUrl, resolveGoogleMapsUrl } from "@/lib/google-maps";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 
 export async function POST(request: Request) {
@@ -28,15 +28,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "url field is required" }, { status: 400 });
   }
 
-  // Validate it looks like a Google Maps or share URL
-  const validDomains = [
-    "google.com/maps",
-    "maps.google.com",
-    "maps.app.goo.gl",
-    "goo.gl/maps",
-    "share.google",
-  ];
-  if (!validDomains.some((d) => url.includes(d))) {
+  // OPE-1988 (SSRF1): exact hostname check on the parsed URL, not a substring.
+  if (classifyGoogleMapsUrl(url) === null) {
     return NextResponse.json({ error: "URL must be a Google Maps link" }, { status: 400 });
   }
 

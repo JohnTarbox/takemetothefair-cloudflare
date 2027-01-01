@@ -1,7 +1,8 @@
 export const dynamic = "force-dynamic";
 import { NextResponse } from "next/server";
 import { and, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import { classifyUrlHealth, isActionable, type UrlHealthResult } from "@/lib/goodwill/url-health";
+import { isActionable } from "@/lib/goodwill/url-health";
+import { fetchCanonicalDate } from "@/lib/event-date-drift/fetch-canonical-date";
 import { isAuthorized } from "@/lib/api-auth";
 import { classifySweepOutcome } from "@/lib/goodwill/sweep-outcome";
 import {
@@ -11,8 +12,6 @@ import {
 } from "@/lib/goodwill/drift-candidates";
 import { getCloudflareDb } from "@/lib/cloudflare";
 import { eventDateDriftFindings, events, promoters, urlHealthChecks } from "@/lib/db/schema";
-import { parseJsonLd } from "@/lib/schema-org";
-import { SCRAPER_USER_AGENT } from "@takemetothefair/constants";
 import { logError } from "@/lib/logger";
 
 // Periodic re-verification sweep. Hits a slice of APPROVED upcoming events,
@@ -47,8 +46,6 @@ function sameHost(a: string | null, b: string | null): boolean {
 const FETCH_WINDOW_DAYS_MIN = 30;
 const FETCH_WINDOW_DAYS_MAX = 90;
 const DRIFT_THRESHOLD_DAYS = 1;
-const FETCH_TIMEOUT_MS = 15_000;
-
 interface SweepResult {
   scanned: number;
   drift_recorded: number;
@@ -64,83 +61,6 @@ interface SweepResult {
   /** OPE-860 — URLs whose verdict an operator should look at. */
   url_health_actionable: number;
   next_cursor: number | null;
-}
-
-/**
- * OPE-860 — this used to return `{null, null}` for FOUR different things: a
- * non-2xx, a 200 with no readable date, a DNS failure and a timeout. All four
- * then classified as `fetch-failed` and incremented one counter, which is why a
- * domain sold to a casino affiliate was, in our data, the same event as a
- * network blip. It now reports the health verdict alongside the date, so the
- * caller can tell those apart and persist the distinction.
- */
-async function fetchCanonicalDate(url: string): Promise<{
-  canonicalStartDate: Date | null;
-  htmlExcerpt: string | null;
-  health: UrlHealthResult;
-  httpStatus: number | null;
-}> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      headers: { "User-Agent": SCRAPER_USER_AGENT },
-      signal: controller.signal,
-      redirect: "follow",
-    });
-    if (!res.ok) {
-      return {
-        canonicalStartDate: null,
-        htmlExcerpt: null,
-        health: classifyUrlHealth({ reachedOrigin: true, status: res.status, html: null }),
-        httpStatus: res.status,
-      };
-    }
-    const html = await res.text();
-    // Classified from the FULL body, once, before any date parsing — the health
-    // question ("is this still an event page?") is independent of whether we
-    // could read a date off it, and conflating them is the bug being fixed.
-    const health = classifyUrlHealth({ reachedOrigin: true, status: res.status, html });
-    // Strip to JSON-LD blocks first — schema.org parser is reliable.
-    const ldMatches = html.match(/<script[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi);
-    if (ldMatches) {
-      for (const block of ldMatches) {
-        const json = block.replace(/<script[^>]*>|<\/script>/gi, "").trim();
-        try {
-          const parsed = parseJsonLd(JSON.parse(json));
-          if (parsed.data?.startDate) {
-            // schema.org startDate is ISO 8601; new Date handles both date-
-            // only and full timestamp variants.
-            const d = new Date(parsed.data.startDate);
-            if (!isNaN(d.getTime())) {
-              return {
-                canonicalStartDate: d,
-                htmlExcerpt: block.slice(0, 500),
-                health,
-                httpStatus: res.status,
-              };
-            }
-          }
-        } catch {
-          // Malformed JSON-LD — keep trying other blocks
-        }
-      }
-    }
-    // Fallback: look for a visible date in OG metadata or microdata. Skip
-    // for v1; if drift detection misses these the admin can still manually
-    // verify the source. Future enhancement: og:event:start_time, microdata.
-    return { canonicalStartDate: null, htmlExcerpt: null, health, httpStatus: res.status };
-  } catch {
-    // Never reached the origin: DNS, TLS, timeout, abort.
-    return {
-      canonicalStartDate: null,
-      htmlExcerpt: null,
-      health: classifyUrlHealth({ reachedOrigin: false, status: null, html: null }),
-      httpStatus: null,
-    };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export async function POST(request: Request): Promise<NextResponse> {

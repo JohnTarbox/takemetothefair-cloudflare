@@ -8,7 +8,12 @@
 // header parsing for JPEG SOF0 / PNG IHDR / WebP VP8X.
 
 import { SCRAPER_USER_AGENT } from "@takemetothefair/constants";
-import { guardedFetch, GUARDED_HTML_MAX_BYTES } from "@takemetothefair/site-fetch";
+import {
+  guardedFetch,
+  GUARDED_HTML_MAX_BYTES,
+  GUARDED_IMAGE_MAX_BYTES,
+  isGuardedFetchError,
+} from "@takemetothefair/site-fetch";
 import { parseImageDimensions, looksLikeLogo } from "./image-dimensions";
 
 export const FETCH_TIMEOUT_MS = 15_000;
@@ -270,6 +275,42 @@ async function probeImageDimensions(
  * source URL (e.g. via shouldIngestFromSource) — this helper just runs
  * the GET with the project's polite-bot UA + a finite timeout.
  */
+/**
+ * OPE-1988 (SSRF3) — download an image we did not choose (an og:image or a
+ * hero candidate read off a third-party page) through the OPE-1370 guard:
+ * every redirect hop is host-checked and the body read aborts past
+ * `maxBytes`, instead of `fetch(…, { redirect: "follow" })` + a whole
+ * `arrayBuffer()` and a size check after the fact.
+ *
+ * Never throws; `reason` is "HTTP <status>", the guard's error code
+ * (`blocked_host`, `too_large`, `timeout`, …) or "network".
+ */
+export async function downloadImageBytes(
+  url: string,
+  opts: {
+    maxBytes?: number;
+    timeoutMs?: number;
+    userAgent?: string;
+    fetchImpl?: typeof fetch;
+  } = {}
+): Promise<{ ok: true; bytes: ArrayBuffer } | { ok: false; reason: string }> {
+  try {
+    const res = await guardedFetch(url, {
+      maxBytes: opts.maxBytes ?? GUARDED_IMAGE_MAX_BYTES,
+      timeoutMs: opts.timeoutMs ?? FETCH_TIMEOUT_MS,
+      headers: { "User-Agent": opts.userAgent ?? SCRAPER_USER_AGENT },
+      fetchImpl: opts.fetchImpl,
+    });
+    if (!res.ok) {
+      res.cancel();
+      return { ok: false, reason: `HTTP ${res.status}` };
+    }
+    return { ok: true, bytes: await res.arrayBuffer() };
+  } catch (e) {
+    return { ok: false, reason: isGuardedFetchError(e) ? e.code : "network" };
+  }
+}
+
 export async function fetchPageHtml(url: string): Promise<string | null> {
   try {
     // OPE-1370 — SSRF guard on every hop + a 5 MB cap (was: no guard, whole body).

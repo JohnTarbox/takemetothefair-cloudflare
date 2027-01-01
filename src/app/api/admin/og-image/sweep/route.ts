@@ -49,6 +49,7 @@ import { logError } from "@/lib/logger";
 import { recomputeEventCompleteness } from "@/lib/completeness";
 import {
   acceptCandidateImage,
+  downloadImageBytes,
   extensionForContentType,
   extractOgImage,
   fetchPageHtml,
@@ -270,30 +271,22 @@ export const POST = withAuthorized(async ({ request, db, userId }) => {
 
     let bytes: ArrayBuffer;
     try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), SCRAPER_UA_FETCH_TIMEOUT_MS);
-      try {
-        const imgRes = await fetch(candidate.url, {
-          headers: {
-            "User-Agent":
-              "Mozilla/5.0 (compatible; MeetMeAtTheFair/1.0; +https://meetmeatthefair.com)",
-          },
-          signal: controller.signal,
-          redirect: "follow",
+      // OPE-1988 (SSRF3): guarded download — every redirect hop host-checked,
+      // the body capped at 10 MB. The HEAD probe before this was already guarded.
+      const dl = await downloadImageBytes(candidate.url, {
+        timeoutMs: SCRAPER_UA_FETCH_TIMEOUT_MS,
+        userAgent: "Mozilla/5.0 (compatible; MeetMeAtTheFair/1.0; +https://meetmeatthefair.com)",
+      });
+      if (!dl.ok) {
+        outcomes.push({
+          event_id: ev.id,
+          source_url: sourceUrl,
+          outcome: "skipped_download_failed",
+          reason: dl.reason,
         });
-        if (!imgRes.ok) {
-          outcomes.push({
-            event_id: ev.id,
-            source_url: sourceUrl,
-            outcome: "skipped_download_failed",
-            reason: `HTTP ${imgRes.status}`,
-          });
-          continue;
-        }
-        bytes = await imgRes.arrayBuffer();
-      } finally {
-        clearTimeout(timer);
+        continue;
       }
+      bytes = dl.bytes;
     } catch (e) {
       outcomes.push({
         event_id: ev.id,
