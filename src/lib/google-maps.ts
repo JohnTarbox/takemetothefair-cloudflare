@@ -1,5 +1,35 @@
 // Google Maps Geocoding and Places API (server-side fetch, edge-compatible)
 import { fetchWithTimeout } from "@/lib/fetch-timeout";
+import { guardedFetch } from "@takemetothefair/site-fetch";
+
+/**
+ * OPE-1988 (SSRF1) — what kind of Google Maps link `raw` is, decided on the
+ * PARSED hostname, never a substring. `url.includes("maps.app.goo.gl")` let
+ * `http://<any-host>/?maps.app.goo.gl` through to a redirect-following fetch.
+ *
+ * - "short": a link that must be followed to find the place
+ *   (maps.app.goo.gl, goo.gl/maps/…, share.google)
+ * - "full": a google.com/maps or maps.google.com link, parsed without a fetch
+ * - null: anything else, including non-http(s) schemes
+ */
+export function classifyGoogleMapsUrl(raw: string): "short" | "full" | null {
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (u.username || u.password || u.port) return null;
+  const host = u.hostname.toLowerCase();
+  if (host === "maps.app.goo.gl" || host === "share.google") return "short";
+  if (host === "goo.gl" && u.pathname.startsWith("/maps")) return "short";
+  if (host === "maps.google.com") return "full";
+  if ((host === "google.com" || host === "www.google.com") && u.pathname.startsWith("/maps")) {
+    return "full";
+  }
+  return null;
+}
 
 /**
  * Result type for resolveGoogleMapsUrl that can indicate partial matches.
@@ -420,12 +450,13 @@ export async function resolveGoogleMapsUrl(url: string, apiKey: string): Promise
   try {
     // Follow redirects to get the final URL
     let finalUrl = url;
-    if (
-      url.includes("maps.app.goo.gl") ||
-      url.includes("goo.gl/maps") ||
-      url.includes("share.google")
-    ) {
-      const res = await fetchWithTimeout(url, { redirect: "follow", timeoutMs: 8000 });
+    const kind = classifyGoogleMapsUrl(url);
+    if (kind === null) return { place: null };
+    if (kind === "short") {
+      // OPE-1988 (SSRF1): every redirect hop is re-checked by the OPE-1370
+      // guard; only the final URL is used, so the body is discarded unread.
+      const res = await guardedFetch(url, { maxBytes: 64 * 1024, timeoutMs: 8000 });
+      res.cancel();
       finalUrl = res.url;
 
       // Google may block datacenter IPs with 429 → redirect to google.com/sorry.

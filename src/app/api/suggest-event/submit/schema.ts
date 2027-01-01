@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { safeHref } from "@takemetothefair/utils";
 import { decodeHtmlEntities } from "@/lib/utils";
 
 // Sibling module so the schema can be imported by both the route
@@ -6,6 +7,29 @@ import { decodeHtmlEntities } from "@/lib/utils";
 // (__tests__/submit-schema-nullable-arrays.test.ts). Next.js
 // disallows non-handler named exports from a route file, so we keep
 // the schema here.
+
+/**
+ * OPE-1988 (INJ1) — a link field on the PUBLIC, unauthenticated form. It used
+ * to be a bare `z.string()`, so `javascript:` / `data:` values were stored and
+ * reached fetchers, syndication and MCP (render sites already used `safeHref`).
+ *
+ * Same rule as `safeHref` (http/https, plus mailto: where allowed; a bare
+ * domain is upgraded to https://). An unsafe or unparseable value becomes
+ * `null` rather than failing the submission: this schema is also fed by the AI
+ * extractor and the inbound-email workflow, and one odd link must not lose the
+ * whole event (the URL import path is meant to be resilient). `""` passes
+ * through unchanged, as before.
+ */
+function optionalLink(opts: { allowMailto?: boolean } = {}) {
+  return z
+    .string()
+    .max(2048)
+    .nullable()
+    .optional()
+    .transform((v) =>
+      v === undefined || v === null || v === "" ? v : (safeHref(v, opts) ?? null)
+    );
+}
 
 export const eventDaySchema = z.object({
   date: z.string(), // YYYY-MM-DD
@@ -32,7 +56,7 @@ export const submitEventSchema = z.object({
   venueAddress: z.string().nullable().optional(),
   venueCity: z.string().nullable().optional(),
   venueState: z.string().nullable().optional(),
-  ticketUrl: z.string().nullable().optional(),
+  ticketUrl: optionalLink(),
   ticketPriceMin: z.number().nullable().optional(),
   ticketPriceMax: z.number().nullable().optional(),
   imageUrl: z.string().nullable().optional(),
@@ -44,13 +68,19 @@ export const submitEventSchema = z.object({
   indoorOutdoor: z.enum(["INDOOR", "OUTDOOR", "MIXED"]).nullable().optional(),
   estimatedAttendance: z.number().int().nullable().optional(),
   eventScale: z.enum(["SMALL", "MEDIUM", "LARGE", "MAJOR"]).nullable().optional(),
-  applicationUrl: z.string().nullable().optional(),
+  applicationUrl: optionalLink({ allowMailto: true }),
   // OPE-198 — vendor-application capture at intake (fed by the AI extractor +
   // the inbound-email spread). Date-only string; short apply-process prose.
   applicationDeadline: z.string().nullable().optional(),
   applicationInstructions: z.string().transform(decodeHtmlEntities).nullable().optional(),
   walkInsAllowed: z.boolean().nullable().optional(),
-  sourceUrl: z.string().url().optional(),
+  // OPE-1988 (INJ1): http(s) only. Already strict (`.url()`), so a refusal
+  // here changes nothing for a real page URL — only javascript:/data:/etc.
+  sourceUrl: z
+    .string()
+    .url()
+    .refine((v) => /^https?:$/i.test(new URL(v).protocol), "Must be an http(s) URL")
+    .optional(),
   suggesterEmail: z.string().email().optional().or(z.literal("")),
   jsonLd: z.record(z.string(), z.unknown()).optional(),
   turnstileToken: z.string().optional(), // Turnstile verification token

@@ -26,7 +26,7 @@
 import { and, asc, eq } from "drizzle-orm";
 import type { DrizzleD1Database } from "drizzle-orm/d1";
 import { imageCoverageState } from "@/lib/db/schema";
-import { FETCH_UA } from "@takemetothefair/site-fetch";
+import { FETCH_UA, guardedFetch } from "@takemetothefair/site-fetch";
 import { classifyImageUrlHealth, type ImageUrlHealth } from "./model";
 
 type Db = DrizzleD1Database<Record<string, unknown>>;
@@ -86,23 +86,26 @@ export async function probeImageUrl(
   timeoutMs: number = ROT_FETCH_TIMEOUT_MS
 ): Promise<UrlProbeResult> {
   const attempt = async (method: "HEAD" | "GET"): Promise<UrlProbeResult> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetchImpl(resolveForProbe(url), {
+      // OPE-1988 (SSRF3): through the OPE-1370 guard, so a redirect to a
+      // private/internal host is refused at that hop (it was followed
+      // unchecked). The body is never read: HEAD has none, and the GET asks
+      // for one byte and is cancelled.
+      const res = await guardedFetch(resolveForProbe(url), {
         method,
-        redirect: "follow",
-        signal: controller.signal,
+        maxBytes: 1,
+        timeoutMs,
+        fetchImpl,
         // Ask for a single byte on the fallback so a large JPEG isn't pulled
         // just to learn the URL resolves.
         headers: method === "GET" ? { ...PROBE_HEADERS, Range: "bytes=0-0" } : { ...PROBE_HEADERS },
       });
+      res.cancel();
       return { ok: res.ok || res.status === 206, status: res.status };
     } catch {
-      // Timeout, DNS failure, TLS failure, connection refused.
+      // Timeout, DNS failure, TLS failure, connection refused, or the guard
+      // refused the URL / a redirect hop.
       return { ok: false, status: null };
-    } finally {
-      clearTimeout(timer);
     }
   };
 

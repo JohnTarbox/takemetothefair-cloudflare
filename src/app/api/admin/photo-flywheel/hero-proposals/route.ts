@@ -16,7 +16,7 @@ import { NextResponse } from "next/server";
 import { withAuthorized } from "@/lib/api/with-auth";
 import { getCloudflareEnv } from "@/lib/cloudflare";
 import { urlDomainClassifications } from "@/lib/db/schema";
-import { acceptCandidateImage } from "@/lib/og-image";
+import { acceptCandidateImage, downloadImageBytes } from "@/lib/og-image";
 import { fetchHtmlWithSsrfGuard, isBlockedSsrfHost } from "@takemetothefair/site-fetch";
 import {
   MAX_PER_CALL,
@@ -99,22 +99,15 @@ export const POST = withAuthorized(async ({ request, db, userId }) => {
     },
     async downloadImage(imageUrl) {
       if (!hostAllowed(imageUrl)) return null;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), IMAGE_TIMEOUT_MS);
-      try {
-        const res = await fetch(imageUrl, {
-          headers: { "User-Agent": IMAGE_UA },
-          signal: controller.signal,
-          redirect: "manual",
-        });
-        if (!res.ok) return null;
-        const bytes = await res.arrayBuffer();
-        return bytes.byteLength > MAX_IMAGE_BYTES ? null : bytes;
-      } catch {
-        return null;
-      } finally {
-        clearTimeout(timer);
-      }
+      // OPE-1988 (SSRF3): the guard caps the body read at MAX_IMAGE_BYTES
+      // (the old code read the whole body, THEN checked its size) and
+      // host-checks every redirect hop.
+      const dl = await downloadImageBytes(imageUrl, {
+        maxBytes: MAX_IMAGE_BYTES,
+        timeoutMs: IMAGE_TIMEOUT_MS,
+        userAgent: IMAGE_UA,
+      });
+      return dl.ok ? dl.bytes : null;
     },
     async putObject(key, bytes, contentType, metadata) {
       await bucket.put(key, bytes, {

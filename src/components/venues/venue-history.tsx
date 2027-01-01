@@ -8,7 +8,7 @@
  */
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { edtfRangeLabel } from "@takemetothefair/utils";
+import { edtfRangeLabel, safeHref } from "@takemetothefair/utils";
 import type {
   HistoryRow,
   PublicCitation,
@@ -216,7 +216,9 @@ export function Sources({ fn }: { fn: Footnotes }) {
         {fn.list.map((c, i) => (
           <li key={c.id} id={`source-${i + 1}`}>
             <a
-              href={c.sourceUrl}
+              // OPE-1988 (INJ2): admin-written today, but the one rule for a
+              // stored URL rendered as an href is safeHref.
+              href={safeHref(c.sourceUrl)}
               className="text-royal hover:text-navy break-all"
               rel="noopener noreferrer"
               target="_blank"
