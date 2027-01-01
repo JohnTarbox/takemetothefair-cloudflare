@@ -72,6 +72,15 @@ export interface QueueFlow {
    * queue with a null outflow raises a probe-gap RED instead of hiding.
    */
   flowExclusion?: string;
+  /**
+   * OPE-1556 — a queue whose flows ARE measured but which must never raise a
+   * drain RED, with the reason. Distinct from `flowExclusion` (which says why
+   * there is no number): this says why the number does not alarm. Only
+   * `venues_geocode_parked` uses it — OPE-1741 split those venues out because
+   * only a person can move them, and a RED only a person can clear is the
+   * 185-day alarm that split retired. Its outflow is still recorded daily.
+   */
+  alarmExemption?: string;
 }
 
 function toRed(priority: "P0" | "P1", title: string, flow: QueueFlow, now: Date): StaleRed {
@@ -100,6 +109,7 @@ export function assessQueueFreeze(
   const frozenDays = thresholds.frozenZeroOutflowDays ?? FROZEN_ZERO_OUTFLOW_DAYS;
   const slowRatio = thresholds.slowDrainRatio ?? SLOW_DRAIN_RATIO_THRESHOLD;
   if (flow.depth <= 0) return null; // an empty queue can't be frozen
+  if (flow.alarmExemption) return null; // measured, deliberately never a RED
   if (flow.outflow7d === null) {
     // OPE-1556 — a DECLARED exclusion is skipped deliberately (the reason is on
     // the tile). An UNDECLARED null on a non-empty queue is a probe gap: the
