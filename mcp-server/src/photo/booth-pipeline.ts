@@ -237,6 +237,70 @@ export interface BoothPipelineResult {
    * only as `confidence: 0` with an unactionable rationale string.
    */
   visionFailures: string[];
+  /**
+   * OPE-2020 — everything else that went wrong on a live run, one plain sentence
+   * each, written for the receipt: a card or sign that could not be read, a
+   * check or write that failed. Kept apart from
+   * `visionFailures`, `galleryFailed` and `autoWritten[].error`, which the
+   * receipt already reports. Absent when there were none. A new failure path
+   * here must add to it, or the operator is never told (his receipt is withheld
+   * when this is empty).
+   */
+  problems?: string[];
+}
+
+/** OPE-2020 — held because the photo could not be read. */
+const UNREAD_STAGE_KINDS: ReadonlySet<string> = new Set<StageKind | CardStageKind>([
+  "unclear",
+  "booth_name_unreadable",
+  "card_unreadable",
+  "card_name_unreadable",
+]);
+/**
+ * OPE-2020 — held for a person's decision, with every check answered: a normal
+ * outcome. An ALLOWLIST on purpose: a stage kind added later is reported until
+ * someone decides it is routine, so a new failure cannot go quiet by default.
+ */
+const DECISION_STAGE_KINDS: ReadonlySet<string> = new Set<StageKind | CardStageKind>([
+  "parse_salvaged", // read from a malformed answer; a person confirms it
+  "booth_below_threshold",
+  "booth_identifiable_minor",
+  "booth_not_at_a_stall",
+  "booth_name_generic",
+  "booth_name_echo",
+  "booth_new_vendor_uncorroborated",
+  "booth_new_vendor_roster_lookalike",
+  "booth_domain_ambiguous",
+  "booth_national_row",
+  "event_choice_ambiguous", // the handler's hold reason already keeps the receipt
+  "replay_stage_only",
+  "performer_unnamed",
+  "performer_unmatched",
+  "performer_not_on_roster",
+  "performer_identifiable_minor",
+  "card_name_generic",
+  "card_domain_ambiguous",
+  "card_name_only",
+  "card_roster_lookalike",
+  "card_unmatched",
+]);
+
+/** OPE-2020 — a safety check gave no answer, under a stageKind also used for a real "no". */
+function safetyCheckUnanswered(stageKind: string | null, id: BoothIdentification): boolean {
+  return (
+    (stageKind === "booth_not_at_a_stall" && id.mountedOn == null) ||
+    ((stageKind === "booth_identifiable_minor" || stageKind === "performer_identifiable_minor") &&
+      id.identifiableMinor == null)
+  );
+}
+
+/** `stageKind` null = would have been written, but auto-write is off: a normal hold. */
+function stageProblem(photoName: string, stageKind: string | null, checkFailed = false): string[] {
+  if (stageKind && UNREAD_STAGE_KINDS.has(stageKind))
+    return [`${photoName}: we could not read it clearly, so it is held for review.`];
+  if (checkFailed || (stageKind && !DECISION_STAGE_KINDS.has(stageKind)))
+    return [`${photoName}: a check failed on our side, so nothing was saved from it.`];
+  return [];
 }
 
 /** OPE-1709 — one photo's classification, as recorded in the workflow step. */
@@ -474,6 +538,8 @@ export async function runBoothPipeline(
     stageKind: StageKind | null;
     reason: string | null;
     wouldAutoWrite: boolean;
+    /** OPE-2020 — staged because a lookup threw, under a stageKind that does not say so. */
+    lookupFailed?: true;
     performer?: { id: string | null; name: string | null; appearancesOnEvent: number };
     /** Set when the model said booth and the roster said performer. */
     reclassifiedFrom?: "booth";
@@ -746,6 +812,7 @@ export async function runBoothPipeline(
             200
           ),
           wouldAutoWrite: false,
+          lookupFailed: true,
         });
       }
     }
@@ -1027,6 +1094,23 @@ export async function runBoothPipeline(
     };
   }
 
+  // OPE-2020 — see BoothPipelineResult.problems.
+  const problems: string[] = [
+    // A photo vision failed on is already in visionFailures.
+    ...staged.flatMap((x) =>
+      x.id.failureReason
+        ? []
+        : stageProblem(
+            x.photo.name,
+            x.stageKind,
+            x.lookupFailed || safetyCheckUnanswered(x.stageKind, x.id)
+          )
+    ),
+    ...cardOutcomes.flatMap((c) =>
+      c.kind === "stage" ? stageProblem(c.photo.name, c.stageKind) : []
+    ),
+  ];
+
   // Auto-write first (sequential, idempotent) — see auto-write.ts. Fail-soft:
   // its failures land in the outcomes, never thrown, so staging still runs.
   let autoWritten: AutoWriteOutcome[] = [];
@@ -1045,6 +1129,14 @@ export async function runBoothPipeline(
       );
     } catch {
       autoWritten = [];
+      problems.push(
+        `Saving the booths we recognised stopped with an error, so some may be missing: ${toAutoWrite
+          .map((r) => r.d.identification.businessName ?? r.photo.name)
+          .join(", ")}.`
+      );
+    }
+    for (const a of autoWritten) {
+      if (a.heroFailed) problems.push(`${a.businessName}: the vendor photo could not be saved.`);
     }
   }
 
@@ -1187,6 +1279,7 @@ export async function runBoothPipeline(
         linkEventId: cardLinkEventId,
       });
       if (!made.ok || !made.vendorId) {
+        problems.push(`${c.businessName}: adding this vendor from its card failed.`);
         await record(CARD_PROPOSED_ACTION, c.photo, {
           photo_class: "business_card",
           stage_kind: "card_unmatched",
@@ -1236,6 +1329,7 @@ export async function runBoothPipeline(
           );
         }
       } catch (e) {
+        problems.push(`${made.vendorName}: added, but the card's other details were not saved.`);
         applyError = `fields not applied: ${e instanceof Error ? e.message : String(e)}`.slice(
           0,
           200
@@ -1278,6 +1372,7 @@ export async function runBoothPipeline(
           jobRunId: `card-${inboundEmailId}`,
         });
       } catch (e) {
+        problems.push(`${c.vendorName}: the card's details were not saved.`);
         await record(CARD_PROPOSED_ACTION, c.photo, {
           photo_class: "business_card",
           stage_kind: "card_match_check_failed",
@@ -1306,6 +1401,8 @@ export async function runBoothPipeline(
         } else {
           metAt = { linked_event_id: null, link_error: "auto-write is off; not linked" };
         }
+        if (!metAt.linked_event_id)
+          problems.push(`${c.vendorName}: not linked to the fair where you met them.`);
       }
       await record(CARD_APPLIED_ACTION, c.photo, {
         photo_class: "business_card",
@@ -1390,6 +1487,12 @@ export async function runBoothPipeline(
     });
   }
 
+  if (cardPairings.some((o) => o.error))
+    problems.push("Matching a business card to its booth photo failed.");
+  for (const o of cardPairings)
+    if (o.heroFailed)
+      problems.push(`${o.boothBusinessName ?? "A vendor"}: the vendor photo could not be saved.`);
+
   const cardNeedsReview =
     cardOutcomes.some((c) => c.kind === "stage") ||
     [...cardApplied.values()].some(
@@ -1439,6 +1542,8 @@ export async function runBoothPipeline(
     }
     gallery.attached += one.attached;
     gallery.failed += one.failed;
+    if (one.attached === 0 && one.failed === 0)
+      problems.push(`${p.name}: it was not added to the fair's gallery.`);
     // OPE-978 — scenery's decision row. A confirmed performer photo already has
     // its own (performer.photo_confirmed), so it is not recorded twice.
     if (!confirmedKeys.has(p.key)) {
@@ -1470,6 +1575,7 @@ export async function runBoothPipeline(
     // Named per photo so one bad frame in a batch is distinguishable from a
     // systemic failure (e.g. every photo returning `ai-run-threw`).
     visionFailures,
+    ...(problems.length ? { problems } : {}),
     classifications,
   };
 }

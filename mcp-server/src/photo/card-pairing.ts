@@ -368,6 +368,8 @@ export interface PairingOutcome {
   vendorId: string | null;
   card?: CardApplyResult;
   error?: string;
+  /** OPE-2020 — the vendor was written, but its photo could not be saved. */
+  heroFailed?: boolean;
 }
 
 async function alreadyPaired(db: Db, card: CardRef): Promise<boolean> {
@@ -513,6 +515,7 @@ export async function pairCardRow(
       if (w?.vendorId) {
         out.vendorId = w.vendorId;
         out.effect = "booth_written_from_card";
+        if (w.heroFailed) out.heroFailed = true;
         await db.insert(adminActions).values({
           action: PHOTO_RESOLVED_ACTION,
           actorUserId: null,

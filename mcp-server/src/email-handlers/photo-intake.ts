@@ -38,13 +38,18 @@ import { getDb, type Db } from "../db.js";
 import { and, eq, inArray, isNull, isNotNull, gte, lte, or, sql } from "drizzle-orm";
 import type { HandlerCtx, HandlerFn, HandlerEnv, HandlerResult } from "./types.js";
 import type { InboundEmail } from "@takemetothefair/db-schema";
+import type { AttachmentSkip } from "../email-handler.js";
 import { parsePlusSegment } from "../email-intents.js";
 import { logError } from "../logger.js";
 import { recordWorkflowStep } from "../workflow-run-log.js";
 import { isOperatorAddress } from "../test-addresses.js";
 import { chunkedInArray, createSlug, snapAmbiguityRadiusMiles } from "@takemetothefair/utils";
 import { PUBLIC_EVENT_STATUSES } from "@takemetothefair/constants";
-import { runBoothPipeline, type BoothPipelineResult } from "../photo/booth-pipeline.js";
+import {
+  MAX_PHOTOS_PER_EMAIL,
+  runBoothPipeline,
+  type BoothPipelineResult,
+} from "../photo/booth-pipeline.js";
 import { classifyPosterText, type PosterClassification } from "../photo/poster-classify.js";
 import { mainAppFetch } from "../main-app-fetch.js";
 import { submitCheckDuplicate, submitEvent, submitExtract } from "./submit.js";
@@ -1099,6 +1104,87 @@ export function describePhotoStorage(
   return { offered, stored, accountedFor, blockedReason };
 }
 
+/**
+ * OPE-2020 — did everything in this batch work? John turned off the receipts for
+ * his own photos but keeps failure alerts, and for a photo the receipt IS the
+ * alert: it is the only mail that says one was unreadable, skipped or could not
+ * be saved. So anything short of a clean run still gets its reply. A booth or
+ * card waiting for approval is a normal outcome: it is in the admin review queue,
+ * and no email reports it.
+ *
+ * `photosSent` is every image on the mail, so one past the count cap or past the
+ * pipeline's own per-message limit counts as not clean. Both acks (fair and cards-only) use this.
+ */
+export function isRoutinePhotoOutcome(
+  photosSent: number,
+  booths: BoothPipelineResult | null,
+  holdAutoWriteReason?: string | null
+): boolean {
+  return (
+    booths !== null &&
+    !booths.disabledReason &&
+    !holdAutoWriteReason &&
+    booths.examined > 0 &&
+    booths.examined >= photosSent &&
+    describePhotoStorage(photosSent, booths).accountedFor > 0 &&
+    (booths.problems ?? []).length === 0 &&
+    (booths.visionFailures ?? []).length === 0 &&
+    (booths.galleryFailed ?? 0) === 0 &&
+    (booths.galleryHeld ?? 0) === 0 &&
+    !(booths.autoWritten ?? []).some((a) => a.error)
+  );
+}
+
+/** OPE-2020 — images on the mail that were refused at capture, so never stored. */
+function refusedPhotos(attachmentSkips: string | null): string[] {
+  let skips: Array<Partial<AttachmentSkip>>;
+  try {
+    const parsed: unknown = JSON.parse(attachmentSkips ?? "[]");
+    skips = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+  return skips
+    .filter(
+      (k) =>
+        k?.furniture !== true &&
+        // Stored, just not read: already counted through attachment_refs.
+        k?.reason !== "ocr-skipped:over-count-cap" &&
+        (String(k?.mimeType).toLowerCase().startsWith("image/") ||
+          Boolean(k?.detectedFormat?.startsWith("image/")) ||
+          // Some mail apps send a photo as application/octet-stream.
+          /\.(jpe?g|png|gif|webp|hei[cf]|avif|tiff?|bmp|jxl|dng)$/i.test(k?.name ?? ""))
+    )
+    .map((k) => k.name || "a photo");
+}
+
+/**
+ * OPE-2020 — what the receipt says went wrong, including photos never stored or
+ * never looked at. Operator only: everyone else's receipt is unchanged.
+ */
+function receiptProblems(
+  row: Pick<InboundEmail, "fromAddress" | "attachmentSkips">,
+  photosSent: number,
+  booths: BoothPipelineResult | null
+): string[] {
+  if (!isOperatorAddress(row.fromAddress)) return [];
+  const refused = refusedPhotos(row.attachmentSkips);
+  const unread =
+    booths && !booths.disabledReason ? photosSent - refused.length - booths.examined : 0;
+  return [
+    ...(booths?.problems ?? []),
+    ...refused.map(
+      (name) =>
+        `${name}: it was not saved, because it could not be stored or is a type or size we cannot take.`
+    ),
+    ...(unread > 0
+      ? [
+          `${unread} image${unread === 1 ? " was" : "s were"} not looked at: we read up to ${MAX_PHOTOS_PER_EMAIL} per message. If ${unread === 1 ? "it was a photo" : "those were photos"} and not a signature logo, please send ${unread === 1 ? "it" : "them"} again separately.`,
+        ]
+      : []),
+  ];
+}
+
 const HOLD_ASK: Record<string, string> = {
   "no-exif-gps":
     "the photos have no GPS data (iPhones send HEIC or strip location when Location Services is off for the Camera, and most mail apps downsize attachments)",
@@ -1157,6 +1243,11 @@ export function photoIntakeFailureReply(
 export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> => {
   const refs = parseRefs(row.attachmentRefs);
   const photoCount = countPhotos(row.attachmentRefs, row.attachmentCount);
+  // OPE-2020 — unlike photoCount, includes images past the count cap and images
+  // refused at capture.
+  const photosSent =
+    refs.filter((r) => String(r?.mimeType).toLowerCase().startsWith("image/")).length +
+    refusedPhotos(row.attachmentSkips).length;
   const eventHint = parsePlusSegment(row.toAddress);
 
   // Eligible for downstream auto-write ONLY when the message is authenticated
@@ -1202,7 +1293,7 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
       instanceId: ctx.sessionId,
       pass,
     });
-    return cards ? cardOnlyAck(row, photoCount, eventHint, ctx, cards) : null;
+    return cards ? cardOnlyAck(row, photoCount, photosSent, eventHint, ctx, cards) : null;
   };
 
   // OPE-1705 slice 3 — "No fair: vendor card only". The fair resolver is
@@ -1460,6 +1551,11 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
     }
 
     return {
+      // OPE-2020 — no receipt to the operator for his own photos when all went well.
+      ...(isOperatorAddress(row.fromAddress) &&
+      isRoutinePhotoOutcome(photosSent, booths, holdAutoWriteReason)
+        ? { suppressReply: true }
+        : {}),
       replyKind: "photo-intake-ack",
       replyParams: {
         subject: row.subject ?? "",
@@ -1497,6 +1593,9 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
         // ignored; saying so is the difference between "they missed it" and
         // "they looked and could not tell".
         photosUnidentified: (booths?.visionFailures ?? []).length,
+        // OPE-2020 — every other failure, so the receipt that says something went
+        // wrong also says what.
+        photoProblems: receiptProblems(row, photosSent, booths),
       },
       // The downstream OPE-204 vendor pipeline reads this off the row.
       resultingEventId: resolution.eventId,
@@ -1671,14 +1770,19 @@ export async function recordClassifyStep(
 
 /** OPE-1705 slice 3 — the ack for a batch that was only business cards, with no fair. */
 function cardOnlyAck(
-  row: { subject: string | null },
+  row: Pick<InboundEmail, "subject" | "fromAddress" | "attachmentSkips">,
   photoCount: number,
+  photosSent: number,
   eventHint: string | null | undefined,
   ctx: Pick<HandlerCtx, "emailAuth" | "senderTrust">,
   cards: BoothPipelineResult
 ): HandlerResult {
   const applied = cards.cards?.applied ?? [];
   return {
+    // OPE-2020 — as on the matched path: a clean run sends the operator nothing.
+    ...(isOperatorAddress(row.fromAddress) && isRoutinePhotoOutcome(photosSent, cards)
+      ? { suppressReply: true }
+      : {}),
     replyKind: "photo-intake-ack",
     replyParams: {
       subject: row.subject ?? "",
@@ -1691,6 +1795,12 @@ function cardOnlyAck(
       cardsCreated: applied.filter((a) => a.matchBasis === "created").length,
       cardsProposed: (cards.cards?.proposed ?? []).length,
       cardVendorNames: applied.map((a) => a.vendorName),
+      photoProblems: [
+        ...receiptProblems(row, photosSent, cards),
+        ...(isOperatorAddress(row.fromAddress) && (cards.visionFailures ?? []).length > 0
+          ? [`${(cards.visionFailures ?? []).length} photo(s) could not be read.`]
+          : []),
+      ],
     },
     resultingEventId: null,
     status: "replied",

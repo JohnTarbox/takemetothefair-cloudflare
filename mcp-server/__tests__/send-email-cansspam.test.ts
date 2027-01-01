@@ -76,8 +76,8 @@ describe("send_vendor_email — K41 free-form + K36 footer", () => {
     });
     expect(json.success).toBe(true);
     expect(json.mode).toBe("claim_invite");
-    // primary + bcc.
-    expect(sent).toHaveLength(2);
+    // OPE-2020 — the vendor only; no copy to the operator.
+    expect(sent).toHaveLength(1);
     const primary = sent[0] as { to: string; text: string; html: string };
     expect(primary.to).toBe("owner@acme.test");
     expect(primary.text).toContain("Unsubscribe:");

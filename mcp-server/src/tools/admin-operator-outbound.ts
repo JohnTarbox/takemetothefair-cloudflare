@@ -36,10 +36,8 @@ import { z } from "zod";
 import { and, asc, eq, isNull, or } from "drizzle-orm";
 import { inboundEmails, operatorOutboundDrafts, PENDING_REPLY_STATUS } from "../schema.js";
 import { jsonContent } from "../helpers.js";
-import { logError } from "../logger.js";
 import {
   applyCanSpamFooter,
-  BCC_TO,
   paragraphsToHtml,
   type SendVendorEmailEnv,
 } from "./admin-send-vendor-email.js";
@@ -50,8 +48,6 @@ import { findAlreadySent } from "../operator-draft-duplicates.js";
 
 /** The ledger source for this queue. NOT `reply:*` — see the header. */
 export const OPERATOR_OUTBOUND_SOURCE = "operator:outbound";
-/** OPE-1605 — the operator's copy. Its own source, so it is never read as the send. */
-export const OPERATOR_OUTBOUND_BCC_SOURCE = "operator:outbound-bcc";
 
 export interface OperatorOutboundEnv extends Pick<
   SendVendorEmailEnv,
@@ -365,23 +361,6 @@ export function registerOperatorOutboundTools(
         ...(row.inboundEmailId ? { inboundEmailId: row.inboundEmailId } : {}),
         ...(threading ? { inReplyTo: threading, references: threading } : {}),
       });
-      // The binding has no bcc field, so the copy is a second message. A failed
-      // copy must not read as a failed send.
-      try {
-        await sendEmailJob(env.EMAIL_JOBS, env.DB, {
-          to: BCC_TO,
-          subject: `[BCC] ${row.subject}`.slice(0, 200),
-          text: `[BCC copy] Sent to ${row.toAddress} via review_operator_draft.\n\n----------\n\n${bodyText}`,
-          source: OPERATOR_OUTBOUND_BCC_SOURCE,
-        });
-      } catch (error) {
-        await logError(db, {
-          source: "mcp:operator-outbound",
-          message: "operator BCC copy failed to enqueue; the primary send was queued",
-          error,
-          context: { draftId: id },
-        });
-      }
 
       const now = new Date();
       await db

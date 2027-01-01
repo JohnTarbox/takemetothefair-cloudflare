@@ -331,6 +331,10 @@ describe("OPE-969 — performer photos, roster first", () => {
       const res = await run(env(r), [photo(minor ? 2 : 3)]);
       expect(res.performersConfirmed).toEqual([]);
       expect(attachGeneralPhotos).not.toHaveBeenCalled();
+      // OPE-2020 — "yes, a child" is a decision for a person; no answer is a failure.
+      expect(res.problems).toEqual(
+        minor ? undefined : ["3-p.jpg: a check failed on our side, so nothing was saved from it."]
+      );
     }
     expect((await actions(PERFORMER_PROPOSED_ACTION)).map((a) => a.stage_kind)).toEqual([
       "performer_identifiable_minor",

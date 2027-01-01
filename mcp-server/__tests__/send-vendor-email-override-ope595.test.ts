@@ -2,7 +2,7 @@
  * OPE-595 — a free-form send must not require publishing someone's address.
  *
  * `send_vendor_email` is the only on-the-record free-form send: real transport,
- * operator BCC, CAN-SPAM footer, suppression check, and rows in `admin_actions`
+ * CAN-SPAM footer, suppression check, and rows in `admin_actions`
  * + `vendor_outreach_attempts`. Its recipient was hardwired to
  * `vendors.contact_email` and it refused a vendor without one.
  *
@@ -86,8 +86,8 @@ describe("OPE-595 — recipient override", () => {
     const out = parse(await send({ vendor_id: "v-1", email: "useraster1@gmail.com" }));
     expect(out.success).toBe(true);
     expect(out.sent_to).toBe("useraster1@gmail.com");
-    // Primary + operator BCC.
-    expect(sent.map((m) => m.to)).toContain("useraster1@gmail.com");
+    // OPE-2020 — the vendor only; no copy to the operator.
+    expect(sent.map((m) => m.to)).toEqual(["useraster1@gmail.com"]);
     expect(sent.find((m) => m.source === "email:vendor-outreach")).toBeTruthy();
   });
 

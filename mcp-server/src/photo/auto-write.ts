@@ -51,6 +51,8 @@ export interface AutoWriteOutcome {
   wasCreated: boolean;
   wasAlreadyLinked: boolean;
   heroSet: boolean;
+  /** OPE-2020 — the vendor had no photo and this one could not be saved as it. */
+  heroFailed?: boolean;
   /** OPE-1694 — "domain" when the sign's web address picked the existing vendor. */
   matchBasis?: "domain" | "name" | "id" | null;
   /** Present when the write failed — reported, never swallowed. */
@@ -105,19 +107,19 @@ async function setHeroIfBlank(
   db: Db,
   vendorId: string,
   photoKey: string
-): Promise<boolean> {
-  if (!env.VENDOR_ASSETS || !env.MAIN_APP_URL || !env.INTERNAL_API_KEY) return false;
+): Promise<"set" | "kept" | "failed"> {
+  if (!env.VENDOR_ASSETS || !env.MAIN_APP_URL || !env.INTERNAL_API_KEY) return "failed";
   try {
     const [v] = await db
       .select({ logoUrl: vendors.logoUrl })
       .from(vendors)
       .where(eq(vendors.id, vendorId))
       .limit(1);
-    if (!v || v.logoUrl) return false; // hero-IF-BLANK: never overwrite
+    if (!v || v.logoUrl) return "kept"; // hero-IF-BLANK: never overwrite
   } catch {
-    return false;
+    return "failed";
   }
-  return postBoothPhoto(env, vendorId, photoKey, "logo");
+  return (await postBoothPhoto(env, vendorId, photoKey, "logo")) ? "set" : "failed";
 }
 
 /** Photo keys already auto-written for this email (re-send dedup). */
@@ -215,7 +217,8 @@ export async function autoWriteBooths(
       continue;
     }
 
-    const heroSet = await setHeroIfBlank(env, db, result.vendorId, it.photoKey);
+    const hero = await setHeroIfBlank(env, db, result.vendorId, it.photoKey);
+    const heroSet = hero === "set";
 
     // Idempotency marker + §1 audit. Keyed to the email so a re-run finds it.
     await db.insert(adminActions).values({
@@ -247,6 +250,7 @@ export async function autoWriteBooths(
       wasCreated: result.wasCreated,
       wasAlreadyLinked: result.wasAlreadyLinked,
       heroSet,
+      ...(hero === "failed" ? { heroFailed: true } : {}),
       matchBasis: result.matchBasis,
     });
   }
