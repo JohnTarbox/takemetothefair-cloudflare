@@ -126,13 +126,17 @@ describe("OPE-278 — wiring", () => {
   });
 
   it("the trust lookup happens exactly once, before the hold, and the fast-path reuses it", () => {
-    const lookups = handler.match(
-      /const senderTrust = await lookupSenderTrust\(env\.DB, fromAddr\);/g
-    );
+    const lookups = handler.match(/await lookupSenderTrust\(env\.DB, fromAddr\);/g);
     expect(lookups).toHaveLength(1);
-    expect(handler.indexOf("const senderTrust = await lookupSenderTrust(")).toBeLessThan(hold);
-    expect(handler.indexOf('senderTrust === "trusted" && emailAuth !== "pass"')).toBeGreaterThan(
+    expect(handler.indexOf("const storedSenderTrust = await lookupSenderTrust(")).toBeLessThan(
       hold
     );
+    // OPE-1987 — the hold sees the EFFECTIVE tier (trusted only with an auth pass).
+    expect(
+      handler.indexOf("const senderTrust = effectiveSenderTrust(storedSenderTrust, emailAuth);")
+    ).toBeLessThan(hold);
+    expect(
+      handler.indexOf('storedSenderTrust === "trusted" && emailAuth !== "pass"')
+    ).toBeGreaterThan(hold);
   });
 });

@@ -109,7 +109,7 @@ import {
 } from "@takemetothefair/utils";
 import type { EmailIntent } from "../email-intents.js";
 import type { SenderTrustTier } from "../intent-classifier.js";
-import type { EmailAuthVerdict } from "../email-auth.js";
+import { effectiveSenderTrust, type EmailAuthVerdict } from "../email-auth.js";
 import type { HandlerFn, HandlerResult, ReplyKind, ReplyParams } from "../email-handlers/types.js";
 import {
   chooseNoUrlReplyKind,
@@ -531,8 +531,16 @@ export class InboundEmailWorkflow extends WorkflowEntrypoint<Env, InboundEmailPa
     // OPE-202 — sender trust + email-auth verdict, threaded to the handler via
     // HandlerCtx. Default "unknown" for any instance created before these
     // params existed (backward-compat).
-    const senderTrust: SenderTrustTier = event.payload.senderTrust ?? "unknown";
     const emailAuth: EmailAuthVerdict = event.payload.emailAuth ?? "unknown";
+    // OPE-1987 (audit MAIL2) — `trusted` counts only with an aligned DMARC
+    // pass. The email handler already passes the effective tier; applying it
+    // again here covers any instance whose params carried the raw tier, so the
+    // UNROUTED hold ceiling, newsletter lane and trusted no-URL reply cannot
+    // honour an unauthenticated From.
+    const senderTrust: SenderTrustTier = effectiveSenderTrust(
+      event.payload.senderTrust ?? "unknown",
+      emailAuth
+    );
     const sessionId = event.instanceId;
 
     // ───── OPE-1615: classifier retries, ahead of everything ─────────

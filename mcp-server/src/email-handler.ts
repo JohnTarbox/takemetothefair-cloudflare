@@ -97,6 +97,7 @@ import { isDenylistedHost } from "./url-denylist.js";
 import { resolveSenderIdentity } from "./inbound/resolve-sender-identity.js";
 import { decideSolicitationHold } from "./email-handlers/solicitation-hold.js";
 import {
+  effectiveSenderTrust,
   parseEmailAuth,
   parseEmailAuthDetail,
   type EmailAuthVerdict,
@@ -358,7 +359,7 @@ export async function handleInboundEmail(
     const attachmentCount = effectiveAttachments.length;
     // OPE-763 — computed once here, spread into every insert below.
     const senderSignals = withForwardSignals(
-      extractSenderSignals(message.headers, parsed),
+      extractSenderSignals(message.headers, parsed, fromAddr),
       forward
     );
     // OPE-764 — likewise. Fail-soft: never takes a message down.
@@ -552,7 +553,16 @@ export async function handleInboundEmail(
     //     follow-up question, and a broker on a fresh address re-ran the whole
     //     gauntlet (one got a support-ack through a classifier timeout). The
     //     trust lookup is hoisted here and reused by the trusted fast-path below.
-    const senderTrust = await lookupSenderTrust(env.DB, fromAddr);
+    //
+    //     OPE-1987 (audit MAIL2) — the stored tier is looked up by a spoofable
+    //     From, so it is honoured only with an aligned DMARC pass. The auth
+    //     verdict is computed here (it reads headers only) so that EVERY use of
+    //     `senderTrust` below — this hold, the photo-only reroute, routing and
+    //     the workflow params — sees the effective tier. `storedSenderTrust`
+    //     keeps the raw lookup for the mismatch log in 3b-ii.
+    const storedSenderTrust = await lookupSenderTrust(env.DB, fromAddr);
+    const emailAuth = parseEmailAuth(message.headers?.get("Authentication-Results"), fromAddr);
+    const senderTrust = effectiveSenderTrust(storedSenderTrust, emailAuth);
     const solicitation = decideSolicitationHold({
       senderTrust,
       subject,
@@ -669,7 +679,8 @@ export async function handleInboundEmail(
     //     "pass" only an aligned DMARC pass for fromAddr's domain (OPE-1369).
     //     Anything else — partial, unknown, fail — does not honour the trusted
     //     tier. Trusted senders whose mail isn't a "pass" are logged.
-    const emailAuth = parseEmailAuth(message.headers?.get("Authentication-Results"), fromAddr);
+    //     (OPE-1987: `emailAuth` is now computed with the trust lookup above,
+    //     and `senderTrust` is already downgraded to `unknown` for this case.)
 
     // 3b-iii. OPE-315 — a photo-only mail is a photo submission whatever
     //     address it arrived at. John mailed two booth photos to submit@ with
@@ -700,7 +711,7 @@ export async function handleInboundEmail(
         context: { from: maskEmail(fromAddr), to: toAddr, addressIntent, attachmentCount },
       });
     }
-    if (senderTrust === "trusted" && emailAuth !== "pass") {
+    if (storedSenderTrust === "trusted" && emailAuth !== "pass") {
       await logError(env.DB, {
         level: emailAuth === "fail" ? "warn" : "info",
         message:
@@ -2830,9 +2841,11 @@ async function resolveSenderColumns(
  * more fields copied by hand into four places would have reproduced it at
  * scale. A spread cannot be half-applied.
  *
- * ⚠️ REPORT-ONLY. Nothing here branches, blocks, routes or sends. The
- * trusted-sender fast-path calls `parseEmailAuth` on its own — see the note on
- * `parseEmailAuthDetail`.
+ * ⚠️ Nothing HERE branches, blocks, routes or sends — but the stored
+ * `senderAuth` is read later as "an aligned DMARC pass" (enrich auto-apply,
+ * contact-answer, promoter-contact capture), which is why OPE-1987 makes it
+ * alignment-checked against `fromAddr`. The trusted-sender fast-path still
+ * calls `parseEmailAuth` on its own — see the note on `parseEmailAuthDetail`.
  */
 export interface SenderSignals {
   authResultsRaw: string | null;
@@ -2877,9 +2890,14 @@ const clip = (v: string | null | undefined): string | null => {
 
 export function extractSenderSignals(
   headers: { get(name: string): string | null } | undefined,
-  parsed: Email
+  parsed: Email,
+  /**
+   * OPE-1987 — the From address the row stores (`fromAddr`). When given, the
+   * recorded `sender_auth` is `pass` only for a DMARC pass aligned to it.
+   */
+  fromAddr?: string | null
 ): SenderSignals {
-  const auth = parseEmailAuthDetail(headers?.get("Authentication-Results"));
+  const auth = parseEmailAuthDetail(headers?.get("Authentication-Results"), fromAddr);
 
   // The LAST `Received` hop is the one closest to the origin in a header block
   // that reads newest-first, so `parsed.headers` order matters. Take the first

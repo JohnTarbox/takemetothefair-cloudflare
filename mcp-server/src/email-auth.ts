@@ -186,11 +186,21 @@ export function parseEmailAuth(
  * first header, authserv-id `mx.cloudflare.net`), exactly as the gate reads
  * them; `raw` still keeps the whole joined value for forensics.
  *
- * Record verdict (REPORT-ONLY — nothing routes on it): `pass` is the strict
- * "all three passed", `partial` is "something authenticated, nothing failed".
- * It is deliberately stricter than the gate's `pass` (a DMARC pass aligned via
- * DKIM alone is a gate `pass` but a record `partial`); the relationship between
- * the two is pinned by test.
+ * Record verdict: `pass` is the strict "all three passed AND the DMARC pass is
+ * for the From address we stored", `partial` is "something authenticated,
+ * nothing failed". It is deliberately stricter than the gate's `pass` (a DMARC
+ * pass aligned via DKIM alone is a gate `pass` but a record `partial`); the
+ * relationship between the two is pinned by test.
+ *
+ * OPE-1987 (audit MAIL1) — this was once REPORT-ONLY and took no From address,
+ * so an all-pass header whose DMARC pass named a DIFFERENT domain than the
+ * stored From still recorded `pass`. Three readers now route on the stored
+ * `inbound_emails.sender_auth` as "an aligned DMARC pass" (the trusted-sender
+ * enrich auto-apply writes public event fields on it), so the record verdict
+ * applies the gate's alignment check too: with `fromAddr` given, `pass`
+ * requires `header.from` on the `dmarc=pass` clause to equal its domain. An
+ * unaligned all-pass header records `partial`. A missing/empty `fromAddr`
+ * (when passed) can never align, so it records `partial` — fail-closed.
  */
 export type SenderAuthVerdict = "pass" | "partial" | "fail" | "unknown";
 
@@ -204,7 +214,10 @@ export interface EmailAuthDetail {
   verdict: SenderAuthVerdict;
 }
 
-export function parseEmailAuthDetail(headerRaw: string | null | undefined): EmailAuthDetail {
+export function parseEmailAuthDetail(
+  headerRaw: string | null | undefined,
+  fromAddr?: string | null
+): EmailAuthDetail {
   const raw = headerRaw ?? null;
   if (!raw) return { raw: null, spf: null, dkim: null, dmarc: null, verdict: "unknown" };
 
@@ -215,7 +228,13 @@ export function parseEmailAuthDetail(headerRaw: string | null | undefined): Emai
   let verdict: SenderAuthVerdict;
   if (isFail(r)) {
     verdict = "fail";
-  } else if (r.dmarc === "pass" && r.spf === "pass" && r.dkim === "pass") {
+  } else if (
+    r.dmarc === "pass" &&
+    r.spf === "pass" &&
+    r.dkim === "pass" &&
+    r.dmarcFrom !== null &&
+    (fromAddr === undefined || domainOf(fromAddr) === r.dmarcFrom)
+  ) {
     verdict = "pass";
   } else if (r.dmarc === "pass" || r.spf === "pass" || r.dkim === "pass") {
     verdict = "partial";
@@ -224,4 +243,25 @@ export function parseEmailAuthDetail(headerRaw: string | null | undefined): Emai
   }
 
   return { raw, spf: r.spf, dkim: r.dkim, dmarc: r.dmarc, verdict };
+}
+
+/**
+ * OPE-1987 (audit MAIL2) — the trust tier a message actually earns.
+ *
+ * `trust_status='trusted'` is looked up by the From address, which is
+ * spoofable; it is honoured only when that From authenticated (`parseEmailAuth`
+ * → `pass`, an aligned DMARC pass). Otherwise a trusted sender is treated as
+ * `unknown`. Every other tier passes through unchanged — `blocked` and
+ * `watchlist` are restrictions, and a spoofer gains nothing by keeping them.
+ *
+ * ONE helper, applied where the tier enters the pipeline (the email handler
+ * and the inbound-email workflow), so every downstream "is this trusted?"
+ * check — solicitation hold, photo-only reroute, newsletter lane, UNROUTED
+ * hold ceiling, trusted no-URL reply — sees the same answer.
+ */
+export function effectiveSenderTrust<T extends string>(
+  tier: T,
+  auth: EmailAuthVerdict
+): T | "unknown" {
+  return tier === "trusted" && auth !== "pass" ? "unknown" : tier;
 }
