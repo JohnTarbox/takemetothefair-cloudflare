@@ -38,6 +38,7 @@ import { getDb, type Db } from "../db.js";
 import { and, eq, inArray, isNull, isNotNull, gte, lte, or, sql } from "drizzle-orm";
 import type { HandlerCtx, HandlerFn, HandlerEnv, HandlerResult } from "./types.js";
 import type { InboundEmail } from "@takemetothefair/db-schema";
+import type { AttachmentSkip } from "../email-handler.js";
 import { parsePlusSegment } from "../email-intents.js";
 import { logError } from "../logger.js";
 import { recordWorkflowStep } from "../workflow-run-log.js";
@@ -1134,14 +1135,49 @@ export function isRoutinePhotoOutcome(
   );
 }
 
-/** OPE-2020 — what the receipt says went wrong, including photos never looked at. */
-function receiptProblems(photosSent: number, booths: BoothPipelineResult | null): string[] {
-  const skipped = booths && !booths.disabledReason ? photosSent - booths.examined : 0;
+/** OPE-2020 — images on the mail that were refused at capture, so never stored. */
+function refusedPhotos(attachmentSkips: string | null): string[] {
+  let skips: Array<Partial<AttachmentSkip>>;
+  try {
+    const parsed: unknown = JSON.parse(attachmentSkips ?? "[]");
+    skips = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+  return skips
+    .filter(
+      (k) =>
+        k?.furniture !== true &&
+        // Stored, just not read: already counted through attachment_refs.
+        k?.reason !== "ocr-skipped:over-count-cap" &&
+        (String(k?.mimeType).toLowerCase().startsWith("image/") ||
+          Boolean(k?.detectedFormat?.startsWith("image/")))
+    )
+    .map((k) => k.name || "a photo");
+}
+
+/**
+ * OPE-2020 — what the receipt says went wrong, including photos never stored or
+ * never looked at. Operator only: everyone else's receipt is unchanged.
+ */
+function receiptProblems(
+  row: Pick<InboundEmail, "fromAddress" | "attachmentSkips">,
+  photosSent: number,
+  booths: BoothPipelineResult | null
+): string[] {
+  if (!isOperatorAddress(row.fromAddress)) return [];
+  const refused = refusedPhotos(row.attachmentSkips);
+  const unread =
+    booths && !booths.disabledReason ? photosSent - refused.length - booths.examined : 0;
   return [
     ...(booths?.problems ?? []),
-    ...(skipped > 0
+    ...refused.map(
+      (name) =>
+        `${name}: it was not saved, because it could not be stored or is a type or size we cannot take.`
+    ),
+    ...(unread > 0
       ? [
-          `${skipped} photo${skipped === 1 ? " was" : "s were"} not looked at: we read up to ${MAX_PHOTOS_PER_EMAIL} per message. Please send ${skipped === 1 ? "it" : "them"} again separately.`,
+          `${unread} photo${unread === 1 ? " was" : "s were"} not looked at: we read up to ${MAX_PHOTOS_PER_EMAIL} per message. Please send ${unread === 1 ? "it" : "them"} again separately.`,
         ]
       : []),
   ];
@@ -1205,10 +1241,11 @@ export function photoIntakeFailureReply(
 export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> => {
   const refs = parseRefs(row.attachmentRefs);
   const photoCount = countPhotos(row.attachmentRefs, row.attachmentCount);
-  // OPE-2020 — unlike photoCount, includes images past the count cap.
-  const photosSent = refs.filter((r) =>
-    String(r?.mimeType).toLowerCase().startsWith("image/")
-  ).length;
+  // OPE-2020 — unlike photoCount, includes images past the count cap and images
+  // refused at capture.
+  const photosSent =
+    refs.filter((r) => String(r?.mimeType).toLowerCase().startsWith("image/")).length +
+    refusedPhotos(row.attachmentSkips).length;
   const eventHint = parsePlusSegment(row.toAddress);
 
   // Eligible for downstream auto-write ONLY when the message is authenticated
@@ -1556,7 +1593,7 @@ export const handle: HandlerFn = async (env, ctx, row): Promise<HandlerResult> =
         photosUnidentified: (booths?.visionFailures ?? []).length,
         // OPE-2020 — every other failure, so the receipt that says something went
         // wrong also says what.
-        photoProblems: receiptProblems(photosSent, booths),
+        photoProblems: receiptProblems(row, photosSent, booths),
       },
       // The downstream OPE-204 vendor pipeline reads this off the row.
       resultingEventId: resolution.eventId,
@@ -1731,7 +1768,7 @@ export async function recordClassifyStep(
 
 /** OPE-1705 slice 3 — the ack for a batch that was only business cards, with no fair. */
 function cardOnlyAck(
-  row: { subject: string | null; fromAddress: string },
+  row: Pick<InboundEmail, "subject" | "fromAddress" | "attachmentSkips">,
   photoCount: number,
   photosSent: number,
   eventHint: string | null | undefined,
@@ -1757,8 +1794,8 @@ function cardOnlyAck(
       cardsProposed: (cards.cards?.proposed ?? []).length,
       cardVendorNames: applied.map((a) => a.vendorName),
       photoProblems: [
-        ...receiptProblems(photosSent, cards),
-        ...((cards.visionFailures ?? []).length > 0
+        ...receiptProblems(row, photosSent, cards),
+        ...(isOperatorAddress(row.fromAddress) && (cards.visionFailures ?? []).length > 0
           ? [`${(cards.visionFailures ?? []).length} photo(s) could not be read.`]
           : []),
       ],

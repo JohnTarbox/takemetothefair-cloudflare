@@ -1069,7 +1069,7 @@ export async function runBoothPipeline(
     ...staged.flatMap((x) =>
       x.id.failureReason
         ? []
-        : x.lookupFailed
+        : x.lookupFailed || (x.stageKind === "booth_not_at_a_stall" && x.id.mountedOn === null)
           ? stageProblem(x.photo.name, "booth_vendor_check_failed")
           : stageProblem(x.photo.name, x.stageKind)
     ),

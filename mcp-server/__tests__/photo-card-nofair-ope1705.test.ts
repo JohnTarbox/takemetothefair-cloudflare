@@ -559,6 +559,65 @@ describe("OPE-2020 — receipts for the operator's own photos", () => {
       expectTold(res, /1 photo was not looked at/);
   });
 
+  it("still tells him when a photo was refused before it was stored", async () => {
+    const skip = (over: object) =>
+      JSON.stringify([
+        {
+          index: 1,
+          name: "big.jpg",
+          mimeType: "image/jpeg",
+          size: 1,
+          reason: "too-large",
+          ...over,
+        },
+      ]);
+    for (const res of await both(() => env(cardReply()), {}, { attachmentSkips: skip({}) }))
+      expectTold(res, /big\.jpg: it was not saved/);
+    db.delete(inboundEmails).run();
+    db.delete(adminActions).run();
+    // A signature icon is not a photo he sent.
+    for (const res of await both(
+      () => env(cardReply()),
+      {},
+      { attachmentSkips: skip({ furniture: true }) }
+    ))
+      expect(res.suppressReply).toBe(true);
+  });
+
+  it("still tells him when the is-this-a-booth check got no answer", async () => {
+    const e = env(cardReply(), { kind: "booth" });
+    let calls = 0;
+    const ai = e.AI!;
+    const name = {
+      response: {
+        kind: "booth",
+        business_name: "Fern Hollow Soaps",
+        confidence: 1,
+        products: ["soap"],
+      },
+    };
+    e.AI = {
+      run: async (m: string, i: { prompt?: string }) => {
+        calls += 1;
+        if (calls === 1) return name;
+        if (/main subject/i.test(i?.prompt ?? "")) return { response: { subject: "booth" } };
+        throw new Error("down");
+      },
+    } as typeof ai;
+    const r = await runBoothPipeline(e, db as unknown as Db, "ie1", "ev1", photos);
+    expect(r.visionFailures).toEqual([]);
+    expect(r.problems?.[0]).toMatch(/a check failed on our side/);
+  });
+
+  it("does not add the failure list to anyone else's receipt", async () => {
+    const res = await run(env({ response: "garbage" }), seedRow({}, AT_FAIR));
+    expect(res.replyParams?.photoProblems).toEqual([]);
+    db.delete(inboundEmails).run();
+    db.delete(adminActions).run();
+    const card = await run(env({ response: "garbage" }), seedRow({}));
+    expect(card.replyParams?.photoProblems).toEqual([]);
+  });
+
   it("counts any one failure in the batch as worth telling him", async () => {
     const clean = await runBoothPipeline(
       env(cardReply()),
