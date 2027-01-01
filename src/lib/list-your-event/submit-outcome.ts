@@ -17,6 +17,14 @@ import type { ListYourEventErrors, ListYourEventField } from "./payload";
 
 export const LIST_SUBMIT_OUTCOME_EVENT = "list_submit_outcome";
 
+/**
+ * OPE-1977 — a press made while the security check was still running is HELD
+ * and sent when the check finishes. This beacons at the hold; the press's final
+ * `list_submit_outcome` (same `attempt`) then carries `held: true`. A held row
+ * with no outcome is a visitor who left while waiting.
+ */
+export const LIST_SUBMIT_HELD_EVENT = "list_submit_held";
+
 export type ListSubmitOutcome =
   /** An event row was written. */
   | "stored"
@@ -26,7 +34,11 @@ export type ListSubmitOutcome =
   | "duplicate_shown"
   /** Refused in the browser: `fields` says which. */
   | "invalid_fields"
-  /** Refused in the browser: no Turnstile token. `check` is pending | failed. */
+  /**
+   * Refused in the browser: no Turnstile token. `check` is pending | failed.
+   * Since OPE-1977 a pending check holds the press instead, so `pending` now
+   * means a held press whose check ran out of time (`held: true`).
+   */
   | "check_incomplete"
   /** 429 from the submit route. */
   | "rate_limited"
