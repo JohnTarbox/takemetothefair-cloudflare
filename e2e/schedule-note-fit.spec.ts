@@ -36,6 +36,8 @@ const days = (rows: Day[]) =>
 const TRADE = "Trade only: qualified retail buyers";
 const VIP = "VIP early access from 10 AM";
 const OPENING = "Opening day. Daily hours for 2027 have not been published by the Festival yet.";
+// 69 characters with no space: far past the ~38 that fills the card at text-sm.
+const LONG_URL = "https://www.example.org/events/spring-craft-fair-2027/tickets-and-info";
 const SPECIMENS = [
   {
     name: "a three-day run with one note (new-england-made-spring-show-2027)",
@@ -72,6 +74,28 @@ const SPECIMENS = [
     ]),
     rows: 4,
     mustShow: [OPENING, "Aug 5 – Fri, Aug 6, 2027"],
+  },
+  // OPE-2029 — the two shapes the OPE-1993 review found could still overflow.
+  // Neither is on production today; both are synthetic and were red before the fix.
+  {
+    name: "a note that is one unbroken token, a long URL (OPE-2029)",
+    days: days([
+      { date: "2027-03-13", open: "10:00", close: "16:00", note: LONG_URL },
+      { date: "2027-03-14", open: "10:00", close: "16:00", note: LONG_URL },
+    ]),
+    rows: 1,
+    mustShow: ["Mar 13 – Sun, Mar 14, 2027", LONG_URL],
+  },
+  {
+    name: "a run that crosses a year boundary (OPE-2029)",
+    days: days([
+      { date: "2026-12-31", open: "10:00", close: "16:00", note: "" },
+      { date: "2027-01-01", open: "10:00", close: "16:00", note: "" },
+      { date: "2027-01-02", open: "10:00", close: "16:00", note: "" },
+      { date: "2027-01-03", open: "12:00", close: "16:00", note: "" },
+    ]),
+    rows: 2,
+    mustShow: ["Thu, Dec 31, 2026 – Sat, Jan 2, 2027:", "Sun, Jan 3, 2027:"],
   },
 ];
 
