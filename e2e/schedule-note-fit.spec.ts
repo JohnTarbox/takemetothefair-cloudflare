@@ -38,7 +38,16 @@ const VIP = "VIP early access from 10 AM";
 const OPENING = "Opening day. Daily hours for 2027 have not been published by the Festival yet.";
 // 69 characters with no space: far past the ~38 that fills the card at text-sm.
 const LONG_URL = "https://www.example.org/events/spring-craft-fair-2027/tickets-and-info";
-const SPECIMENS = [
+// The per-day list (OPE-1993/2029) and the OPE-1063 single-day line.
+const LIST_ROW = "#card .space-y-1 > div";
+const SINGLE_DAY_ROW = "#card .flex-1 > div > p";
+const SPECIMENS: {
+  name: string;
+  days: ReturnType<typeof days>;
+  rowSelector?: string;
+  rows: number;
+  mustShow: string[];
+}[] = [
   {
     name: "a three-day run with one note (new-england-made-spring-show-2027)",
     days: days([
@@ -97,6 +106,16 @@ const SPECIMENS = [
     rows: 2,
     mustShow: ["Thu, Dec 31, 2026 – Sat, Jan 2, 2027:", "Sun, Jan 3, 2027:"],
   },
+  // OPE-2053 — the OPE-1063 single-day-with-note branch renders one
+  // `<p class="flex …"><Clock/><span>…</span></p>` line, not the per-day list,
+  // so the list selector never saw it. Synthetic; red before the fix.
+  {
+    name: "a single open day whose note is one unbroken token (OPE-2053)",
+    days: days([{ date: "2027-03-13", open: "10:00", close: "16:00", note: LONG_URL }]),
+    rowSelector: SINGLE_DAY_ROW,
+    rows: 1,
+    mustShow: ["Sat, Mar 13, 2027:", LONG_URL],
+  },
 ];
 
 // Mirrors src/app/events/[slug]/page.tsx: page container → 3-column grid →
@@ -135,21 +154,23 @@ test.describe("Event sidebar day notes stay inside the card (OPE-1993)", () => {
           document.body.innerHTML = h;
         }, html);
 
-        const m = await page.evaluate(() => {
+        const m = await page.evaluate((rowSelector) => {
           // The CardContent box, inside its p-6 padding: text in the padding has
           // already left the card's content area.
           const body = document.getElementById("card")!.firstElementChild as HTMLElement;
           const edge =
             body.getBoundingClientRect().right - parseFloat(getComputedStyle(body).paddingRight);
-          const rows = [...document.querySelectorAll("#card .space-y-1 > div")];
-          const cells = rows.flatMap((r) => [...r.querySelectorAll("span")]);
+          const rows = [...document.querySelectorAll(rowSelector)];
+          // The row itself as well as its spans: the single-day line is one <p>
+          // whose flex child span can push it past the edge.
+          const cells = rows.flatMap((r) => [r, ...r.querySelectorAll("span")]);
           const worst = Math.max(0, ...cells.map((c) => c.getBoundingClientRect().right - edge));
           return {
             rows: rows.length,
             text: rows.map((r) => r.textContent).join(" | "),
             overflowPx: Math.round(worst),
           };
-        });
+        }, specimen.rowSelector ?? LIST_ROW);
 
         expect(m.rows).toBe(specimen.rows);
         for (const t of specimen.mustShow) expect(m.text).toContain(t);

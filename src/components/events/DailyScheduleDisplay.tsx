@@ -267,7 +267,10 @@ export function DailyScheduleDisplay({
       <div className={className}>
         <p className="text-sm text-muted-foreground flex items-start gap-1">
           <Clock className="w-4 h-4 mt-0.5 shrink-0" />
-          <span>
+          {/* OPE-2053 — a flex item defaults to min-width:auto, so a note that is
+              one unbroken token (a URL) pushed this line past the sidebar card.
+              Same fix OPE-2029 gave the list's ROW_DETAIL_CELL. */}
+          <span className="min-w-0 [overflow-wrap:anywhere]">
             <span className="whitespace-nowrap">{formatDateShort(only.date)}:</span>{" "}
             <span className="text-foreground">{range}</span>
             {isNoHoursCopy(range) ? ` — ${note}` : ` (${note})`}
