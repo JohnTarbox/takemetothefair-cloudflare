@@ -23,7 +23,7 @@ import {
 } from "@takemetothefair/db-schema/field-history";
 import {
   changedVendorFields,
-  citePromoterDates,
+  promoterDateCitationStatements,
   citePromoterVendorFields,
 } from "@/lib/events/promoter-vendor-citations";
 
@@ -238,8 +238,32 @@ export async function POST(request: NextRequest) {
         })
       );
       const eventUpdate = db.update(events).set(set).where(eq(events.id, existingId));
-      if (historyStmts.length > 0) {
-        await db.batch([eventUpdate, ...historyStmts] as unknown as Parameters<typeof db.batch>[0]);
+
+      // OPE-2024 — cite a date this save CHANGED, so the row's confirmed dates
+      // keep an organizer citation for the value actually stored. An autosave
+      // that repeats the same date writes nothing. OPE-2054 — in the SAME batch
+      // as the UPDATE (a failed citation fails the save, never leaves the new
+      // date uncited), and a date cleared to null retires its old citation.
+      const moved = (next: Date | null | undefined, prev: Date | null) =>
+        next !== undefined && (next?.getTime() ?? null) !== (prev?.getTime() ?? null);
+      const startMoved = moved(set.startDate, existing.startDate);
+      const endMoved = moved(set.endDate, existing.endDate);
+      const dateCitations = promoterDateCitationStatements(db, {
+        eventId: existingId,
+        promoterName: promoter.companyName,
+        userId: session.user.id,
+        route: "draft",
+        startDate: startMoved ? (set.startDate ?? null) : null,
+        endDate: endMoved ? (set.endDate ?? null) : null,
+        cleared: [
+          ...(startMoved && set.startDate === null ? (["start_date"] as const) : []),
+          ...(endMoved && set.endDate === null ? (["end_date"] as const) : []),
+        ],
+        now: new Date(),
+      });
+      const alongside = [...historyStmts, ...dateCitations];
+      if (alongside.length > 0) {
+        await db.batch([eventUpdate, ...alongside] as unknown as Parameters<typeof db.batch>[0]);
       } else {
         await eventUpdate;
       }
@@ -247,21 +271,6 @@ export async function POST(request: NextRequest) {
       if (formerVenue.kind === "flag") {
         await raiseEventReviewFlag(db, existingId, "former_venue");
       }
-
-      // OPE-2024 — cite a date this save CHANGED, so the row's confirmed dates
-      // keep an organizer citation for the value actually stored. An autosave
-      // that repeats the same date writes nothing.
-      const moved = (next: Date | null | undefined, prev: Date | null) =>
-        next !== undefined && (next?.getTime() ?? null) !== (prev?.getTime() ?? null);
-      await citePromoterDates(db, {
-        eventId: existingId,
-        promoterName: promoter.companyName,
-        userId: session.user.id,
-        route: "draft",
-        startDate: moved(set.startDate, existing.startDate) ? (set.startDate ?? null) : null,
-        endDate: moved(set.endDate, existing.endDate) ? (set.endDate ?? null) : null,
-        now: new Date(),
-      });
 
       // OPE-1680 — cite each vendor fee / deadline this save CHANGED (sent and
       // different from what was stored). The write supersedes the field's prior
@@ -352,7 +361,7 @@ export async function POST(request: NextRequest) {
     if (formerVenueNew.kind === "refuse") {
       return NextResponse.json({ error: formerVenueNew.message }, { status: 409 });
     }
-    await db.insert(events).values({
+    const eventInsert = db.insert(events).values({
       possibleDuplicateOf,
       // OPE-433 — named explicitly rather than inherited from the DDL default.
       //
@@ -398,11 +407,9 @@ export async function POST(request: NextRequest) {
       applicationInstructions: data.applicationInstructions,
       walkInsAllowed: data.walkInsAllowed,
     });
-    // OPE-767 — recorded as a reason, so it can be discharged on its own.
-    if (formerVenueNew.kind === "flag") await raiseEventReviewFlag(db, newId, "former_venue");
-
     // OPE-2024 — the organizer's dates, stored with dates_confirmed = true.
-    await citePromoterDates(db, {
+    // OPE-2054 — cited in the SAME batch as the INSERT.
+    const dateCitations = promoterDateCitationStatements(db, {
       eventId: newId,
       promoterName: promoter.companyName,
       userId: session.user.id,
@@ -411,6 +418,9 @@ export async function POST(request: NextRequest) {
       endDate: normalizeEventDate(endDate),
       now: new Date(),
     });
+    await db.batch([eventInsert, ...dateCitations] as unknown as Parameters<typeof db.batch>[0]);
+    // OPE-767 — recorded as a reason, so it can be discharged on its own.
+    if (formerVenueNew.kind === "flag") await raiseEventReviewFlag(db, newId, "former_venue");
 
     // OPE-1680 — the organizer is the source of any vendor fee / deadline
     // stored above; cite it.

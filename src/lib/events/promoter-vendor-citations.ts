@@ -158,6 +158,12 @@ export interface PromoterDateValues {
   /** Only the dates this write stored; pass null to skip a field. */
   startDate: Date | null;
   endDate: Date | null;
+  /**
+   * OPE-2054 (item 5) — date fields this write CLEARED to null. Their active
+   * citation is superseded with no replacement, so provenance stops naming a
+   * date the row no longer stores.
+   */
+  cleared?: Array<"start_date" | "end_date">;
   now: Date;
 }
 
@@ -184,18 +190,34 @@ export function buildPromoterDateCitations(v: PromoterDateValues): NewCitation[]
   }));
 }
 
-/** Best-effort, like `citePromoterVendorFields`: the event row is already durable. */
-export async function citePromoterDates(db: Db, values: PromoterDateValues): Promise<void> {
+/**
+ * OPE-2054 (item 3) — the date citation statements, UNEXECUTED, for the caller
+ * to put in the SAME `db.batch` as its event INSERT/UPDATE.
+ *
+ * This used to be `citePromoterDates`, awaited after the event write and
+ * best-effort: a failed insert was logged and the event stayed stored with
+ * `dates_confirmed = true` and no date citation — the exact row OPE-2024's
+ * uncited sweep downgrades once it goes live. In one batch (D1 runs a batch as
+ * one transaction) the event and its citation land together or not at all, and
+ * a failure surfaces as a failed save the organizer can retry.
+ *
+ * For each cited or cleared field: supersede the prior ACTIVE citation (same
+ * scope as `writeVendorCitationsSuperseding`), then one INSERT of the new rows.
+ * Returns [] when there is nothing to write.
+ */
+export function promoterDateCitationStatements(db: Db, values: PromoterDateValues) {
   const rows = buildPromoterDateCitations(values);
-  if (rows.length === 0) return;
-  try {
-    await writeVendorCitationsSuperseding(db, rows);
-  } catch (err) {
-    await logError(db, {
-      source: `api/promoter/${values.route}:date-citations`,
-      message: "start/end date citation insert failed",
-      error: err,
-      context: { eventId: values.eventId, fields: rows.map((r) => r.fieldName) },
-    }).catch(() => {});
-  }
+  const fields = [...rows.map((r) => r.fieldName), ...(values.cleared ?? [])];
+  const supersede = fields.map((fieldName) =>
+    db
+      .update(eventDataCitations)
+      .set({ state: "superseded", updatedAt: values.now })
+      .where(
+        and(
+          citationSupersedeScope(values.eventId, fieldName, null),
+          eq(eventDataCitations.state, "active")
+        )
+      )
+  );
+  return rows.length > 0 ? [...supersede, db.insert(eventDataCitations).values(rows)] : supersede;
 }
