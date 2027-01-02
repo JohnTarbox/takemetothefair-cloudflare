@@ -54,10 +54,20 @@ const MV_DAYS = [
   day("2026-08-16", "18:00", "Closes at 6 PM."),
 ];
 
-function dateCells(container: HTMLElement): HTMLElement[] {
-  return Array.from(container.querySelectorAll("span")).filter((el) =>
-    /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun),/.test(el.textContent ?? "")
+const WEEKDAY = /\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun),/g;
+const datedSpans = (container: HTMLElement): HTMLElement[] =>
+  Array.from(container.querySelectorAll("span")).filter((el) =>
+    new RegExp(WEEKDAY.source).test(el.textContent ?? "")
   ) as HTMLElement[];
+
+/** OPE-2029 — the date cell of a row holds one nowrap span per date (a run has
+ *  two), so a run too wide for the card may break between its ends. The cell is
+ *  the span that contains those; a date is a span with no span inside it. */
+function dateCells(container: HTMLElement): HTMLElement[] {
+  return datedSpans(container).filter((el) => el.querySelector("span"));
+}
+function singleDates(container: HTMLElement): HTMLElement[] {
+  return datedSpans(container).filter((el) => !el.querySelector("span"));
 }
 
 describe("the date cell cannot wrap into the notes column", () => {
@@ -68,12 +78,18 @@ describe("the date cell cannot wrap into the notes column", () => {
     expect(dateCells(container).length).toBeGreaterThan(0);
   });
 
-  it("every date cell is whitespace-nowrap — the wrap IS the collision", () => {
+  it("every single date is whitespace-nowrap — the wrap IS the collision", () => {
+    // OPE-2029 moved nowrap from the whole cell to each date inside it, so a
+    // cross-year run can break at its " – ". A date itself still never wraps,
+    // and each nowrap span holds exactly one date.
     const { container } = render(
       <DailyScheduleDisplay days={MV_DAYS} discontinuousDates={false} />
     );
-    for (const cell of dateCells(container)) {
-      expect(cell.className, cell.textContent ?? "").toContain("whitespace-nowrap");
+    const dates = singleDates(container);
+    expect(dates.length).toBe(4);
+    for (const d of dates) {
+      expect(d.className, d.textContent ?? "").toContain("whitespace-nowrap");
+      expect((d.textContent ?? "").match(WEEKDAY)?.length, d.textContent ?? "").toBe(1);
     }
   });
 
@@ -84,9 +100,14 @@ describe("the date cell cannot wrap into the notes column", () => {
     const { container } = render(
       <DailyScheduleDisplay days={MV_DAYS} discontinuousDates={false} />
     );
-    for (const cell of dateCells(container)) {
+    const cells = dateCells(container);
+    expect(cells.length).toBe(4);
+    for (const cell of cells) {
       expect(cell.className).toContain("shrink-0");
       expect(cell.className).toContain("pr-3");
+      // OPE-2029: without max-w-full a shrink-0 cell is sized to its one-line
+      // width, and a cross-year run overflows the card instead of breaking.
+      expect(cell.className).toContain("max-w-full");
     }
   });
 

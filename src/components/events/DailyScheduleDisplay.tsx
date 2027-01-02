@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { Clock, ChevronDown, ChevronRight } from "lucide-react";
 import type { EventDay } from "@/types";
 import { formatDateOnly } from "@/lib/datetime";
@@ -189,11 +189,20 @@ export function groupScheduleRuns(sortedDays: EventDay[]): ScheduleRun[] {
  *  readable. The year is said once when both ends share it:
  *  "Thu, Aug 13 – Sat, Aug 15, 2026". */
 export function formatRunDates(run: Pick<ScheduleRun, "first" | "last">): string {
+  return formatRunDateParts(run).join(" – ");
+}
+
+/** OPE-2029 — the same date cell as its one or two ends, so each end can be
+ *  rendered as its own unbreakable span. A run that crosses a year,
+ *  "Thu, Dec 31, 2026 – Sat, Jan 2, 2027:", is ~252px against a ~248px card at
+ *  1024px, so the cell may break at the " – " between the ends. It must never
+ *  break inside one date (OPE-442). */
+export function formatRunDateParts(run: Pick<ScheduleRun, "first" | "last">): string[] {
   const end = formatDateShort(run.last.date);
-  if (run.first.date === run.last.date) return end;
+  if (run.first.date === run.last.date) return [end];
   const start = formatDateShort(run.first.date);
   const sameYear = run.first.date.slice(0, 4) === run.last.date.slice(0, 4);
-  return `${sameYear ? start.replace(/, \d{4}$/, "") : start} – ${end}`;
+  return [sameYear ? start.replace(/, \d{4}$/, "") : start, end];
 }
 
 /** OPE-1993 — the hours/note cell of a schedule row. The date cell beside it
@@ -206,8 +215,13 @@ export function formatRunDates(run: Pick<ScheduleRun, "first" | "last">): string
  *  `flex-1` (basis 0) + `min-w-24`: the cell sits beside the date whenever 6rem
  *  remains, and otherwise the row's `flex-wrap` drops it to its own full-width
  *  line. A plain auto basis would drop every long note below its date at every
- *  width. `break-words` covers a single unbreakable token (a URL). */
-const ROW_DETAIL_CELL = "flex-1 min-w-24 break-words";
+ *  width.
+ *
+ *  OPE-2029 — `overflow-wrap: anywhere`, not `break-words`. `break-word` only
+ *  breaks a word once it overflows; it does not lower the cell's min-content
+ *  width, so a note that is one unbroken token (a URL of ~38+ characters) still
+ *  pushed the page's `flex-1` wrapper past the card. `anywhere` does lower it. */
+const ROW_DETAIL_CELL = "flex-1 min-w-24 [overflow-wrap:anywhere]";
 
 export function DailyScheduleDisplay({
   days,
@@ -432,11 +446,23 @@ function RecurringScheduleView({
                       the cell back below its content, and `pr-3` guarantees a gap
                       even at the narrowest viewport. `min-w-` keeps the old
                       column alignment for short dates instead of ragged rows. */}
+                  {/* OPE-2029 — each end of a run is its own nowrap span, so a
+                      date still never wraps inside itself, but a run too wide
+                      for the card (one crossing a year) breaks at the " – ".
+                      `max-w-full` is what lets that happen: a `shrink-0` item
+                      is otherwise sized to its one-line width and overflows. */}
                   <span
-                    className={`min-w-28 shrink-0 whitespace-nowrap pr-3 ${day.vendorOnly && showVendorDays === "badge" ? "text-amber-600" : "text-muted-foreground"}`}
+                    className={`min-w-28 max-w-full shrink-0 pr-3 ${day.vendorOnly && showVendorDays === "badge" ? "text-amber-600" : "text-muted-foreground"}`}
                   >
-                    {formatRunDates(run)}
-                    {showHours ? ":" : ""}
+                    {formatRunDateParts(run).map((part, i, parts) => (
+                      <Fragment key={i}>
+                        {i > 0 && " "}
+                        <span className="whitespace-nowrap">
+                          {part}
+                          {i < parts.length - 1 ? " –" : showHours ? ":" : ""}
+                        </span>
+                      </Fragment>
+                    ))}
                   </span>
                   {day.closed ? (
                     <span className="text-muted-foreground">Closed</span>
