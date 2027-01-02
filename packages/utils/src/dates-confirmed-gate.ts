@@ -24,6 +24,8 @@
  */
 import { classifySource, normalizeHostname } from "./source-classification";
 import { isNonSourceUrl } from "./non-source-url";
+import { normalizeEventDate } from "./event-dates";
+import { toIsoDateOnlyInVenueZone } from "@takemetothefair/datetime";
 
 export interface DateCitationLike {
   fieldName: string;
@@ -178,19 +180,26 @@ function activeStartNonSource(citations: readonly DateCitationLike[]): boolean {
  *
  * The event's existing start_date citations vouch for the date they cite, which
  * after a reschedule is usually the OLD one. So a citation counts here only when
- * its value is the new start date (`YYYY-MM-DD`, compared on the first 10
- * characters, which covers both bare dates and full ISO strings). The usual
+ * its value is the new start date. The usual
  * route to TRUE is the OPE-1218 order: `update_event` with a `citation` for the
  * new dates first, then the lifecycle move.
+ *
+ * OPE-2030 — "is the new start date" is decided by calendar day as the site
+ * renders it (America/New_York, OPE-482), with both sides parsed through
+ * `normalizeEventDate`. Comparing the first 10 characters with the UTC day
+ * missed a prose value written through `create_event_citation`
+ * ("June 14, 2027"), and a new start with a late-evening negative offset
+ * (`…T20:00-05:00`), which is the next UTC day. An unparseable value never
+ * matches.
  */
 export function gateRescheduledDatesConfirmed(args: {
   newStartDate: Date | null;
   citations: readonly DateCitationLike[];
   organizerHosts?: readonly string[];
 }): DatesConfirmedGateResult {
-  const day = args.newStartDate ? args.newStartDate.toISOString().slice(0, 10) : null;
+  const day = renderedDay(args.newStartDate);
   const forNewDate = day
-    ? args.citations.filter((c) => c.fieldName === "start_date" && c.value?.slice(0, 10) === day)
+    ? args.citations.filter((c) => c.fieldName === "start_date" && renderedDay(c.value) === day)
     : [];
   const r = gateDatesConfirmed({
     requested: true,
@@ -206,4 +215,10 @@ export function gateRescheduledDatesConfirmed(args: {
       "Cite the new dates with update_event `citation` (or create_event_citation) from the " +
       "organizer's own page, then set dates_confirmed again.",
   };
+}
+
+/** OPE-2030 — the calendar day a date value renders as, or null if it does not parse. */
+function renderedDay(v: string | Date | null | undefined): string | null {
+  const d = normalizeEventDate(v ?? null);
+  return d ? toIsoDateOnlyInVenueZone(d) || null : null;
 }

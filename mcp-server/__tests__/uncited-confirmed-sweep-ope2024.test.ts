@@ -15,6 +15,7 @@ import {
 } from "../src/uncited-confirmed-sweep.js";
 import {
   adminActions,
+  entityFieldHistory,
   eventDataCitations,
   events,
   promoters,
@@ -106,7 +107,7 @@ describe("runUncitedConfirmedSweep", () => {
       mode: "dry_run",
       candidates: 1,
       downgraded: 0,
-      ids: ["event-u1"],
+      slugs: ["event-u1"],
     });
   });
 
@@ -158,5 +159,47 @@ describe("runUncitedConfirmedSweep", () => {
     expect(second.downgraded).toEqual([]);
     expect(actions(UNCITED_SWEEP_DOWNGRADE_ACTION)).toHaveLength(1);
     expect(actions(UNCITED_SWEEP_RUN_ACTION)).toHaveLength(2);
+  });
+
+  // OPE-2030 item 2 — the rollback list must hold every row a live run unset.
+  it("a D1 failure right after an UPDATE still leaves that row on the rollback list", async () => {
+    seed("u1");
+    seed("u2");
+    goLive();
+    // Fail the first field-history write: the statement right after the UPDATE.
+    const realInsert = db.insert.bind(db);
+    (db as { insert: unknown }).insert = ((table: unknown) => {
+      if (table === entityFieldHistory) throw new Error("D1_ERROR: simulated");
+      return realInsert(table as never);
+    }) as never;
+    await expect(runUncitedConfirmedSweep(db, NOW)).rejects.toThrow(/simulated/);
+    (db as { insert: unknown }).insert = realInsert;
+    const unset = ["u1", "u2"].filter((id) => !confirmed(id));
+    expect(unset).toHaveLength(1); // landmark: exactly one row was written before the failure
+    expect(actions(UNCITED_SWEEP_DOWNGRADE_ACTION).map((a) => a.targetId)).toEqual(unset);
+  });
+
+  it("a row that gains a citation before its UPDATE keeps no rollback entry", async () => {
+    seed("race");
+    goLive();
+    const realUpdate = db.update.bind(db);
+    (db as { update: unknown }).update = ((table: unknown) => {
+      cite("race"); // lands between the candidate read and the guarded UPDATE
+      return realUpdate(table as never);
+    }) as never;
+    const r = await runUncitedConfirmedSweep(db, NOW);
+    (db as { update: unknown }).update = realUpdate;
+    expect(r.candidates.map((c) => c.id)).toEqual(["race"]); // landmark: it was a candidate
+    expect(r.downgraded).toEqual([]);
+    expect(confirmed("race")).toBe(true);
+    expect(actions(UNCITED_SWEEP_DOWNGRADE_ACTION)).toEqual([]);
+  });
+
+  // OPE-2030 item 7 — the run row lists slugs under `slugs`.
+  it("the run row lists the candidates' slugs under `slugs`", async () => {
+    seed("u1");
+    await runUncitedConfirmedSweep(db, NOW);
+    const [run] = actions(UNCITED_SWEEP_RUN_ACTION);
+    expect(JSON.parse(run.payloadJson!).slugs).toEqual(["event-u1"]);
   });
 });

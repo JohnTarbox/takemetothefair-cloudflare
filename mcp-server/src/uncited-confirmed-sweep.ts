@@ -24,9 +24,9 @@
  *
  * The ticket's STOP: John sees the list before the first live run. So the sweep
  * writes only when `tunable_thresholds.uncited_confirmed_sweep_live` is exactly
- * 1 (seeded 0 in drizzle/0470). Missing, malformed or unreadable means DRY RUN:
+ * 1 (seeded 0 in drizzle/0471). Missing, malformed or unreadable means DRY RUN:
  * this fails closed to not writing. A dry run still records its run row, with
- * the ids it WOULD change, so the list John approves is the sweep's own output.
+ * the slugs it WOULD change, so the list John approves is the sweep's own output.
  *
  * ## Bulk-mutation discipline (docs/bulk-mutation-discipline.md)
  *
@@ -54,7 +54,7 @@ export const UNCITED_SWEEP_LIVE_KEY = "uncited_confirmed_sweep_live";
 export const UNCITED_SWEEP_RUN_ACTION = "event.uncited_confirmed_sweep";
 export const UNCITED_SWEEP_DOWNGRADE_ACTION = "event.dates_confirmed_downgraded_uncited";
 export const MAX_WRITES_PER_RUN = 200;
-/** How many candidate ids a run row carries, so the payload stays small. */
+/** How many candidate slugs a run row carries, so the payload stays small. */
 const MAX_IDS_IN_RUN_ROW = 200;
 
 /** Live only on an explicit 1. Anything else, including a read error, is a dry run. */
@@ -114,12 +114,30 @@ export async function runUncitedConfirmedSweep(
         deferred++;
         continue;
       }
+      // OPE-2030 — the rollback row is written BEFORE the UPDATE, so a D1 failure
+      // after the UPDATE cannot leave an unset row off the rollback list. If the
+      // guarded UPDATE then changes nothing, the row is removed again. A failure
+      // between the two leaves an entry for a row that is still TRUE, and setting
+      // it back is a no-op.
+      const rollbackId = crypto.randomUUID();
+      await db.insert(adminActions).values({
+        id: rollbackId,
+        action: UNCITED_SWEEP_DOWNGRADE_ACTION,
+        actorUserId: null,
+        targetType: "event",
+        targetId: c.id,
+        payloadJson: JSON.stringify({ slug: c.slug }),
+        createdAt: now,
+      });
       const res = await db
         .update(events)
         .set({ datesConfirmed: false })
         .where(and(eq(events.id, c.id), eq(events.datesConfirmed, true), uncited))
         .returning({ id: events.id });
-      if (res.length === 0) continue;
+      if (res.length === 0) {
+        await db.delete(adminActions).where(eq(adminActions.id, rollbackId));
+        continue;
+      }
       downgraded.push(c.id);
       await recordFieldHistory(
         db,
@@ -134,14 +152,6 @@ export async function runUncitedConfirmedSweep(
           at: now,
         })
       );
-      await db.insert(adminActions).values({
-        action: UNCITED_SWEEP_DOWNGRADE_ACTION,
-        actorUserId: null,
-        targetType: "event",
-        targetId: c.id,
-        payloadJson: JSON.stringify({ slug: c.slug }),
-        createdAt: now,
-      });
     }
   }
 
@@ -157,7 +167,9 @@ export async function runUncitedConfirmedSweep(
       candidates: candidates.length,
       downgraded: downgraded.length,
       deferred,
-      ids: candidates.slice(0, MAX_IDS_IN_RUN_ROW).map((c) => c.slug),
+      // OPE-2030 — these are slugs, so the key says so. Rows written before
+      // 2027-01-02 carry the same list under `ids`; nothing in code reads it.
+      slugs: candidates.slice(0, MAX_IDS_IN_RUN_ROW).map((c) => c.slug),
     }),
     createdAt: now,
   });
