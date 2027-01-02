@@ -125,7 +125,11 @@ export async function runUncitedConfirmedSweep(
       // back only entries that also have a matching `entity_field_history` row —
       // same event, `dates_confirmed` true→false, source
       // `mcp:schedule:uncited-confirmed-sweep`, written after the guarded UPDATE
-      // landed — and skips the rest.
+      // landed. An entry WITHOUT one is either a row this sweep never changed
+      // (skip it) or one whose UPDATE landed and whose history write then
+      // failed: restore that kind only if the event still reads
+      // `dates_confirmed = 0` and its history shows no other writer since the
+      // entry's `created_at`. Otherwise skip it.
       const rollbackId = crypto.randomUUID();
       await db.insert(adminActions).values({
         id: rollbackId,
