@@ -47,7 +47,7 @@ import { loadQueueFreezeThresholds } from "@/lib/queue-freeze-thresholds";
 import { NEEDS_HAND_FIX, SWEEPABLE_MISSING } from "@/lib/venues/geocode-sweep-park";
 import { DUPLICATE_FLAGS_HREF, loadDuplicateFlagFlow } from "@/lib/duplicates/flag-queue";
 import type { Db } from "./shared";
-import type { QueueDrainCard } from "./types";
+import type { QueueDrainCard, QueueDrainTileRow } from "./types";
 import { mapWithConcurrency } from "@/lib/concurrency";
 
 /** Max queue-flow specs in flight at once (OPE-1690). */
@@ -90,6 +90,23 @@ export interface QueueDrainRow extends QueueFlow {
    * bound instead of double-counting arrivals already in the prior depth.
    */
   countArrivalsSince?: (since: Date) => Promise<number>;
+  /**
+   * OPE-2017 — the first snapshot date whose depth measures this queue's
+   * CURRENT population (its `*_REDEFINED_ON` constant). Set by a producer whose
+   * definition changed. `fillDepthDeltaFlow` reads only snapshots on or after
+   * it, so a depth delta never spans the redefinition and books the population
+   * change as one day's outflow (which would sit in outflow7d/14d for two weeks
+   * and make a stalled queue read as draining — the OPE-1907 fault). Not
+   * persisted.
+   */
+  flowRedefinedOn?: string;
+  /**
+   * OPE-2017 — counts rows that left this queue's depth since an instant by
+   * AGEING OUT of its window, not by being worked. `fillDepthDeltaFlow`
+   * subtracts it, so an age cut-off (or the ledger prune it sits inside) is
+   * never booked as drain. Not persisted.
+   */
+  countAgedOutSince?: (since: Date) => Promise<number>;
 }
 
 function utcDate(now: Date): string {
@@ -383,6 +400,7 @@ export async function inboundExceptionFlow(db: Db, now: Date): Promise<QueueDrai
     drainRatio7d: ratio(outflow7d, inflow7d),
     // OPE-1556 — null only until snapshot history exists; declared, not silent.
     flowExclusion: outflow7d === null ? "pending snapshot history" : undefined,
+    flowRedefinedOn: INBOUND_EXCEPTIONS_REDEFINED_ON,
   };
 }
 
@@ -705,6 +723,16 @@ async function duplicateFlagsFlow(db: Db, now: Date): Promise<QueueDrainRow> {
  * person who cannot finish signing up, and the age is how long they have been
  * stuck.
  */
+/**
+ * OPE-2017 — how old an undelivered auth email can be and still count in
+ * `undelivered_auth_email`'s depth. Must stay below the email ledger's prune age
+ * (`EMAIL_LEDGER_TTL_MS`, 365 days, mcp-server/src/queue-consumers.ts) so a row
+ * crossing it is still in the ledger to be counted as aged out. The 5-day margin
+ * covers up to five missed daily scans; a longer gap loses the aged-out count
+ * for rows pruned inside it (the day's outflow then reads high once).
+ */
+export const UNDELIVERED_AUTH_AGE_CAP_DAYS = 360;
+
 export async function undeliveredAuthEmailFlow(db: Db, now: Date): Promise<QueueDrainRow> {
   const d = (days: number) => new Date(now.getTime() - days * DAY_MS);
 
@@ -737,11 +765,21 @@ export async function undeliveredAuthEmailFlow(db: Db, now: Date): Promise<Queue
     };
   }
 
-  const undelivered = and(
+  // OPE-2017 — the ledger prune (`pruneEmailLedger`, rows older than 365 days,
+  // mcp-server/src/queue-consumers.ts) is the ONLY way a bounced row leaves this
+  // table: `outranks()` never downgrades a bounce, and nothing resends or
+  // retires one yet. A pruned row would drop out of depth and the depth-delta
+  // fill would book it as a day's drain, quieting FROZEN for a week each time.
+  // So depth stops at UNDELIVERED_AUTH_AGE_CAP_DAYS, five days inside the
+  // prune, and the rows that age past the cap between two snapshots — still
+  // present in the ledger then — are counted and subtracted as a non-drain exit.
+  const bounced = and(
     gte(emailSendLedger.sentAt, since),
     like(emailSendLedger.source, "auth.%"),
     inArray(emailSendLedger.deliveryStatus, ["bounced", "rejected", "failed"])
   );
+  const capMs = UNDELIVERED_AUTH_AGE_CAP_DAYS * DAY_MS;
+  const undelivered = and(bounced, gte(emailSendLedger.sentAt, new Date(now.getTime() - capMs)));
   const [depth, inflow1d, inflow7d, inflow14d, oldest] = await Promise.all([
     cnt(db, emailSendLedger, undelivered),
     cnt(db, emailSendLedger, and(undelivered, gte(emailSendLedger.sentAt, d(1)))),
@@ -757,6 +795,16 @@ export async function undeliveredAuthEmailFlow(db: Db, now: Date): Promise<Queue
   return {
     countArrivalsSince: (from: Date) =>
       cnt(db, emailSendLedger, and(undelivered, gte(emailSendLedger.sentAt, from))),
+    countAgedOutSince: (from: Date) =>
+      cnt(
+        db,
+        emailSendLedger,
+        and(
+          bounced,
+          gte(emailSendLedger.sentAt, new Date(from.getTime() - capMs)),
+          lt(emailSendLedger.sentAt, new Date(now.getTime() - capMs))
+        )
+      ),
     queueName: "undelivered_auth_email",
     label: "Auth email that did not arrive",
     href: QUEUE_DRAIN_HREF,
@@ -781,6 +829,8 @@ export async function undeliveredAuthEmailFlow(db: Db, now: Date): Promise<Queue
     // never go red, so `fillDepthDeltaFlow` now measures outflow from the daily
     // depth change. Today nothing lowers this depth, so it reads 0 and FROZEN
     // fires once 7 days of history exist — which is the true state.
+    // OPE-2017: the one thing that DOES remove a row is age (the ledger prune);
+    // `countAgedOutSince` takes that out of the delta, so it is never drain.
     unmeasured: {
       flows:
         "no exit event exists — nothing resends or retires an undelivered auth email until OPE-177 scope 4 (resend / mark verified) is built",
@@ -1035,6 +1085,7 @@ export async function venuesMissingCoordsFlow(db: Db, now: Date): Promise<QueueD
     drainRatio7d: ratio(sumStored(6), inflow7d),
     // OPE-1556 — null only until snapshot history exists; declared, not silent.
     flowExclusion: sumStored(6) === null ? "pending snapshot history" : undefined,
+    flowRedefinedOn: VENUES_MISSING_COORDS_REDEFINED_ON,
   };
 }
 
@@ -1318,6 +1369,9 @@ const DEPTH_DELTA_WINDOW_14D = 13;
  *
  * A row that measures its own outflow (non-null `outflow1d`) is returned as is.
  * A row with no prior snapshot keeps whatever it declared (its first day).
+ * A row that declares `flowRedefinedOn` only counts snapshots from that date
+ * (OPE-2017), so a gated producer still reading "pending snapshot history" is
+ * left pending here too instead of being filled from the old population.
  */
 export async function fillDepthDeltaFlow(
   db: Db,
@@ -1336,7 +1390,9 @@ export async function fillDepthDeltaFlow(
     .where(
       and(
         eq(queueDrainSnapshots.queueName, row.queueName),
-        lt(queueDrainSnapshots.snapshotDate, utcDate(now))
+        lt(queueDrainSnapshots.snapshotDate, utcDate(now)),
+        // OPE-2017 — never read across a redefinition; see `flowRedefinedOn`.
+        row.flowRedefinedOn ? gte(queueDrainSnapshots.snapshotDate, row.flowRedefinedOn) : undefined
       )
     )
     .orderBy(sql`${queueDrainSnapshots.snapshotDate} desc`)
@@ -1354,7 +1410,10 @@ export async function fillDepthDeltaFlow(
       : row.countArrivalsSince
         ? await row.countArrivalsSince(since)
         : 0;
-  const outflow1d = Math.max(0, prior[0].depth + arrivals - row.depth);
+  // OPE-2017 — rows that aged out of the queue's window left the depth without
+  // being worked; they are not outflow.
+  const agedOut = row.countAgedOutSince ? await row.countAgedOutSince(since) : 0;
+  const outflow1d = Math.max(0, prior[0].depth + arrivals - agedOut - row.depth);
   // A window sum is trusted only when every one of its prior days was measured.
   const windowSum = (n: number): number | null => {
     const days = prior.slice(0, n);
@@ -1394,18 +1453,28 @@ export async function loadQueueDrain(db: Db): Promise<QueueDrainCard> {
     gatherQueueFlows(db, now),
     loadQueueFreezeThresholds(db),
   ]);
+  return { queues: flows.map((f) => toQueueDrainTileRow(f, now, thresholds)) };
+}
+
+/** One gathered queue → its tile row. Exported for the OPE-2017 test. */
+export function toQueueDrainTileRow(
+  f: QueueDrainRow,
+  now: Date,
+  thresholds: Parameters<typeof classifyQueueDrain>[2]
+): QueueDrainTileRow {
+  const drainState = classifyQueueDrain(f, now, thresholds);
   return {
-    queues: flows.map((f) => ({
-      queueName: f.queueName,
-      label: f.label,
-      depth: f.depth,
-      inflow7d: f.inflow7d,
-      outflow7d: f.outflow7d,
-      drainRatio7d: f.drainRatio7d,
-      unmeasured: (f as QueueDrainRow).unmeasured,
-      drainState: classifyQueueDrain(f, now, thresholds),
-      frozen: classifyQueueDrain(f, now, thresholds) === "frozen",
-    })),
+    queueName: f.queueName,
+    label: f.label,
+    depth: f.depth,
+    inflow7d: f.inflow7d,
+    outflow7d: f.outflow7d,
+    drainRatio7d: f.drainRatio7d,
+    unmeasured: f.unmeasured,
+    // OPE-2017 — carried so the tile can say why a measured queue never alarms.
+    alarmExemption: f.alarmExemption,
+    drainState,
+    frozen: drainState === "frozen",
   };
 }
 

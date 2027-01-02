@@ -20,6 +20,7 @@ import {
   DEPTH_DELTA_WINDOW_7D,
   fillDepthDeltaFlow,
   persistQueueSnapshots,
+  toQueueDrainTileRow,
   type QueueDrainRow,
 } from "../queue-drain";
 import { assessQueueFreeze } from "@/lib/queue-freeze";
@@ -218,6 +219,85 @@ describe("fillDepthDeltaFlow — a second scan in one day (independent review, P
     handRunPrior("venues_geocode_parked", 8);
     const out = await fillDepthDeltaFlow(db, unmeasuredRow("venues_geocode_parked", 8, 1), NOW);
     expect(out.outflow1d).toBe(0);
+  });
+});
+
+describe("fillDepthDeltaFlow respects a producer's redefined-on gate — OPE-2017", () => {
+  // The inbound_exceptions / venues_missing_coords shape on the day after a
+  // redefinition: the producer found no snapshot on or after its gate, so it
+  // returned outflow1d null and "pending snapshot history". The OLD population
+  // (63 venues, 12-22's definition) is still in the table. Reading it would book
+  // 63 → 5 as 58 venues geocoded in one day, and carry that in outflow7d for two
+  // weeks — a stalled queue reading as draining (the OPE-1907 fault).
+  function gatedRow(queueName: string, depth: number, redefinedOn: string): QueueDrainRow {
+    return {
+      ...unmeasuredRow(queueName, depth),
+      unmeasured: undefined,
+      flowExclusion: "pending snapshot history",
+      flowRedefinedOn: redefinedOn,
+    };
+  }
+
+  it("does not fill from snapshots older than the gate", async () => {
+    for (let i = 1; i <= 10; i++) snapshot("venues_missing_coords", i, 63, 0);
+    const row = await fillDepthDeltaFlow(
+      db,
+      gatedRow("venues_missing_coords", 5, dayBefore(0)),
+      NOW
+    );
+    expect(row.outflow1d).toBeNull();
+    expect(row.outflow7d).toBeNull();
+    expect(row.flowExclusion).toBe("pending snapshot history");
+  });
+
+  it("fills only from snapshots on or after the gate", async () => {
+    // Old definition 3–10 days ago at 63; new definition from 2 days ago at 6.
+    for (let i = 3; i <= 10; i++) snapshot("venues_missing_coords", i, 63, 0);
+    snapshot("venues_missing_coords", 2, 6, null);
+    snapshot("venues_missing_coords", 1, 6, null);
+    const row = await fillDepthDeltaFlow(
+      db,
+      gatedRow("venues_missing_coords", 5, dayBefore(2)),
+      NOW
+    );
+    expect(row.outflow1d).toBe(1);
+    // Two measured-population days only, so no 7-day sum and it says so.
+    expect(row.outflow7d).toBeNull();
+    expect(row.flowExclusion).toMatch(/pending snapshot history.*0 of 6/);
+  });
+
+  it("both gated producers declare their gate on the row", () => {
+    const src = readFileSync(join(__dirname, "..", "queue-drain.ts"), "utf8");
+    expect(src).toMatch(/flowRedefinedOn: INBOUND_EXCEPTIONS_REDEFINED_ON,/);
+    expect(src).toMatch(/flowRedefinedOn: VENUES_MISSING_COORDS_REDEFINED_ON,/);
+  });
+});
+
+describe("the tile says why a measured queue never alarms — OPE-2017 item 3", () => {
+  it("carries alarmExemption to the tile row once flows are measured", async () => {
+    for (let i = 1; i <= DEPTH_DELTA_WINDOW_7D; i++) snapshot("venues_geocode_parked", i, 63, 0);
+    const reason = "only a person can move these";
+    const row = await fillDepthDeltaFlow(
+      db,
+      { ...unmeasuredRow("venues_geocode_parked", 63), alarmExemption: reason },
+      NOW
+    );
+    // Measured now, so the old "flows not measured" text is gone…
+    expect(row.unmeasured?.flows).toBeUndefined();
+    const tile = toQueueDrainTileRow(row, NOW, {});
+    // …and the tile still has the reason, and no red.
+    expect(tile.alarmExemption).toBe(reason);
+    expect(tile.drainState).toBeNull();
+    expect(tile.frozen).toBe(false);
+  });
+
+  it("the admin tile renders it", () => {
+    const page = readFileSync(
+      join(__dirname, "..", "..", "..", "app", "admin", "analytics", "page.tsx"),
+      "utf8"
+    );
+    expect(page).toMatch(/\{q\.alarmExemption && \(/);
+    expect(page).toMatch(/never alarms: \{q\.alarmExemption\}/);
   });
 });
 

@@ -215,6 +215,9 @@ describe("E17 — Queue drain: FROZEN vs SLOW, on the alert's thresholds", () =>
       "utf8"
     );
     expect(src).toContain("loadQueueFreezeThresholds(db),");
-    expect(src).toContain("drainState: classifyQueueDrain(f, now, thresholds),");
+    // OPE-2017 moved the mapping into toQueueDrainTileRow; the loader must still
+    // hand it the loaded thresholds, and it must classify with them.
+    expect(src).toContain("flows.map((f) => toQueueDrainTileRow(f, now, thresholds))");
+    expect(src).toContain("const drainState = classifyQueueDrain(f, now, thresholds);");
   });
 });

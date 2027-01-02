@@ -345,6 +345,12 @@ export type QueueDrainTileRow = {
   drainRatio7d: number | null;
   /** OPE-1131 — figures this queue cannot compute, and why (see QueueDrainRow). */
   unmeasured?: { flows?: string; depth?: string };
+  /**
+   * OPE-2017 — why this queue is measured but can never go FROZEN/SLOW
+   * (`QueueFlow.alarmExemption`). Shown on the tile, because once flows are
+   * measured the `unmeasured.flows` text that used to say so is gone.
+   */
+  alarmExemption?: string;
   /** True only for zero outflow — see `drainState`. */
   frozen: boolean;
   /**
