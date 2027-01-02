@@ -13,6 +13,7 @@ import {
 } from "../src/sync-stale-sweep.js";
 import {
   adminActions,
+  entityFieldHistory,
   eventDataCitations,
   events,
   promoters,
@@ -131,5 +132,26 @@ describe("runSyncStaleSweep", () => {
       candidates: 0,
       downgraded: 0,
     });
+  });
+
+  // OPE-2030 item 2 — the same rollback-order fix as the uncited sweep.
+  it("a D1 failure right after an UPDATE still leaves that row on the rollback list", async () => {
+    seed("s1");
+    seed("s2");
+    const realInsert = db.insert.bind(db);
+    (db as { insert: unknown }).insert = ((table: unknown) => {
+      if (table === entityFieldHistory) throw new Error("D1_ERROR: simulated");
+      return realInsert(table as never);
+    }) as never;
+    await expect(runSyncStaleSweep(db, NOW)).rejects.toThrow(/simulated/);
+    (db as { insert: unknown }).insert = realInsert;
+    const unset = ["s1", "s2"].filter((id) => !confirmed(id));
+    expect(unset).toHaveLength(1); // landmark: exactly one row was written before the failure
+    const logged = db
+      .select()
+      .from(adminActions)
+      .where(eq(adminActions.action, SYNC_STALE_DOWNGRADE_ACTION))
+      .all();
+    expect(logged.map((a) => a.targetId)).toEqual(unset);
   });
 });

@@ -108,13 +108,35 @@ export async function runSyncStaleSweep(db: Db, now: Date = new Date()): Promise
       exemptCited++;
       continue;
     }
+    // OPE-2030 — the rollback row is written BEFORE the UPDATE, so a D1 failure
+    // after the UPDATE cannot leave an unset row off the rollback list. If the
+    // guarded UPDATE then changes nothing, the row is removed again. A failure
+    // between the two leaves an entry for a row that is still TRUE, and setting
+    // it back is a no-op.
+    const rollbackId = crypto.randomUUID();
+    await db.insert(adminActions).values({
+      id: rollbackId,
+      action: SYNC_STALE_DOWNGRADE_ACTION,
+      actorUserId: null,
+      targetType: "event",
+      targetId: c.id,
+      payloadJson: JSON.stringify({
+        slug: c.slug,
+        lastSyncedAt: c.lastSyncedAt ? c.lastSyncedAt.toISOString() : null,
+        thresholdDays,
+      }),
+      createdAt: now,
+    });
     // Conditional on still-TRUE: idempotent, and a concurrent re-confirmation wins.
     const res = await db
       .update(events)
       .set({ datesConfirmed: false })
       .where(and(eq(events.id, c.id), eq(events.datesConfirmed, true)))
       .returning({ id: events.id });
-    if (res.length === 0) continue;
+    if (res.length === 0) {
+      await db.delete(adminActions).where(eq(adminActions.id, rollbackId));
+      continue;
+    }
     downgraded.push(c.id);
     // OPE-1653 — the guard above only matched a TRUE row, so the old value is
     // known without a read. Recorded after the guarded write landed.
@@ -131,18 +153,6 @@ export async function runSyncStaleSweep(db: Db, now: Date = new Date()): Promise
         at: now,
       })
     );
-    await db.insert(adminActions).values({
-      action: SYNC_STALE_DOWNGRADE_ACTION,
-      actorUserId: null,
-      targetType: "event",
-      targetId: c.id,
-      payloadJson: JSON.stringify({
-        slug: c.slug,
-        lastSyncedAt: c.lastSyncedAt ? c.lastSyncedAt.toISOString() : null,
-        thresholdDays,
-      }),
-      createdAt: now,
-    });
   }
 
   await db.insert(adminActions).values({

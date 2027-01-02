@@ -165,6 +165,36 @@ describe("OPE-2024 — gateRescheduledDatesConfirmed", () => {
     expect(r.value).toBe(false);
   });
 
+  // OPE-2030 item 1 — both were red before the fix.
+  it("matches a citation value written in prose (create_event_citation)", () => {
+    const r = gateRescheduledDatesConfirmed({
+      newStartDate: NEW,
+      citations: [cite("March 20, 2027")],
+    });
+    expect(r).toEqual({ value: true, downgraded: false });
+  });
+
+  it("matches a new start with a late-evening negative offset (the next UTC day)", () => {
+    // normalizeEventDate passes a real time through, so this stores as
+    // 2027-03-21T01:00Z, which renders on the 20th in Eastern time.
+    const lateEvening = new Date("2027-03-20T20:00:00-05:00");
+    const r = gateRescheduledDatesConfirmed({
+      newStartDate: lateEvening,
+      citations: [cite("2027-03-20")],
+    });
+    expect(r.value).toBe(true);
+    // ...and it still refuses the old date, so the match is by day, not loose.
+    expect(
+      gateRescheduledDatesConfirmed({ newStartDate: lateEvening, citations: [cite("2027-03-21")] })
+        .value
+    ).toBe(false);
+  });
+
+  it("does not match an unparseable citation value", () => {
+    const r = gateRescheduledDatesConfirmed({ newStartDate: NEW, citations: [cite("TBD")] });
+    expect(r.value).toBe(false);
+  });
+
   it("writes FALSE with no citations, and with no new date", () => {
     expect(gateRescheduledDatesConfirmed({ newStartDate: NEW, citations: [] }).value).toBe(false);
     expect(
