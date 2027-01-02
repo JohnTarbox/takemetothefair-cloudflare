@@ -26,7 +26,7 @@
  * loop). Citation inserts are chunked under D1's 100-bound-parameter cap.
  */
 import { systemActor, updateWithFieldHistory } from "@takemetothefair/db-schema/field-history";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { getCloudflareDb } from "@/lib/cloudflare";
 import {
   eventDataCitations,
@@ -476,7 +476,12 @@ export async function createEvent(
     name: v.name,
     promoterId: ctx.promoterId,
   });
-  await db.insert(events).values({
+  // OPE-2055 — the event INSERT, the ledger's event link and every citation
+  // (the start/end date citations included) land in ONE db.batch, which D1
+  // runs as a single transaction. `datesConfirmed: true` is only ever stored
+  // together with the organizer's date citation, so no failure can leave the
+  // confirmed-and-uncited row OPE-2024's uncited sweep downgrades.
+  const eventInsert = db.insert(events).values({
     id: eventId,
     possibleDuplicateOf,
     dedupStagesSkipped: encodeDedupStagesSkipped(dedupStagesSkipped),
@@ -516,16 +521,33 @@ export async function createEvent(
     applicationDeadline: normalizeEventDate(v.applicationDeadline),
     applicationUrl: v.applicationUrl,
   });
-  await db
-    .update(promoterImportRows)
-    .set({ eventId })
-    .where(
-      and(
-        eq(promoterImportRows.promoterId, ctx.promoterId),
-        eq(promoterImportRows.fileHash, ctx.fileHash),
-        eq(promoterImportRows.rowNumber, r.rowNumber)
-      )
-    );
+  const ledgerRow = and(
+    eq(promoterImportRows.promoterId, ctx.promoterId),
+    eq(promoterImportRows.fileHash, ctx.fileHash),
+    eq(promoterImportRows.rowNumber, r.rowNumber)
+  );
+  const ledgerLink = db.update(promoterImportRows).set({ eventId }).where(ledgerRow);
+  const citations = citeRowStatements(
+    db,
+    ctx,
+    r,
+    eventId,
+    venueId ? null : [v.venueName, v.address, v.city, v.state, v.zip].filter(Boolean).join(", ")
+  );
+  try {
+    await db.batch([eventInsert, ledgerLink, ...citations] as unknown as Parameters<
+      typeof db.batch
+    >[0]);
+  } catch (err) {
+    // Nothing from the batch landed, so release this row's ledger claim:
+    // otherwise a re-upload answers "already_imported" for an event that was
+    // never created. Only an unlinked claim is released.
+    await db.delete(promoterImportRows).where(and(ledgerRow, isNull(promoterImportRows.eventId)));
+    throw err;
+  }
+  // From here on the event exists, confirmed AND cited, and the ledger names
+  // it. A later failure (flag, series, days, completeness) keeps the claim:
+  // releasing it would let a re-upload create a second copy of this event.
   if (formerVenue.kind === "flag") await raiseEventReviewFlag(db, eventId, "former_venue");
   if (ctx.seriesId) {
     // OPE-1653 — a just-created row, so the series it joins replaces null.
@@ -556,18 +578,14 @@ export async function createEvent(
     v.hours ? source : undefined
   );
   await recomputeEventCompleteness(db, eventId);
-  await citeRow(
-    db,
-    ctx,
-    r,
-    eventId,
-    venueId ? null : [v.venueName, v.address, v.city, v.state, v.zip].filter(Boolean).join(", ")
-  );
   return { row: r.rowNumber, outcome: "created", event_id: eventId };
 }
 
-/** One citation per value the row supplied, provenance `promoter_portal`, chunked under the bind cap. */
-async function citeRow(
+/**
+ * One citation per value the row supplied, provenance `promoter_portal`, chunked under the bind cap.
+ * Returns the unexecuted INSERTs so the caller batches them with the event write (OPE-2055).
+ */
+function citeRowStatements(
   db: Db,
   ctx: CommitContext,
   r: ImportRow,
@@ -630,7 +648,9 @@ async function citeRow(
       provenanceKind: ctx.source?.provenanceKind ?? ("promoter_portal" as const),
       createdAt: ctx.now,
     }));
+  const statements = [];
   for (let i = 0; i < rows.length; i += CITATION_CHUNK) {
-    await db.insert(eventDataCitations).values(rows.slice(i, i + CITATION_CHUNK));
+    statements.push(db.insert(eventDataCitations).values(rows.slice(i, i + CITATION_CHUNK)));
   }
+  return statements;
 }
