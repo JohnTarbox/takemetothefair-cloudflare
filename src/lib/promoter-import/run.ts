@@ -468,80 +468,81 @@ export async function createEvent(
     return { row: r.rowNumber, outcome: "skipped", reason: "already_imported" };
   const eventId = crypto.randomUUID();
 
-  const slug = await resolveUniqueEventSlug(db, baseSlug);
-  const possibleDuplicateOf = await detectPossibleDuplicate(db, {
-    venueId,
-    startDate: start,
-    endDate: end,
-    name: v.name,
-    promoterId: ctx.promoterId,
-  });
-  // OPE-2055 — the event INSERT, the ledger's event link and every citation
-  // (the start/end date citations included) land in ONE db.batch, which D1
-  // runs as a single transaction. `datesConfirmed: true` is only ever stored
-  // together with the organizer's date citation, so no failure can leave the
-  // confirmed-and-uncited row OPE-2024's uncited sweep downgrades.
-  const eventInsert = db.insert(events).values({
-    id: eventId,
-    possibleDuplicateOf,
-    dedupStagesSkipped: encodeDedupStagesSkipped(dedupStagesSkipped),
-    name: v.name,
-    slug,
-    description: v.description,
-    venueId,
-    stateCode: v.state,
-    promoterId: ctx.promoterId,
-    // Same stance as the portal's create form (OPE-433): the organizer's own
-    // entry, so dates are confirmed and a scraper must not overwrite it.
-    datesConfirmed: true,
-    syncEnabled: false,
-    startDate: start,
-    endDate: end,
-    // OPE-1058 — the shared allow-list, applied at the write itself (rows.ts
-    // already partitioned; re-applying here keeps this writer self-evidently safe).
-    categories: JSON.stringify(partitionEventCategories(v.categories).kept),
-    tags: JSON.stringify([]),
-    sourceUrl: v.eventUrl,
-    ...(ctx.provenance
-      ? {
-          sourceDomain: ctx.provenance.sourceDomain,
-          ingestionMethod: assertIngestionMethod(
-            ctx.provenance.ingestionMethod,
-            "promoter-import createEvent"
-          ),
-        }
-      : {}),
-    ticketPriceMinCents: dollarsToCents(v.ticketPriceMin),
-    ticketPriceMaxCents: dollarsToCents(v.ticketPriceMax),
-    imageUrl: v.imageUrl,
-    status: "PENDING",
-    vendorFeeMinCents: dollarsToCents(v.vendorFeeMin),
-    // A single fee in the sheet is both ends of the range on a NEW event.
-    vendorFeeMaxCents: dollarsToCents(v.vendorFeeMax ?? v.vendorFeeMin),
-    applicationDeadline: normalizeEventDate(v.applicationDeadline),
-    applicationUrl: v.applicationUrl,
-  });
   const ledgerRow = and(
     eq(promoterImportRows.promoterId, ctx.promoterId),
     eq(promoterImportRows.fileHash, ctx.fileHash),
     eq(promoterImportRows.rowNumber, r.rowNumber)
   );
-  const ledgerLink = db.update(promoterImportRows).set({ eventId }).where(ledgerRow);
-  const citations = citeRowStatements(
-    db,
-    ctx,
-    r,
-    eventId,
-    venueId ? null : [v.venueName, v.address, v.city, v.state, v.zip].filter(Boolean).join(", ")
-  );
+  // Anything that throws between the claim and the end of the batch means no
+  // event was created, so this row's ledger claim is released: otherwise a
+  // re-upload answers "already_imported" for an event that never existed
+  // (OPE-2055). Only an unlinked claim is released.
   try {
+    const slug = await resolveUniqueEventSlug(db, baseSlug);
+    const possibleDuplicateOf = await detectPossibleDuplicate(db, {
+      venueId,
+      startDate: start,
+      endDate: end,
+      name: v.name,
+      promoterId: ctx.promoterId,
+    });
+    // OPE-2055 — the event INSERT, the ledger's event link and every citation
+    // (the start/end date citations included) land in ONE db.batch, which D1
+    // runs as a single transaction. `datesConfirmed: true` is only ever stored
+    // together with the organizer's date citation, so no failure can leave the
+    // confirmed-and-uncited row OPE-2024's uncited sweep downgrades.
+    const eventInsert = db.insert(events).values({
+      id: eventId,
+      possibleDuplicateOf,
+      dedupStagesSkipped: encodeDedupStagesSkipped(dedupStagesSkipped),
+      name: v.name,
+      slug,
+      description: v.description,
+      venueId,
+      stateCode: v.state,
+      promoterId: ctx.promoterId,
+      // Same stance as the portal's create form (OPE-433): the organizer's own
+      // entry, so dates are confirmed and a scraper must not overwrite it.
+      datesConfirmed: true,
+      syncEnabled: false,
+      startDate: start,
+      endDate: end,
+      // OPE-1058 — the shared allow-list, applied at the write itself (rows.ts
+      // already partitioned; re-applying here keeps this writer self-evidently safe).
+      categories: JSON.stringify(partitionEventCategories(v.categories).kept),
+      tags: JSON.stringify([]),
+      sourceUrl: v.eventUrl,
+      ...(ctx.provenance
+        ? {
+            sourceDomain: ctx.provenance.sourceDomain,
+            ingestionMethod: assertIngestionMethod(
+              ctx.provenance.ingestionMethod,
+              "promoter-import createEvent"
+            ),
+          }
+        : {}),
+      ticketPriceMinCents: dollarsToCents(v.ticketPriceMin),
+      ticketPriceMaxCents: dollarsToCents(v.ticketPriceMax),
+      imageUrl: v.imageUrl,
+      status: "PENDING",
+      vendorFeeMinCents: dollarsToCents(v.vendorFeeMin),
+      // A single fee in the sheet is both ends of the range on a NEW event.
+      vendorFeeMaxCents: dollarsToCents(v.vendorFeeMax ?? v.vendorFeeMin),
+      applicationDeadline: normalizeEventDate(v.applicationDeadline),
+      applicationUrl: v.applicationUrl,
+    });
+    const ledgerLink = db.update(promoterImportRows).set({ eventId }).where(ledgerRow);
+    const citations = citeRowStatements(
+      db,
+      ctx,
+      r,
+      eventId,
+      venueId ? null : [v.venueName, v.address, v.city, v.state, v.zip].filter(Boolean).join(", ")
+    );
     await db.batch([eventInsert, ledgerLink, ...citations] as unknown as Parameters<
       typeof db.batch
     >[0]);
   } catch (err) {
-    // Nothing from the batch landed, so release this row's ledger claim:
-    // otherwise a re-upload answers "already_imported" for an event that was
-    // never created. Only an unlinked claim is released.
     await db.delete(promoterImportRows).where(and(ledgerRow, isNull(promoterImportRows.eventId)));
     throw err;
   }

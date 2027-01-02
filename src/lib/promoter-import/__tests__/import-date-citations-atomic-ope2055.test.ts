@@ -8,9 +8,25 @@
  * as ONE better-sqlite3 transaction (what D1's batch is); the shared sequential
  * shim cannot show a rollback. Failures are injected with SQLite triggers.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type Database from "better-sqlite3";
 import { createTestDb } from "../../../../mcp-server/__tests__/setup-db";
+
+/** Set to make the pre-batch duplicate check throw once (a D1 overload, say). */
+const failDupCheck = { on: false };
+vi.mock("@/lib/duplicates/venue-date-collision", async (orig) => {
+  const real = await orig<typeof import("@/lib/duplicates/venue-date-collision")>();
+  return {
+    ...real,
+    detectPossibleDuplicate: async (...a: Parameters<typeof real.detectPossibleDuplicate>) => {
+      if (failDupCheck.on) {
+        failDupCheck.on = false;
+        throw new Error("boom_dupcheck");
+      }
+      return real.detectPossibleDuplicate(...a);
+    },
+  };
+});
 import { parseCsv } from "../spreadsheet";
 import { parseRows } from "../rows";
 import { commitRows } from "../run";
@@ -92,6 +108,16 @@ describe("OPE-2055: import date citations land with the event", () => {
     const [res] = await commit();
     expect(res.outcome).toBe("created");
     expect(n("SELECT count(*) n FROM events")).toBe(1);
+    expect(confirmedUncited()).toBe(0);
+  });
+
+  it("a throw between the claim and the batch (duplicate check) also releases the claim", async () => {
+    failDupCheck.on = true;
+    await expect(commit()).rejects.toThrow(/boom_dupcheck/);
+    expect(n("SELECT count(*) n FROM events")).toBe(0);
+    expect(n("SELECT count(*) n FROM promoter_import_rows")).toBe(0);
+    const [res] = await commit();
+    expect(res.outcome).toBe("created");
     expect(confirmedUncited()).toBe(0);
   });
 
