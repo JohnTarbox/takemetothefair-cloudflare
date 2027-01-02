@@ -96,6 +96,26 @@ updates:
         patterns:
           - "drizzle-orm"
           - "drizzle-kit"
+      # OPE-2050 — the MCP Worker's agent layer gets its own pair. `agents` is
+      # 0.x (every minor can break: 0.28→0.38 broke the workerd harness and the
+      # OPE-1391 /register throttle in #1930) and it pins
+      # `@modelcontextprotocol/sdk` as an EXACT peer, so the two can only move
+      # together — and riding in the production group, they held the
+      # seven other production updates hostage. Keep the two halves IDENTICAL, and
+      # keep both names in the production groups' exclude-patterns below.
+      mcp-agents-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+        patterns:
+          - "agents"
+          - "@modelcontextprotocol/sdk"
+      mcp-agents-major:
+        update-types:
+          - "major"
+        patterns:
+          - "agents"
+          - "@modelcontextprotocol/sdk"
       # Everything else, split by risk rather than by name.
       #
       # OPE-1400 — dev-tooling follows the OPE-1372 split too. Unsplit, a dev
@@ -142,6 +162,8 @@ updates:
           - "@auth/*"
           - "react*"
           - "drizzle*"
+          - "agents"
+          - "@modelcontextprotocol/sdk"
       # OPE-992 — production MAJOR updates get their own group, kept apart from
       # minor/patch on purpose: a breaking major must not hold the safe patches
       # in the group above hostage while it waits for a migration.
@@ -177,6 +199,8 @@ updates:
           - "@auth/*"
           - "react*"
           - "drizzle*"
+          - "agents"
+          - "@modelcontextprotocol/sdk"
     # OPE-1400 — majors that already have a ticket deciding them. Without these,
     # the dev-tooling-major PR reopens every Monday for a migration that has
     # been explicitly deferred. Remove an entry when its ticket is picked up.
