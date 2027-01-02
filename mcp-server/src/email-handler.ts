@@ -364,6 +364,18 @@ export async function handleInboundEmail(
     );
     // OPE-764 — likewise. Fail-soft: never takes a message down.
     const senderIdentity = await resolveSenderColumns(env, sessionId, fromAddr, bodyText);
+    // OPE-1987 (audit MAIL2) — the stored tier is looked up by a spoofable
+    // From, so it is honoured only with an aligned DMARC pass. The auth verdict
+    // is computed here (it reads headers only) so that EVERY use of
+    // `senderTrust` below — the OPE-768 forward thread-joining, the 1c hold,
+    // the photo-only reroute, routing and the workflow params — sees the
+    // effective tier. `storedSenderTrust` keeps the raw lookup for the mismatch
+    // log in 3b-ii. Hoisted above thread resolution by OPE-2025: the resolver
+    // used to look the tier up again on its own and trust a From that had not
+    // authenticated. Fail-safe: any lookup error reads as `unknown`.
+    const storedSenderTrust = await lookupSenderTrust(env.DB, fromAddr);
+    const emailAuth = parseEmailAuth(message.headers?.get("Authentication-Results"), fromAddr);
+    const senderTrust = effectiveSenderTrust(storedSenderTrust, emailAuth);
     // OPE-768 — likewise: computed once, spread into every insert below.
     const threadColumns = await resolveThreadColumns(env, sessionId, {
       fromAddr,
@@ -372,6 +384,7 @@ export async function handleInboundEmail(
       inReplyTo: parsed.inReplyTo ?? null,
       emailReferences: parsed.references ?? null,
       forwardOriginalSender: forward?.originalSenderAddress ?? null,
+      senderTrust,
     });
 
     if (!fromAddr) {
@@ -553,16 +566,8 @@ export async function handleInboundEmail(
     //     follow-up question, and a broker on a fresh address re-ran the whole
     //     gauntlet (one got a support-ack through a classifier timeout). The
     //     trust lookup is hoisted here and reused by the trusted fast-path below.
-    //
-    //     OPE-1987 (audit MAIL2) — the stored tier is looked up by a spoofable
-    //     From, so it is honoured only with an aligned DMARC pass. The auth
-    //     verdict is computed here (it reads headers only) so that EVERY use of
-    //     `senderTrust` below — this hold, the photo-only reroute, routing and
-    //     the workflow params — sees the effective tier. `storedSenderTrust`
-    //     keeps the raw lookup for the mismatch log in 3b-ii.
-    const storedSenderTrust = await lookupSenderTrust(env.DB, fromAddr);
-    const emailAuth = parseEmailAuth(message.headers?.get("Authentication-Results"), fromAddr);
-    const senderTrust = effectiveSenderTrust(storedSenderTrust, emailAuth);
+    //     (The lookup and the OPE-1987 effective tier are computed above, before
+    //     thread resolution — see the note there.)
     const solicitation = decideSolicitationHold({
       senderTrust,
       subject,
@@ -2675,6 +2680,13 @@ export async function resolveThreadColumns(
     emailReferences: string | null;
     /** OPE-768 scope 3 — the nested `From:` of a forward, when there is one. */
     forwardOriginalSender?: string | null;
+    /**
+     * OPE-2025 — the forwarder's EFFECTIVE tier (`effectiveSenderTrust`: a
+     * stored `trusted` counts only with an aligned DMARC pass). Supplied by the
+     * handler, which has already looked it up; the resolver never looks it up
+     * itself. Omitted → treated as not trusted.
+     */
+    senderTrust?: SenderTrustTier;
   }
 ): Promise<ThreadColumns> {
   const newThreadId = crypto.randomUUID();
@@ -2733,11 +2745,11 @@ export async function resolveThreadColumns(
     // OPE-768 scope 3 — a TRUSTED sender forwarding someone else's message
     // joins that person's thread (subject must match too — see tier 1b). An
     // untrusted forwarder is itself the person waiting, so it gets no hint.
+    // OPE-2025 — "trusted" is the handler's EFFECTIVE tier, so a trusted From
+    // that did not authenticate (auth partial/fail/unknown) gets no hint either.
     const original = args.forwardOriginalSender?.trim().toLowerCase() || null;
     const forwardOf =
-      original &&
-      original !== args.fromAddr.trim().toLowerCase() &&
-      (await lookupSenderTrust(env.DB, args.fromAddr)) === "trusted"
+      original && original !== args.fromAddr.trim().toLowerCase() && args.senderTrust === "trusted"
         ? original
         : null;
     const originalsRows = forwardOf

@@ -9,6 +9,8 @@
  * read 2026-09-23), ids and Message-IDs verbatim where they matter.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { getTableConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
@@ -23,6 +25,7 @@ import {
   supportObligations,
 } from "../src/schema.js";
 import { planThreadBackfill, type BackfillInboundRow } from "../src/inbound/thread-backfill.js";
+import { effectiveSenderTrust } from "../src/email-auth.js";
 
 function ddlFor(table: Parameters<typeof getTableConfig>[0]): string {
   const cfg = getTableConfig(table);
@@ -608,10 +611,101 @@ describe("ingest — resolveThreadColumns against a real (sqlite) table", () => 
       toAddr: "submit@meetmeatthefair.com",
       forwardOriginalSender: CELINA,
     };
-    expect(await resolve({ ...fwd, fromAddr: "jtarboxme@gmail.com" })).toMatchObject({
+    // The handler hands the resolver the EFFECTIVE tier (OPE-2025).
+    expect(
+      await resolve({
+        ...fwd,
+        fromAddr: "jtarboxme@gmail.com",
+        senderTrust: effectiveSenderTrust("trusted", "pass"),
+      })
+    ).toMatchObject({
       threadId: "TA",
       threadBasis: "operator_forward",
     });
     expect((await resolve({ ...fwd, fromAddr: "stranger@y.test" })).threadBasis).toBe("new");
+  });
+
+  it.each(["partial", "fail", "unknown"] as const)(
+    "OPE-2025 — a stored-trusted From whose auth is %s does NOT join the original sender's thread",
+    async (auth) => {
+      await inbound({
+        id: "cae4be85",
+        fromAddress: CELINA,
+        subject: "Account creation",
+        threadId: "TA",
+        threadPosition: 1,
+      });
+      // The stored row says trusted — a spoofer only has to put this address in From.
+      await db
+        .insert(inboundEmailSenders)
+        .values({ email: "jtarboxme@gmail.com", trustStatus: "trusted" } as never);
+      const r = await resolve({
+        subject: "Fwd: Account creation",
+        toAddr: "submit@meetmeatthefair.com",
+        forwardOriginalSender: CELINA,
+        fromAddr: "jtarboxme@gmail.com",
+        senderTrust: effectiveSenderTrust("trusted", auth),
+      });
+      expect(r.threadBasis).toBe("new");
+      expect(r.threadId).not.toBe("TA");
+    }
+  );
+
+  it("OPE-2025 — the resolver never reads the stored tier itself (no tier passed → no forward join)", async () => {
+    await inbound({
+      id: "cae4be85",
+      fromAddress: CELINA,
+      subject: "Account creation",
+      threadId: "TA",
+      threadPosition: 1,
+    });
+    await db
+      .insert(inboundEmailSenders)
+      .values({ email: "jtarboxme@gmail.com", trustStatus: "trusted" } as never);
+    const r = await resolve({
+      subject: "Fwd: Account creation",
+      toAddr: "submit@meetmeatthefair.com",
+      forwardOriginalSender: CELINA,
+      fromAddr: "jtarboxme@gmail.com",
+    });
+    expect(r.threadBasis).toBe("new");
+  });
+});
+
+describe("OPE-2025 — wiring: forward thread-joining sees the effective tier (source-level)", () => {
+  const handler = readFileSync(
+    fileURLToPath(new URL("../src/email-handler.ts", import.meta.url)),
+    "utf8"
+  );
+  const code = handler
+    .split("\n")
+    .filter((l) => !/^\s*(\/\/|\*)/.test(l))
+    .join("\n");
+
+  it('no lookupSenderTrust(...) result is compared to "trusted" directly', () => {
+    // Landmark: the one real lookup still exists, so this regex can match.
+    expect(code).toMatch(/await lookupSenderTrust\(env\.DB, fromAddr\)/);
+    expect(code).not.toMatch(/lookupSenderTrust\([^)]*\)\)?\s*===\s*"trusted"/);
+  });
+
+  it("the resolver does not call lookupSenderTrust at all", () => {
+    const fn = code.slice(
+      code.indexOf("async function resolveThreadColumns("),
+      code.indexOf("async function resolveSenderColumns(")
+    );
+    expect(fn.length).toBeGreaterThan(100);
+    expect(fn).toContain('args.senderTrust === "trusted"');
+    expect(fn).not.toContain("lookupSenderTrust(");
+  });
+
+  it("the handler derives the effective tier BEFORE resolving the thread, and passes it in", () => {
+    const derive = code.indexOf(
+      "const senderTrust = effectiveSenderTrust(storedSenderTrust, emailAuth);"
+    );
+    const call = code.indexOf("const threadColumns = await resolveThreadColumns(env, sessionId, {");
+    expect(derive).toBeGreaterThan(-1);
+    expect(call).toBeGreaterThan(derive);
+    const callArgs = code.slice(call, code.indexOf("});", call));
+    expect(callArgs).toMatch(/\n\s*senderTrust,\n/);
   });
 });
