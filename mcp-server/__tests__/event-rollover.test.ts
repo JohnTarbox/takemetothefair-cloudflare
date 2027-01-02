@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createTestDb, mockIndexNowFetch, type TestDb } from "./setup-db.js";
-import { rolloverEventIfRecurring } from "../src/event-rollover.js";
+import { rolloverEventIfRecurring, seasonSkipReason } from "../src/event-rollover.js";
 import {
   events,
   eventDays,
@@ -493,5 +493,188 @@ describe("OPE-1834 — rolls from the annual series, with explicit exclusions", 
       endDate: new Date(Date.UTC(2026, 10, 4, 12)),
     });
     expect((await roll(id)).skipReason).toBe("several-per-year");
+  });
+});
+
+describe("OPE-2057 — one continuous season rolls; a range of separate show dates does not", () => {
+  const roll = (id: string) =>
+    rolloverEventIfRecurring(db, id, { via: "cron", actorUserId: null, now: NOW });
+
+  function seedSeries(id: string) {
+    db.insert(eventSeries)
+      .values({
+        id,
+        canonicalSlug: unsafeSlug(`series-${id}`),
+        name: `Series ${id}`,
+        editionMode: "annual",
+      })
+      .run();
+  }
+
+  /** Seed day rows for every day in [start, end] except those `skip` returns true for. */
+  function seedDays(
+    eventId: string,
+    start: Date,
+    end: Date,
+    skip: (d: Date) => boolean = () => false
+  ) {
+    let n = 0;
+    for (let t = start.getTime(); t <= end.getTime(); t += 86_400_000) {
+      const d = new Date(t);
+      if (skip(d)) continue;
+      db.insert(eventDays)
+        .values({ id: `${eventId}-d${n++}`, eventId, date: d.toISOString().slice(0, 10) })
+        .run();
+    }
+    return n;
+  }
+
+  it("a 39-day light show (Gift of Lights shape: Nov 26 – Jan 3, no gaps) gets a PENDING draft", async () => {
+    seedSeries("s-gol");
+    const start = new Date(Date.UTC(2026, 10, 26, 12));
+    const end = new Date(Date.UTC(2027, 0, 3, 12));
+    const id = seedAnnual({
+      id: "evt-gol",
+      name: "Gift of Lights",
+      slug: unsafeSlug("gift-of-lights-2026"),
+      recurrenceRule: null,
+      seriesId: "s-gol",
+      categories: JSON.stringify(["Festival"]),
+      startDate: start,
+      endDate: end,
+    });
+    seedDays(id, start, end);
+    const res = await roll(id);
+    expect(res.created).toBe(true);
+    const [rolled] = db.select().from(events).where(eq(events.id, res.newEventId!)).all();
+    expect(rolled.status).toBe("PENDING");
+    expect(rolled.seriesId).toBe("s-gol");
+    expect(rolled.startDate?.toISOString().slice(0, 10)).toBe("2027-11-26");
+    expect(rolled.endDate?.getUTCFullYear()).toBe(2028);
+  });
+
+  it("a 54-day light show closed Mondays (LaBelle shape, discontinuous_dates set) gets a PENDING draft", async () => {
+    seedSeries("s-labelle");
+    const start = new Date(Date.UTC(2026, 10, 18, 12));
+    const end = new Date(Date.UTC(2027, 0, 10, 12));
+    const id = seedAnnual({
+      id: "evt-labelle",
+      name: "LaBelle Lights",
+      slug: unsafeSlug("labelle-lights-2026"),
+      recurrenceRule: null,
+      seriesId: "s-labelle",
+      discontinuousDates: true,
+      categories: JSON.stringify(["Festival", "Other"]),
+      startDate: start,
+      endDate: end,
+    });
+    const n = seedDays(id, start, end, (d) => d.getUTCDay() === 1);
+    expect(n).toBeGreaterThan(40);
+    const res = await roll(id);
+    expect(res.created).toBe(true);
+    const [rolled] = db.select().from(events).where(eq(events.id, res.newEventId!)).all();
+    expect(rolled.status).toBe("PENDING");
+  });
+
+  it("a multi-date coin show stored as one 64-day range (3 show days) is refused: not-one-season", async () => {
+    seedSeries("s-coin");
+    const start = new Date(Date.UTC(2026, 8, 1, 12));
+    const end = new Date(Date.UTC(2026, 10, 3, 12));
+    const id = seedAnnual({
+      id: "evt-coin",
+      name: "Devens MA Coin and Currency Show",
+      slug: unsafeSlug("devens-ma-coin-and-currency-show-2026"),
+      recurrenceRule: null,
+      seriesId: "s-coin",
+      discontinuousDates: true,
+      categories: JSON.stringify(["Trade Show", "Antique Show"]),
+      startDate: start,
+      endDate: end,
+    });
+    for (const [i, day] of ["2026-09-01", "2026-10-06", "2026-11-03"].entries()) {
+      db.insert(eventDays)
+        .values({ id: `coin-d${i}`, eventId: id, date: day })
+        .run();
+    }
+    expect((await roll(id)).skipReason).toBe("not-one-season");
+  });
+
+  it("closed day rows don't count as season days", async () => {
+    seedSeries("s-closed");
+    const start = new Date(Date.UTC(2026, 8, 1, 12));
+    const end = new Date(Date.UTC(2026, 9, 10, 12));
+    const id = seedAnnual({
+      id: "evt-closed",
+      slug: unsafeSlug("closed-rows-2026"),
+      recurrenceRule: null,
+      seriesId: "s-closed",
+      discontinuousDates: true,
+      startDate: start,
+      endDate: end,
+    });
+    // 40 rows, but only every 4th is an open show day (10 of 40 calendar days).
+    let i = 0;
+    for (let t = start.getTime(); t <= end.getTime(); t += 86_400_000, i++) {
+      db.insert(eventDays)
+        .values({
+          id: `closed-d${i}`,
+          eventId: id,
+          date: new Date(t).toISOString().slice(0, 10),
+          closed: i % 4 !== 0,
+        })
+        .run();
+    }
+    expect((await roll(id)).skipReason).toBe("not-one-season");
+  });
+
+  it("a 45-day Farmers Market is still refused", async () => {
+    seedSeries("s-fm-long");
+    const id = seedAnnual({
+      id: "evt-fm-long",
+      slug: unsafeSlug("winter-farmers-market-2026"),
+      recurrenceRule: null,
+      seriesId: "s-fm-long",
+      categories: JSON.stringify(["Farmers Market"]),
+      startDate: new Date(Date.UTC(2026, 10, 1, 12)),
+      endDate: new Date(Date.UTC(2026, 11, 16, 12)),
+    });
+    expect((await roll(id)).skipReason).toBe("farmers-market");
+  });
+
+  it("a long run with gaps but no day rows can't be measured and is refused", async () => {
+    seedSeries("s-gapped");
+    const id = seedAnnual({
+      id: "evt-gapped",
+      slug: unsafeSlug("gapped-2026"),
+      recurrenceRule: null,
+      seriesId: "s-gapped",
+      discontinuousDates: true,
+      startDate: new Date(Date.UTC(2026, 10, 13, 12)),
+      endDate: new Date(Date.UTC(2026, 11, 31, 12)),
+    });
+    expect((await roll(id)).skipReason).toBe("discontinuous-dates");
+  });
+
+  describe("seasonSkipReason boundaries", () => {
+    const d = (m: number, day: number) => new Date(Date.UTC(2026, m, day, 12));
+    const span = (days: number) =>
+      [d(0, 1), new Date(d(0, 1).getTime() + days * 86_400_000)] as const;
+
+    it("up to 31 days: unchanged (gaps refuse, otherwise roll)", () => {
+      expect(seasonSkipReason(...span(31), false, 0)).toBeNull();
+      expect(seasonSkipReason(...span(31), true, 20)).toBe("discontinuous-dates");
+    });
+    it("32 to 75 days: rolls as one season", () => {
+      expect(seasonSkipReason(...span(32), false, 0)).toBeNull();
+      expect(seasonSkipReason(...span(75), false, 0)).toBeNull();
+    });
+    it("over 75 days: season-long, even fully covered", () => {
+      expect(seasonSkipReason(...span(76), false, 77)).toBe("season-long");
+    });
+    it("coverage cut-off is half the calendar days", () => {
+      // 40-day span = 41 calendar days: 21 rows is >= 50%, 20 is not.
+      expect(seasonSkipReason(...span(40), true, 21)).toBeNull();
+      expect(seasonSkipReason(...span(40), true, 20)).toBe("not-one-season");
+    });
   });
 });

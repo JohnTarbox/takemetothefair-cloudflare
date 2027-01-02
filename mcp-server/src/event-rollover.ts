@@ -20,7 +20,8 @@
  *   - an event in an `annual` series rolls as FREQ=YEARLY even with no rule;
  *   - day rows no longer refuse (none are copied anyway). What that gate used
  *     to keep out is excluded on purpose instead: Farmers Market events,
- *     season-long runs (> 31 days), and any series holding more than one
+ *     season-long runs (> 31 days; OPE-2057 lets one continuous season of up
+ *     to 75 days through — see seasonSkipReason), and any series holding more than one
  *     edition in the source's year (per-date recurring markets, OPE-812);
  *   - the edition is born a hidden PENDING DRAFT, not a public TENTATIVE row.
  *     A queue run fixes its text, picture and projected date, then publishes
@@ -30,7 +31,8 @@
  *   - Rolls FREQ=YEARLY only (covers annual INTERVAL=1 and biennial INTERVAL=2).
  *     WEEKLY/MONTHLY/DAILY are event_days-modeled ongoing series, not discrete
  *     editions — rolling them per-period would flood the DB. They are skipped.
- *   - Never rolls event_days-backed or discontinuous_dates events (same reason).
+ *   - Never rolls discontinuous_dates events of up to 31 days; a longer one rolls
+ *     only as one season (OPE-2057, seasonSkipReason).
  *   - Idempotent: skips if a same-promoter, same-normalized-name edition already
  *     exists in the computed next year (catches prior auto-rolls, manual rolls,
  *     and the operator reconcile).
@@ -53,7 +55,14 @@ import {
   unsafeSlug,
   type Slug,
 } from "@takemetothefair/utils";
-import { events, eventSeries, adminActions, promoters, raiseEventReviewFlag } from "./schema.js";
+import {
+  events,
+  eventDays,
+  eventSeries,
+  adminActions,
+  promoters,
+  raiseEventReviewFlag,
+} from "./schema.js";
 import { isCeasedPromoter } from "./promoters/succession.js";
 import { parseJsonArray, recomputeEventCompleteness } from "./helpers.js";
 import type { Db } from "./db.js";
@@ -64,6 +73,49 @@ const PENDING_DATES_TAG = "dates-pending-official";
 /** OPE-1834 — longer than this is a season, not an edition (farm stands,
  *  summer-long markets). 31 days keeps month-long festivals rolling. */
 export const ROLLOVER_MAX_SPAN_DAYS = 31;
+
+/** OPE-2057 — a run longer than ROLLOVER_MAX_SPAN_DAYS still rolls when it is
+ *  ONE season: a holiday light show or market (measured 2027-01-02: the ones
+ *  people search for run 34–58 days). Past this cap it is a summer-long series
+ *  of dates, not an edition. */
+export const ROLLOVER_MAX_SEASON_DAYS = 75;
+
+/** OPE-2057 — when a long run has day rows, they must fill at least this share
+ *  of its range for it to count as one season. Measured 2027-01-02: light
+ *  shows closed some nights fill 54–100%; the coin shows stored as one range
+ *  (Devens 3 of 64 days, Greater Worcester 3 of 127) fill under 5%, and
+ *  weekend-only faires 32–40%. */
+export const ROLLOVER_MIN_SEASON_COVERAGE = 0.5;
+
+/**
+ * OPE-2057 — is this event's date range one edition the rollover may project?
+ * Returns null when it may, or the skip reason when it may not.
+ *
+ *   - up to ROLLOVER_MAX_SPAN_DAYS: unchanged — rolls unless the dates have
+ *     gaps (`discontinuous-dates`);
+ *   - longer, up to ROLLOVER_MAX_SEASON_DAYS: a season. With day rows, they
+ *     must cover ROLLOVER_MIN_SEASON_COVERAGE of the range (then a few closed
+ *     nights don't matter). With none, a gapped range can't be measured and
+ *     is refused; an unbroken one rolls;
+ *   - longer than that: `season-long`, as before.
+ */
+export function seasonSkipReason(
+  startDate: Date,
+  endDate: Date,
+  discontinuousDates: boolean | null | undefined,
+  dayRowCount: number
+): "discontinuous-dates" | "season-long" | "not-one-season" | null {
+  const spanMs = endDate.getTime() - startDate.getTime();
+  if (spanMs <= ROLLOVER_MAX_SPAN_DAYS * 86_400_000) {
+    return discontinuousDates ? "discontinuous-dates" : null;
+  }
+  if (spanMs > ROLLOVER_MAX_SEASON_DAYS * 86_400_000) return "season-long";
+  if (dayRowCount > 0) {
+    const calendarDays = Math.floor(spanMs / 86_400_000) + 1;
+    return dayRowCount / calendarDays >= ROLLOVER_MIN_SEASON_COVERAGE ? null : "not-one-season";
+  }
+  return discontinuousDates ? "discontinuous-dates" : null;
+}
 
 export interface RolloverOptions {
   /** How the rollover was triggered — recorded in the audit payload. */
@@ -154,14 +206,35 @@ export async function rolloverEventIfRecurring(
   } else if (parsed.freq !== "YEARLY") {
     return { created: false, skipReason: "unsupported-cadence" };
   }
-  if (source.discontinuousDates) return { created: false, skipReason: "discontinuous-dates" };
-  if (!source.startDate || !source.endDate) return { created: false, skipReason: "missing-dates" };
+  if (!source.startDate || !source.endDate) {
+    return {
+      created: false,
+      skipReason: source.discontinuousDates ? "discontinuous-dates" : "missing-dates",
+    };
+  }
   if (parseJsonArray(source.categories).includes("Farmers Market")) {
     return { created: false, skipReason: "farmers-market" };
   }
+  // OPE-2057 — a season-long annual event (light show, holiday market) rolls;
+  // a range that is really several separate show dates does not. Day rows are
+  // counted only for a long run — the short path never needs them.
+  let dayRowCount = 0;
   if (source.endDate.getTime() - source.startDate.getTime() > ROLLOVER_MAX_SPAN_DAYS * 86_400_000) {
-    return { created: false, skipReason: "season-long" };
+    const [{ count }] = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(eventDays)
+      // A row marked closed is a day the event does NOT run; counting it would
+      // let a range of separate show dates pass as one season.
+      .where(and(eq(eventDays.eventId, source.id), sql`COALESCE(${eventDays.closed}, 0) = 0`));
+    dayRowCount = Number(count);
   }
+  const seasonReason = seasonSkipReason(
+    source.startDate,
+    source.endDate,
+    source.discontinuousDates,
+    dayRowCount
+  );
+  if (seasonReason) return { created: false, skipReason: seasonReason };
 
   // OPE-979 — a promoter that stopped trading does not run next year's show.
   // Rolling it would publish a TENTATIVE edition under a dead company (the
