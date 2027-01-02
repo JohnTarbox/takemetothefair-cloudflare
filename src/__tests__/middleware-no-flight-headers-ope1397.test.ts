@@ -85,17 +85,22 @@ describe("OPE-1397 — Next strips flight headers before user code", () => {
     // HIDDEN_REQUEST_HEADERS set, so the old `.delete(header)` regex failed on
     // an upgrade that kept the guarantee. Drive the real store instead: if a
     // future Next stops hiding them, `rsc` comes back non-null and this goes red.
+    //
+    // OPE-2049 — Next 16.5 changed the first parameter from the request
+    // (`req`, read as `req.headers`) to the headers themselves
+    // (request-store.js: `createRequestStoreForRender(headers, res, url, …)`).
+    // Passing `{ headers }` on 16.5 made the store read an object with no
+    // `x-probe` key, so the landmark below went null — the guard caught the
+    // signature change rather than passing vacuously. Pass the Headers directly.
     const { createRequestStoreForRender } =
       await import("next/dist/server/async-storage/request-store");
     const store = (createRequestStoreForRender as (...a: unknown[]) => { headers: Headers })(
-      {
-        headers: new Headers({
-          rsc: "1",
-          "next-router-state-tree": "%5B%22%22%5D",
-          "next-router-prefetch": "1",
-          "x-probe": "kept",
-        }),
-      },
+      new Headers({
+        rsc: "1",
+        "next-router-state-tree": "%5B%22%22%5D",
+        "next-router-prefetch": "1",
+        "x-probe": "kept",
+      }),
       undefined,
       { pathname: "/admin/claims", search: "" },
       {},
