@@ -116,9 +116,16 @@ export async function runUncitedConfirmedSweep(
       }
       // OPE-2030 — the rollback row is written BEFORE the UPDATE, so a D1 failure
       // after the UPDATE cannot leave an unset row off the rollback list. If the
-      // guarded UPDATE then changes nothing, the row is removed again. A failure
-      // between the two leaves an entry for a row that is still TRUE, and setting
-      // it back is a no-op.
+      // guarded UPDATE then changes nothing, the row is removed again.
+      //
+      // OPE-2054 — a failure between the two (or on that DELETE) leaves an entry
+      // for a row THIS sweep never changed. Setting it back is NOT a safe no-op:
+      // someone else (a reschedule gate, an admin) may have set it FALSE on
+      // purpose since, and a blind restore would re-confirm it. A rollback sets
+      // back only entries that also have a matching `entity_field_history` row —
+      // same event, `dates_confirmed` true→false, source
+      // `mcp:schedule:uncited-confirmed-sweep`, written after the guarded UPDATE
+      // landed — and skips the rest.
       const rollbackId = crypto.randomUUID();
       await db.insert(adminActions).values({
         id: rollbackId,

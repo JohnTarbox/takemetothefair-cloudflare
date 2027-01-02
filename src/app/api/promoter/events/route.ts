@@ -17,7 +17,7 @@ import { logError } from "@/lib/logger";
 import { normalizeEventDate } from "@/lib/event-dates";
 import { recomputeEventCompleteness } from "@/lib/completeness";
 import {
-  citePromoterDates,
+  promoterDateCitationStatements,
   citePromoterVendorFields,
 } from "@/lib/events/promoter-vendor-citations";
 
@@ -200,7 +200,7 @@ export async function POST(request: NextRequest) {
       name,
       promoterId: promoter.id,
     });
-    await db.insert(events).values({
+    const eventInsert = db.insert(events).values({
       possibleDuplicateOf,
       id: eventId,
       name,
@@ -245,13 +245,11 @@ export async function POST(request: NextRequest) {
       applicationInstructions,
       walkInsAllowed,
     });
-    // OPE-767 — recorded as a reason, so it can be discharged on its own.
-    if (formerVenue.kind === "flag") await raiseEventReviewFlag(db, eventId, "former_venue");
-
-    // OPE-2024 — and of the dates it entered, which this route stores as
-    // dates_confirmed = true. Without the citation the row reads as an
-    // unsupported confirmed date.
-    await citePromoterDates(db, {
+    // OPE-2024 — the organizer is also the source of the dates it entered,
+    // which this route stores as dates_confirmed = true. OPE-2054 — the
+    // citation rides in the SAME batch as the INSERT, so a failed citation
+    // fails the save instead of leaving a confirmed, uncited row.
+    const dateCitations = promoterDateCitationStatements(db, {
       eventId,
       promoterName: promoter.companyName,
       userId: session.user.id,
@@ -260,6 +258,9 @@ export async function POST(request: NextRequest) {
       endDate: normalizeEventDate(endDate),
       now: new Date(),
     });
+    await db.batch([eventInsert, ...dateCitations] as unknown as Parameters<typeof db.batch>[0]);
+    // OPE-767 — recorded as a reason, so it can be discharged on its own.
+    if (formerVenue.kind === "flag") await raiseEventReviewFlag(db, eventId, "former_venue");
 
     // OPE-1680 — the organizer is the source of any vendor fee / deadline
     // stored above; cite it (best-effort; see citePromoterVendorFields).
