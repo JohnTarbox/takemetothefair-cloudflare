@@ -223,7 +223,9 @@ export async function rolloverEventIfRecurring(
     const [{ count }] = await db
       .select({ count: sql<number>`count(*)` })
       .from(eventDays)
-      .where(eq(eventDays.eventId, source.id));
+      // A row marked closed is a day the event does NOT run; counting it would
+      // let a range of separate show dates pass as one season.
+      .where(and(eq(eventDays.eventId, source.id), sql`COALESCE(${eventDays.closed}, 0) = 0`));
     dayRowCount = Number(count);
   }
   const seasonReason = seasonSkipReason(

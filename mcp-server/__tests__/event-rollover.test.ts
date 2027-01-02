@@ -599,6 +599,34 @@ describe("OPE-2057 — one continuous season rolls; a range of separate show dat
     expect((await roll(id)).skipReason).toBe("not-one-season");
   });
 
+  it("closed day rows don't count as season days", async () => {
+    seedSeries("s-closed");
+    const start = new Date(Date.UTC(2026, 8, 1, 12));
+    const end = new Date(Date.UTC(2026, 9, 10, 12));
+    const id = seedAnnual({
+      id: "evt-closed",
+      slug: unsafeSlug("closed-rows-2026"),
+      recurrenceRule: null,
+      seriesId: "s-closed",
+      discontinuousDates: true,
+      startDate: start,
+      endDate: end,
+    });
+    // 40 rows, but only every 4th is an open show day (10 of 40 calendar days).
+    let i = 0;
+    for (let t = start.getTime(); t <= end.getTime(); t += 86_400_000, i++) {
+      db.insert(eventDays)
+        .values({
+          id: `closed-d${i}`,
+          eventId: id,
+          date: new Date(t).toISOString().slice(0, 10),
+          closed: i % 4 !== 0,
+        })
+        .run();
+    }
+    expect((await roll(id)).skipReason).toBe("not-one-season");
+  });
+
   it("a 45-day Farmers Market is still refused", async () => {
     seedSeries("s-fm-long");
     const id = seedAnnual({
