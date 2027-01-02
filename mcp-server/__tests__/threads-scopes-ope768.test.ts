@@ -9,12 +9,13 @@
  * read 2026-09-23), ids and Message-IDs verbatim where they matter.
  */
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { getTableConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
-import { is } from "drizzle-orm";
+import { eq, is } from "drizzle-orm";
 import { correspondentKey, resolveThread } from "@takemetothefair/utils";
 import * as schema from "../src/schema.js";
 import {
@@ -261,10 +262,16 @@ const row = (o: Partial<BackfillInboundRow> & { id: string; receivedAt: number }
     inReplyTo: null,
     emailReferences: null,
     originalSenderAddress: null,
+    authResultsRaw: null,
     threadId: null,
     threadPosition: null,
     ...o,
   }) as BackfillInboundRow;
+
+// OPE-2051 — the stored Authentication-Results of John's forward, as the ingest
+// path stores it (`inbound_emails.auth_results_raw`): an aligned DMARC pass.
+const JOHN_ALIGNED_PASS =
+  "mx.cloudflare.net; dkim=pass header.d=gmail.com; dmarc=pass header.from=gmail.com; spf=pass smtp.mailfrom=jtarboxme@gmail.com";
 
 const CELINA = "pat.vine1@freedomboatclub.us";
 const T = (d: string) => Date.parse(d);
@@ -359,7 +366,9 @@ describe("scope 5 — backfill plan", () => {
     expect(asIs.assignments.find((a) => a.id === "2c194709")!.threadBasis).toBe("new");
     // With the nested From captured (every forward since OPE-944):
     const withOrig = CELINA_ROWS.map((r) =>
-      r.id === "2c194709" ? { ...r, originalSenderAddress: CELINA } : r
+      r.id === "2c194709"
+        ? { ...r, originalSenderAddress: CELINA, authResultsRaw: JOHN_ALIGNED_PASS }
+        : r
     );
     const plan = planThreadBackfill(withOrig, CELINA_LEDGER, trusted, id);
     const t = new Map(plan.assignments.map((a) => [a.id, a]));
@@ -369,6 +378,43 @@ describe("scope 5 — backfill plan", () => {
     const untrusted = planThreadBackfill(withOrig, CELINA_LEDGER, new Set(), id);
     expect(untrusted.assignments.find((a) => a.id === "2c194709")!.threadBasis).toBe("new");
   });
+
+  // OPE-2051 — the backfill honours a stored "trusted" tier only when THIS row
+  // authenticated: an aligned DMARC pass, the same rule live ingest applies
+  // through effectiveSenderTrust(…, parseEmailAuth(header, from)) since OPE-2025.
+  it.each([
+    ["no stored auth (NULL — pre-capture, or the transport gave none)", null],
+    [
+      "a DMARC pass for a DIFFERENT domain (unaligned)",
+      "mx.cloudflare.net; dkim=pass header.d=evil.test; dmarc=pass header.from=evil.test; spf=pass",
+    ],
+    ["a DMARC fail", "mx.cloudflare.net; dkim=none; dmarc=fail header.from=gmail.com; spf=fail"],
+    [
+      "SPF/DKIM pass with no DMARC pass (partial)",
+      "mx.cloudflare.net; dkim=pass header.d=gmail.com; spf=pass",
+    ],
+  ])(
+    "OPE-2051 — a stored-trusted forwarder whose row has %s does NOT join the original sender's thread",
+    (_label, authResultsRaw) => {
+      const trusted = new Set(["jtarboxme@gmail.com"]);
+      const spoofable = CELINA_ROWS.map((r) =>
+        r.id === "2c194709" ? { ...r, originalSenderAddress: CELINA, authResultsRaw } : r
+      );
+      const plan = planThreadBackfill(spoofable, CELINA_LEDGER, trusted, id);
+      const t = new Map(plan.assignments.map((a) => [a.id, a]));
+      expect(t.get("2c194709")!.threadBasis).toBe("new");
+      expect(t.get("2c194709")!.threadId).not.toBe(t.get("cae4be85")!.threadId);
+      // Positive landmark: the same row with an aligned pass DOES join, so the
+      // "new" above is the auth gate, not a row that could never match.
+      const aligned = CELINA_ROWS.map((r) =>
+        r.id === "2c194709"
+          ? { ...r, originalSenderAddress: CELINA, authResultsRaw: JOHN_ALIGNED_PASS }
+          : r
+      );
+      const ok = planThreadBackfill(aligned, CELINA_LEDGER, trusted, id);
+      expect(ok.assignments.find((a) => a.id === "2c194709")!.threadBasis).toBe("operator_forward");
+    }
+  );
 
   it("NEGATIVE CONTROL: Holly Plush Cargo's two 08-05 rows (different to-addresses) stay apart", () => {
     const holly = [
@@ -489,6 +535,70 @@ describe("scope 5 — the backfill tool", () => {
     const again = json(await tools().get("backfill_email_threads")!({ dry_run: false }));
     expect(again.written).toBe(0);
     expect(threads().map((r: any) => r.threadId)).toEqual(before);
+  });
+
+  // OPE-2051 — the tool feeds each row's STORED auth to the plan. Without the
+  // select, authResultsRaw is undefined, every forward fails closed, and the
+  // unit tests above still pass — so the positive case is asserted here.
+  it.each([
+    ["an aligned DMARC pass joins (operator_forward = 1)", JOHN_ALIGNED_PASS, 1],
+    ["no stored auth does not join (operator_forward = 0)", null, 0],
+  ])(
+    "OPE-2051 — the tool: a stored-trusted forward with %s",
+    async (_label, authResultsRaw, joins) => {
+      await seedCelina();
+      await db
+        .update(inboundEmails)
+        .set({ originalSenderAddress: CELINA, authResultsRaw } as never)
+        .where(eq(inboundEmails.id, "2c194709"));
+      const out = json(await tools().get("backfill_email_threads")!({ dry_run: true }));
+      expect(out.rowsNeedingThread).toBe(6);
+      expect(out.byBasis.operator_forward ?? 0).toBe(joins);
+    }
+  );
+});
+
+describe("OPE-2051 — every forward-join decision in mcp-server/src sees an auth-gated tier", () => {
+  const SRC = fileURLToPath(new URL("../src", import.meta.url));
+  const walk = (d: string): string[] =>
+    readdirSync(d).flatMap((f) => {
+      const p = join(d, f);
+      if (statSync(p).isDirectory()) return f === "__tests__" ? [] : walk(p);
+      return /\.ts$/.test(f) && !/\.test\.ts$/.test(f) ? [p] : [];
+    });
+  const sites = walk(SRC).flatMap((file) => {
+    const code = readFileSync(file, "utf8")
+      .split("\n")
+      .filter((l) => !/^\s*(\/\/|\*)/.test(l))
+      .join("\n");
+    // Each `const forwardOf = …;` statement, up to its terminating semicolon.
+    return [...code.matchAll(/const forwardOf\s*=([^;]*);/g)].map((m) => ({
+      file: file.slice(SRC.length + 1),
+      expr: m[1],
+    }));
+  });
+
+  it("finds both known sites (positive landmark: the scan can match)", () => {
+    expect(sites.map((s) => s.file).sort()).toEqual([
+      "email-handler.ts",
+      "inbound/thread-backfill.ts",
+    ]);
+  });
+
+  it.each(["email-handler.ts", "inbound/thread-backfill.ts"])(
+    "%s decides on the effective (auth-gated) tier, never the raw stored set",
+    (file) => {
+      const expr = sites.find((s) => s.file === file)!.expr;
+      expect(expr).not.toMatch(/trustedSenders\.has\(/);
+      expect(expr).toMatch(/args\.senderTrust === "trusted"|trustedHere/);
+    }
+  );
+
+  it("thread-backfill derives trustedHere through effectiveSenderTrust + parseEmailAuth", () => {
+    const code = readFileSync(join(SRC, "inbound/thread-backfill.ts"), "utf8");
+    expect(code).toMatch(
+      /const trustedHere =[\s\S]*?effectiveSenderTrust\("trusted", parseEmailAuth\(row\.authResultsRaw, row\.fromAddress\)\)/
+    );
   });
 });
 

@@ -20,6 +20,7 @@ import {
   type ThreadBasis,
   type ThreadCandidateRow,
 } from "@takemetothefair/utils";
+import { effectiveSenderTrust, parseEmailAuth } from "../email-auth.js";
 
 export interface BackfillInboundRow {
   id: string;
@@ -31,6 +32,11 @@ export interface BackfillInboundRow {
   inReplyTo: string | null;
   emailReferences: string | null;
   originalSenderAddress: string | null;
+  /**
+   * OPE-2051 — `inbound_emails.auth_results_raw`, the stored
+   * Authentication-Results this row arrived with (NULL before capture).
+   */
+  authResultsRaw: string | null;
   threadId: string | null;
   threadPosition: number | null;
 }
@@ -113,7 +119,15 @@ export function planThreadBackfill(
 
     const from = (row.fromAddress ?? "").trim().toLowerCase();
     const original = row.originalSenderAddress?.trim().toLowerCase() || null;
-    const forwardOf = original && original !== from && trustedSenders.has(from) ? original : null;
+    // OPE-2051 — the same rule live ingest applies since OPE-2025: a stored
+    // "trusted" tier is looked up by the spoofable From, so it counts only
+    // when THIS row authenticated (an aligned DMARC pass, read from its stored
+    // header). No stored header → not trusted (fail-closed).
+    const trustedHere =
+      trustedSenders.has(from) &&
+      effectiveSenderTrust("trusted", parseEmailAuth(row.authResultsRaw, row.fromAddress)) ===
+        "trusted";
+    const forwardOf = original && original !== from && trustedHere ? original : null;
 
     const { threadId, basis } = resolveThread(
       {

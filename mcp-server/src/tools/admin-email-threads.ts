@@ -162,6 +162,7 @@ export function registerEmailThreadTools(server: McpServer, db: Db, auth: AuthCo
           inReplyTo: inboundEmails.inReplyTo,
           emailReferences: inboundEmails.emailReferences,
           originalSenderAddress: inboundEmails.originalSenderAddress,
+          authResultsRaw: inboundEmails.authResultsRaw,
           threadId: inboundEmails.threadId,
           threadPosition: inboundEmails.threadPosition,
         })
